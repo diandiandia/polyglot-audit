@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_08",
-      "pattern": "Command::new\\(user_cmd\\)",
+      "pattern": "\\bCommand::new\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-08"
+      "card_id": "rust-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

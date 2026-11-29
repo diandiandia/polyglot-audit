@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_08",
-      "pattern": "struct\\s+S\\s*\\{.*int\\s+x;\\s*int\\s+y;",
+      "pattern": "\\bstruct\\s+\\w+\\s*\\{[^}]*\\b(?:int|long|short|char|size_t)\\s+\\w+\\s*;[^}]*\\}\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-08"
+      "card_id": "cpp-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

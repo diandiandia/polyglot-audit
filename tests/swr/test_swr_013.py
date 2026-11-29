@@ -75,17 +75,17 @@ class SWR013Base(unittest.TestCase):
         target.mkdir(parents=True)
         (target / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "quick",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 10,
+                "bucket_3_escalate": 5,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -97,32 +97,31 @@ class SWR013Base(unittest.TestCase):
         self.app.activate(prep["run_id"], self.run_dir)
         self._run_id = prep["run_id"]
 
-    def candidate_for(self, hunt_task_id: str, hunt_attempt_id: str) -> dict:
+    def candidate_for(self, hunt_task_id: str) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-swr013-01",
             "issue": "py-01",
             "source": {"path": "danger.py", "line": 4, "symbol": "handler",
                        "kind": "param", "control": "user_input"},
-            "sink": {"path": "danger.py", "line": 4, "symbol": "os.system",
+            "sink": {"path": "danger.py", "line": 5, "symbol": "os.system",
                      "kind": "rce", "effect": "command execution"},
             "steps": [
                 {"path": "danger.py", "line": 4, "role": "source", "note": "request body"},
-                {"path": "danger.py", "line": 4, "role": "sink", "note": "os.system call"},
+                {"path": "danger.py", "line": 5, "role": "sink", "note": "os.system call"},
             ],
             "guard_analysis": "none",
             "impact_claim": "RCE",
             "open_questions": [],
             "provenance": {
                 "hunt_tasks": [hunt_task_id],
-                "hunt_attempt_id": hunt_attempt_id,
             },
         }
 
     def worker_result(self, claim, records=()):
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim["kind"]
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -132,19 +131,16 @@ class SWR013Base(unittest.TestCase):
         }
 
     def submit_all(self, claims, records_fn=None, usage_fn=None) -> None:
-        """Start and submit every claim; a snapshot of each submitted payload
-        is recorded keyed by task id so the dossier artifacts can be asserted
-        against the exact worker results that were accepted (the service
-        enriches finding records in place during acceptance, so the snapshot
-        must be taken before submit)."""
+        """Submit every claim and retain a snapshot of each raw submitted payload."""
         for claim in claims:
-            self.app.start(self.run_dir, claim)
             records = records_fn(claim) if records_fn else []
             result = self.worker_result(claim, records)
             self.submitted_results[claim["task_id"]] = copy.deepcopy(result)
             self.app.submit(
-                self.run_dir, claim, result,
-                f"digest-{claim['attempt_id']}",
+                self.run_id,
+                claim["attempt_id"],
+                result,
+                run_dir=self.run_dir,
                 usage=usage_fn(claim) if usage_fn else None,
             )
 
@@ -200,17 +196,17 @@ class TestSWR013Traceability(SWR013Base):
         findings, fin)."""
         self.prepare_run()
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        hunts = [c for c in claims if c["spec"]["task_kind"] == "hunt"]
+        recon = next(c for c in claims if c["kind"] == "recon")
+        hunts = [c for c in claims if c["kind"] == "hunt"]
         self.submit_all([recon])
 
         hunt_claim = hunts[0]
-        candidate = self.candidate_for(hunt_claim["task_id"], hunt_claim["attempt_id"])
+        candidate = self.candidate_for(hunt_claim["task_id"])
         self.submit_all(hunts, records_fn=lambda c: [candidate])
 
         # Independent verification: a real verify task claim.
         verify_claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        verify_claims = [c for c in verify_claims if c["spec"]["task_kind"] == "verify"]
+        verify_claims = [c for c in verify_claims if c["kind"] == "verify"]
         self.assertTrue(verify_claims, "candidate must enqueue a verify task")
         verify_claim = verify_claims[0]
 
@@ -221,19 +217,21 @@ class TestSWR013Traceability(SWR013Base):
         confirmed = verifier.create_finding_from_candidate(
             candidate, "confirmed", verify_claim["task_id"],
             verify_attempt_id=verify_claim["attempt_id"],
+            hunt_attempt_id=hunt_claim["attempt_id"],
             impact=3, exploitability=2,
             impact_why="Command execution on the studied path",
             exploitability_why="Reachable only from an authenticated session",
-            remediation={"where": "danger.py:4", "change": "drop shell exec",
+            remediation={"where": "danger.py:5", "change": "drop shell exec",
                          "regression_test": "reject metacharacters"},
         )
         rejected_candidate = dict(candidate, candidate_id="cand-swr013-02")
         rejected = verifier.create_finding_from_candidate(
             rejected_candidate, "rejected", verify_claim["task_id"],
             verify_attempt_id=verify_claim["attempt_id"],
+            hunt_attempt_id=hunt_claim["attempt_id"],
             counter_evidence={
                 "rationale": "Input is strictly validated by the framework",
-                "anchors": [{"path": "danger.py", "line": 3}],
+                "anchors": [{"path": "danger.py", "line_start": 4, "line_end": 5}],
             },
         )
         submitted = [confirmed, rejected]
@@ -365,8 +363,8 @@ class TestSWR013Traceability(SWR013Base):
     def test_backward_trace_from_ledger_record_to_published_report(self):
         """反向追踪: ledger 事件 → 持久化工件 → 报告呈现。"""
         _, submitted, _ = self._run_to_complete_with_verified_finding()
-        stored_events = self.events("verified_findings_stored")
-        self.assertTrue(stored_events, "missing verified_findings_stored event")
+        stored_events = self.events("finding_adjudicated")
+        self.assertTrue(stored_events, "missing finding_adjudicated event")
 
         report_md = (self.run_dir / "report" / "REPORT.md").read_text(encoding="utf-8")
         trail_md = (self.run_dir / "report" / "AUDIT-TRAIL.md").read_text(encoding="utf-8")
@@ -376,9 +374,8 @@ class TestSWR013Traceability(SWR013Base):
             artifact = self.run_dir / ev["artifact"]
             self.assertTrue(artifact.exists(), f"event references missing artifact {ev['artifact']}")
             on_disk = json.loads(artifact.read_text(encoding="utf-8"))
+            self.assertIn(ev["finding_id"], {f["finding_id"] for f in on_disk})
             for f in on_disk:
-                # Finding ids recorded in the event match the artifact content.
-                self.assertIn(f["finding_id"], ev["finding_ids"])
                 # Machine-readable result carries every persisted finding...
                 self.assertIn(f["finding_id"], findings_json)
                 # ...the audit trail maps every finding's provenance...
@@ -412,31 +409,33 @@ class TestSWR013RejectionAndPending(SWR013Base):
     def test_rejected_rationale_and_pending_blockers_are_queryable(self):
         self.prepare_run()
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        hunts = [c for c in claims if c["spec"]["task_kind"] == "hunt"]
+        recon = next(c for c in claims if c["kind"] == "recon")
+        hunts = [c for c in claims if c["kind"] == "hunt"]
         self.submit_all([recon])
         hunt_claim = hunts[0]
-        candidate = self.candidate_for(hunt_claim["task_id"], hunt_claim["attempt_id"])
+        candidate = self.candidate_for(hunt_claim["task_id"])
         self.submit_all(hunts, records_fn=lambda c: [candidate])
 
         verify_claims = [
             c for c in self.app.next(self.run_id, self.run_dir, batch_size=10)
-            if c["spec"]["task_kind"] == "verify"
+            if c["kind"] == "verify"
         ]
         verify_claim = verify_claims[0]
         verifier = Verifier()
         rejected = verifier.create_finding_from_candidate(
             candidate, "rejected", verify_claim["task_id"],
             verify_attempt_id=verify_claim["attempt_id"],
+            hunt_attempt_id=hunt_claim["attempt_id"],
             counter_evidence={
                 "rationale": "guard framework.py enforces allow-list at entry",
-                "anchors": [{"path": "danger.py", "line": 3}],
+                "anchors": [{"path": "danger.py", "line_start": 4, "line_end": 5}],
             },
         )
         pending_candidate = dict(candidate, candidate_id="cand-swr013-pending")
         pending = verifier.create_finding_from_candidate(
             pending_candidate, "needs_validation", verify_claim["task_id"],
             verify_attempt_id=verify_claim["attempt_id"],
+            hunt_attempt_id=hunt_claim["attempt_id"],
             blockers=["requires runtime environment probe"],
             validation_plan="probe the deployment with a canary payload",
         )
@@ -454,11 +453,11 @@ class TestSWR013RejectionAndPending(SWR013Base):
             by_id[rejected["finding_id"]]["counter_evidence"]["rationale"],
             "guard framework.py enforces allow-list at entry",
         )
-        # Pending record queryable: blockers + validation plan persisted and
-        # rendered in NEEDS-VALIDATION.md.
+        # Pending record queryable: closed-enum blockers + detail validation_plan persisted.
         stored_pending = by_id[pending["finding_id"]]
-        self.assertEqual(stored_pending["blockers"], ["requires runtime environment probe"])
-        self.assertEqual(stored_pending["validation_plan"], "probe the deployment with a canary payload")
+        self.assertEqual(stored_pending["blockers"], ["missing_runtime_config"])
+        self.assertIn("probe the deployment with a canary payload", stored_pending["validation_plan"])
+        self.assertIn("requires runtime environment probe", stored_pending["validation_plan"])
         needs_md = (self.run_dir / "report" / "NEEDS-VALIDATION.md").read_text(encoding="utf-8")
         self.assertIn(pending["finding_id"], needs_md)
         self.assertIn("requires runtime environment probe", needs_md)
@@ -478,7 +477,7 @@ class TestSWR013Corruption(SWR013Base):
         referenced artifact while no attempt lease is left in flight."""
         self.prepare_run()
         claims = self.app.next(self.run_id, self.run_dir, batch_size=1)
-        self.assertEqual(claims[0]["spec"]["task_kind"], "recon")
+        self.assertEqual(claims[0]["kind"], "recon")
         self.submit_all(claims)
         artifact = self.run_dir / "tasks" / claims[0]["task_id"] / "result.json"
         self.assertTrue(artifact.exists())
@@ -492,7 +491,10 @@ class TestSWR013Corruption(SWR013Base):
             self.app.finalize(self.run_id, self.run_dir, findings=[])
         # Honest terminal state + explicit event; no report produced.
         self.assertEqual(self.run_state(), "corrupt")
-        corrupted = self.events("run_corrupted")
+        corrupted = [
+            e for e in self.events("run_state_changed")
+            if e.get("to_state") == "corrupt"
+        ]
         self.assertEqual(len(corrupted), 1)
         self.assertFalse((self.run_dir / "report" / "REPORT.md").exists())
 

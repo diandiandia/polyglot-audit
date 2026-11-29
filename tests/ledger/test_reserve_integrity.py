@@ -1,192 +1,77 @@
-"""Reserve-integrity regression tests (SWR-018 / SWR-019).
+"""Three-bucket isolation & reserve integrity tests (SWR21-013)."""
 
-Two honesty gaps in the claim/reserve path, each pinned here:
-
-- TaskQueue.claim swallowed non-budget reservation exceptions silently
-  (no event, no report, loop just stopped). The failure must be recorded
-  as a ``reserve_failed`` event with its reason and attempt context, and
-  the task must stay queued (SWR-018 invariant).
-- BudgetLedger.reserve skipped dimensions with no budget row silently
-  (no reservation, no tracking, no degradation record). SWR-019 requires
-  a dimension that cannot be constrained to be EXPLICITLY degraded: the
-  first reserve on it now creates a mode='unavailable' row, later
-  reserves stay no-ops against it, and get_summary reports the
-  dimension honestly instead of omitting it.
-
-Standard library only; runnable from unittest discovery.
-"""
-
-import json
 import shutil
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from auditkit.ledger.budget import BudgetLedger
-from auditkit.ledger.db import get_db_connection, init_database
+from auditkit.contracts.errors import BudgetExhaustedError, InvalidInputError
+from auditkit.ledger.budget import BUCKET_1_HUNT, BUCKET_2_VERIFY, BUCKET_3_ESCALATE, BudgetLedger
+from auditkit.ledger.db import Ledger, init_database
+from auditkit.ledger.event_store import EventStore
 from auditkit.ledger.task_queue import TaskQueue
 
 
-class ReserveIntegrityBase(unittest.TestCase):
+class TestReserveIntegrityV21(unittest.TestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.mkdtemp(prefix="reserve-integrity-")
-        self.db_path = Path(self.temp_dir) / "events.db"
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-reserve-"))
+        self.db_path = self.temp_dir / "events.db"
         init_database(self.db_path)
-        self.conn = get_db_connection(self.db_path)
-        self.run_id = "run-reserve-integrity"
-        self.conn.execute(
-            """
-            INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES (?, 'snp-001', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
-            """,
-            (self.run_id,),
-        )
-        self.conn.commit()
+        self.ledger = Ledger(self.db_path)
+        self.conn = self.ledger.conn
+        self.store = EventStore(self.conn)
+        self.budget = BudgetLedger(self.conn)
+        self.run_id = "run-res-v21"
+        self.store.create_run(self.run_id, "snp-001")
+        self.store.transition_state(self.run_id, "ready", "ready")
 
     def tearDown(self):
-        self.conn.close()
+        self.ledger.close()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-
-class TestClaimRecordsReserveFailure(ReserveIntegrityBase):
-    """SWR-018: a non-budget reserve failure is recorded, never swallowed."""
-
-    def test_non_budget_reserve_error_appends_reserve_failed_event(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
-
-        def broken_reserve(*args, **kwargs):
-            raise RuntimeError("ledger storage unavailable")
-
-        with mock.patch.object(queue.budget_ledger, "reserve", broken_reserve):
-            claims = queue.claim(self.run_id, batch_size=3, worker_id="worker-7")
-
-        # The loop stayed alive and handed out nothing.
-        self.assertEqual(claims, [])
-
-        # The task is untouched: still queued, no attempt row exists.
-        task = self.conn.execute(
-            "SELECT task_id, state, generation FROM tasks WHERE task_key = 'hunt:unit1'"
-        ).fetchone()
-        self.assertEqual(task["state"], "queued")
-        attempts = self.conn.execute("SELECT COUNT(*) AS c FROM attempts").fetchone()["c"]
-        self.assertEqual(attempts, 0)
-
-        # The failure is on the record with its reason and attempt context.
-        events = queue.event_store.get_events(self.run_id)
-        failures = [e for e in events if e["event_type"] == "reserve_failed"]
-        self.assertEqual(len(failures), 1, f"expected one reserve_failed event: {events}")
-        recorded = failures[0]
-        self.assertEqual(recorded["actor"], "worker-7")
-        payload = recorded["payload"]
-        self.assertEqual(payload["dimension"], "tasks")
-        self.assertIn("ledger storage unavailable", payload["reason"])
-        self.assertEqual(payload["error"], "RuntimeError")
-        self.assertEqual(payload["blocked_task_id"], task["task_id"])
-        self.assertTrue(str(payload["attempt_id"]).startswith("att-"))
-
-    def test_reserve_failed_does_not_poison_later_claims(self):
-        """After the recorded failure the queue still works: a healthy
-        reserve lets the same task be claimed normally."""
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
-
-        def broken_reserve(*args, **kwargs):
-            raise RuntimeError("transient ledger fault")
-
-        with mock.patch.object(queue.budget_ledger, "reserve", broken_reserve):
-            queue.claim(self.run_id, batch_size=1)
-
-        claim = queue.claim(self.run_id, batch_size=1)
-        self.assertEqual(len(claim), 1)
-        self.assertEqual(claim[0]["task_id"], queue.conn.execute(
-            "SELECT task_id FROM tasks WHERE task_key = 'hunt:unit1'"
-        ).fetchone()["task_id"])
-
-
-class TestUnbudgetedDimensionExplicitDegradation(ReserveIntegrityBase):
-    """SWR-019: an unconstrained dimension is explicitly degraded, not skipped."""
-
-    def test_reserve_without_budget_row_creates_unavailable_degradation(self):
-        budget = BudgetLedger(self.conn)
-        # No set_budget for 'tokens' anywhere.
-        budget.reserve(self.run_id, "att-degraded", "tokens", 3)
-
-        row = self.conn.execute(
-            "SELECT mode, limit_val, settled, reserved, unit FROM budget_dimensions "
-            "WHERE run_id = ? AND dimension = 'tokens'",
-            (self.run_id,),
-        ).fetchone()
-        self.assertIsNotNone(row, "degradation row must exist")
-        self.assertEqual(row["mode"], "unavailable")
-        self.assertEqual(row["limit_val"], 0)
-        self.assertEqual(row["reserved"], 0)
-        self.assertEqual(row["settled"], 0)
-
-        # A no-op reserve records no reservation against the dimension.
-        reservations = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM reservations WHERE attempt_id = 'att-degraded'"
-        ).fetchone()["c"]
-        self.assertEqual(reservations, 0)
-
-    def test_later_reserves_stay_noop_against_degraded_dimension(self):
-        budget = BudgetLedger(self.conn)
-        budget.reserve(self.run_id, "att-1", "tokens", 3)
-        budget.reserve(self.run_id, "att-2", "tokens", 2)
-
-        row = self.conn.execute(
-            "SELECT mode, reserved FROM budget_dimensions "
-            "WHERE run_id = ? AND dimension = 'tokens'",
-            (self.run_id,),
-        ).fetchone()
-        self.assertEqual(row["mode"], "unavailable")
-        self.assertEqual(row["reserved"], 0, "unavailable dimension must stay a no-op")
-
-    def test_summary_reports_degraded_dimension(self):
-        budget = BudgetLedger(self.conn)
-        budget.reserve(self.run_id, "att-1", "tokens", 3)
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}
-        self.assertIn("tokens", summary, "degraded dimension must not vanish from the summary")
-        entry = summary["tokens"]
-        self.assertEqual(entry["mode"], "unavailable")
-        self.assertEqual(entry["availability"], "unavailable")
-        self.assertEqual(entry["limit"], 0)
-        self.assertIsNone(entry["value"])
-
-    def test_claim_without_budget_config_degrades_tasks_dimension(self):
-        """Integration: a run with no budget config claims tasks normally,
-        and the tasks dimension lands in the summary as unavailable."""
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)
-        self.assertEqual(len(claim), 1, "unbudgeted tasks dimension must not block dispatch")
-
-        summary = {
-            b["dimension"]: b for b in queue.budget_ledger.get_summary(self.run_id)
-        }
-        self.assertIn("tasks", summary)
-        self.assertEqual(summary["tasks"]["mode"], "unavailable")
-
-    def test_enforced_dimension_still_refuses_and_tracks(self):
-        """The degradation path must not weaken enforcement: an enforced
-        dimension keeps refusing when the limit is breached."""
-        budget = BudgetLedger(self.conn)
-        from auditkit.contracts.errors import BudgetExhaustedError
-
-        budget.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
-        budget.reserve(self.run_id, "att-a", "tasks", 1)
+    def test_uninitialized_or_empty_bucket_fails_closed_with_budget_exhausted(self):
         with self.assertRaises(BudgetExhaustedError):
-            budget.reserve(self.run_id, "att-b", "tasks", 1)
-        row = self.conn.execute(
-            "SELECT mode, reserved FROM budget_dimensions "
-            "WHERE run_id = ? AND dimension = 'tasks'",
-            (self.run_id,),
-        ).fetchone()
-        self.assertEqual(row["mode"], "enforced")
-        self.assertEqual(row["reserved"], 1)
+            self.budget.reserve(self.run_id, BUCKET_1_HUNT, "att-uninit", 1)
+
+        self.budget.init_three_buckets(self.run_id, bucket_1_hunt=1, bucket_2_verify=2, bucket_3_escalate=0)
+        self.assertTrue(self.budget.reserve(self.run_id, BUCKET_1_HUNT, "att-1", 1))
+        with self.assertRaises(BudgetExhaustedError) as ctx:
+            self.budget.reserve(self.run_id, BUCKET_1_HUNT, "att-2", 1)
+        self.assertEqual(ctx.exception.bucket, BUCKET_1_HUNT)
+        # Verify bucket 2 remains untouched and available
+        self.assertEqual(self.budget.get_remaining(self.run_id, BUCKET_2_VERIFY), 2)
+
+    def test_non_budget_exception_during_claim_rolls_back_cleanly(self):
+        self.budget.init_three_buckets(self.run_id, bucket_1_hunt=2, bucket_2_verify=2)
+        q = TaskQueue(self.conn)
+        tid = q.enqueue(
+            self.run_id,
+            "hunt:u1",
+            "hunt",
+            {
+                "schema_version": "2.1",
+                "task_kind": "hunt",
+                "snapshot_id": "snp-001",
+                "unit": {"unit_id": "u1", "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}]},
+            },
+        )
+        with mock.patch.object(q.budget, "reserve", side_effect=RuntimeError("disk i/o fault")):
+            with self.assertRaises(RuntimeError):
+                q.claim(tid, mode="driver")
+        row = self.conn.execute("SELECT state, generation FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+        self.assertEqual(row["state"], "pending")
+        self.assertEqual(row["generation"], 0)
+
+    def test_forbid_bucket2_backflow_to_bucket1_allow_cede_to_bucket3(self):
+        self.budget.init_three_buckets(self.run_id, bucket_1_hunt=1, bucket_2_verify=5, bucket_3_escalate=0)
+        with self.assertRaises(InvalidInputError):
+            self.budget.cede_bucket2_to_bucket3(self.run_id, 2, target_bucket=BUCKET_1_HUNT)
+
+        res = self.budget.cede_bucket2_to_bucket3(self.run_id, 2, target_bucket=BUCKET_3_ESCALATE)
+        self.assertEqual(res["bucket_2_remaining"], 3)
+        self.assertEqual(res["bucket_3_remaining"], 2)
 
 
 if __name__ == "__main__":

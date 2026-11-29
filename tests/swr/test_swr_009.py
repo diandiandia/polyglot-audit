@@ -23,8 +23,15 @@ Covered here:
 import unittest
 
 from auditkit.analysis.verifier import Verifier
-from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.errors import InvalidInputError, ValidationRejected
 from auditkit.contracts.semantic_validator import SemanticValidator
+
+
+def _err_text(exc: BaseException) -> str:
+    msgs = [str(exc)]
+    for v in getattr(exc, "violations", ()) or ():
+        msgs.append(getattr(v, "message", str(v)))
+    return " | ".join(msgs)
 
 
 def _candidate() -> dict:
@@ -111,34 +118,34 @@ class TestSWR009(unittest.TestCase):
 
         one_step = dict(base)
         one_step["steps"] = [{"path": "b.py", "line": 12, "role": "sink"}]
-        with self.assertRaises(InvalidInputError) as ctx1:
+        with self.assertRaises(ValidationRejected) as ctx1:
             self.validator.validate_finding(one_step)
-        self.assertIn("2 steps", str(ctx1.exception))
+        self.assertIn("2 steps", _err_text(ctx1.exception))
 
         starts_mid = dict(base)
         starts_mid["steps"] = [
             {"path": "mid.py", "line": 1, "role": "propagator"},
             {"path": "b.py", "line": 12, "role": "sink"},
         ]
-        with self.assertRaises(InvalidInputError) as ctx2:
+        with self.assertRaises(ValidationRejected) as ctx2:
             self.validator.validate_finding(starts_mid)
-        self.assertIn("source", str(ctx2.exception))
+        self.assertIn("source", _err_text(ctx2.exception))
 
         ends_mid = dict(base)
         ends_mid["steps"] = [
             {"path": "a.py", "line": 8, "role": "source"},
             {"path": "mid.py", "line": 2, "role": "propagator"},
         ]
-        with self.assertRaises(InvalidInputError) as ctx3:
+        with self.assertRaises(ValidationRejected) as ctx3:
             self.validator.validate_finding(ends_mid)
-        self.assertIn("sink", str(ctx3.exception))
+        self.assertIn("sink", _err_text(ctx3.exception))
 
         empty_steps = dict(base)
         empty_steps["steps"] = []
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             self.validator.validate_finding(empty_steps)
 
-    # -- E3 prohibited in the first version ----------------------------------
+    # -- E3 without S4 prove evidence prohibited -----------------------------
     def test_e3_claim_is_prohibited(self):
         base = self.verifier.create_finding_from_candidate(
             _candidate(), "confirmed", "vt-6",
@@ -149,22 +156,25 @@ class TestSWR009(unittest.TestCase):
         )
         e3 = dict(base)
         e3["evidence_level"] = "E3"
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             self.validator.validate_finding(e3)
-        self.assertIn("E3", str(ctx.exception))
-        self.assertIn("prohibited", str(ctx.exception))
+        self.assertIn("E3", _err_text(ctx.exception))
+        self.assertIn("S4", _err_text(ctx.exception))
 
     def test_unknown_evidence_levels_fail(self):
         base = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "finding_id": "F-LVL",
             "verdict": "rejected",
             "evidence_level": "E9",
-            "counter_evidence": {"rationale": "constant input"},
+            "counter_evidence": {
+                "rationale": "constant input",
+                "anchors": [{"path": "app/handlers/upload.py", "line_start": 6, "line_end": 7}],
+            },
         }
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             self.validator.validate_finding(base)
-        self.assertIn("E1 or E2", str(ctx.exception))
+        self.assertIn("E1/E2/E3", _err_text(ctx.exception))
 
     def test_e1_default_for_every_non_confirmed_verdict(self):
         cand = _candidate()
@@ -175,7 +185,10 @@ class TestSWR009(unittest.TestCase):
         )
         rejected = self.verifier.create_finding_from_candidate(
             cand, "rejected", "vt-8",
-            counter_evidence={"rationale": "constant input"},
+            counter_evidence={
+                "rationale": "constant input",
+                "anchors": [{"path": "app/handlers/upload.py", "line_start": 6, "line_end": 7}],
+            },
         )
         unverified = self.verifier.create_finding_from_candidate(
             cand, "unverified", "vt-9", unverified_reason="budget exhausted",
@@ -215,19 +228,19 @@ class TestSWR009(unittest.TestCase):
         for drop in ("remediation", "rating", "languages", "title"):
             broken = dict(base)
             broken.pop(drop)
-            with self.assertRaises(InvalidInputError) as ctx:
+            with self.assertRaises(ValidationRejected) as ctx:
                 self.validator.validate_finding(broken)
-            self.assertIn(drop, str(ctx.exception))
+            self.assertIn(drop, _err_text(ctx.exception))
 
     def test_invalid_verdict_shape_is_refused(self):
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             self.validator.validate_finding({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "finding_id": "F-X",
                 "verdict": "confirmed_likely",
                 "evidence_level": "E2",
             })
-        self.assertIn("Invalid verdict", str(ctx.exception))
+        self.assertIn("invalid verdict", _err_text(ctx.exception).lower())
 
     def test_provenance_cycle_refused(self):
         base = self.verifier.create_finding_from_candidate(
@@ -240,9 +253,9 @@ class TestSWR009(unittest.TestCase):
         cyclic = dict(base)
         cyclic["finding_id"] = "cand-e2-1"
         cyclic["provenance"] = dict(base["provenance"], candidates=["cand-e2-1"])
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             self.validator.validate_finding(cyclic)
-        self.assertIn("Cycle", str(ctx.exception))
+        self.assertIn("cycle", _err_text(ctx.exception).lower())
 
 
 if __name__ == "__main__":

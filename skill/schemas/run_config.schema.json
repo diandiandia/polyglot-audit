@@ -1,21 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://polyglot-audit.internal/schemas/run_config.schema.json",
-  "description": "SWR-001 版本化数据契约；绑定 DSR-006/007/032/053。run_config 记录：audit 运行配置（目标、范围、预算、安全确认与报告语言）。",
+  "title": "RunConfig (v2.1)",
+  "description": "SWR21-001 / SD §4.2 authoritative contract for audit run configuration (target, run_dir, strategy, scope, budgets, safety acceptance, and snapshot reuse).",
   "type": "object",
   "required": [
     "schema_version",
     "target",
     "run_dir",
     "report_language",
-    "profile",
+    "coverage_strategy",
     "scope",
     "safety_acceptance"
   ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "1.0"
+      "const": "2.1"
     },
     "target": {
       "type": "string",
@@ -29,13 +30,82 @@
       "type": "string",
       "minLength": 2
     },
-    "profile": {
+    "coverage_strategy": {
       "enum": [
-        "quick",
-        "standard",
-        "deep"
+        "exhaustive",
+        "tiered"
       ]
     },
+    "snapshot_from": {
+      "type": "string",
+      "minLength": 1
+    },
+    "link_prior_run": {
+      "type": "string",
+      "minLength": 1
+    },
+    "enable_s4": {
+      "type": "boolean"
+    },
+    "host_adapter": {
+      "enum": [
+        "claude",
+        "codex",
+        "in_session"
+      ]
+    },
+    "context_window_tokens": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "framework_packs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "budgets": {
+      "$ref": "#/$defs/bucket_config"
+    },
+    "safety_acceptance": {
+      "$ref": "#/$defs/safety_acceptance"
+    },
+    "continuation_cost_multiplier": {
+      "type": "number",
+      "minimum": 0
+    },
+    "max_continuation_per_unit": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "packet_continuation_max_depth": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "packet_continuation_budget_chars": {
+      "type": "integer",
+      "minimum": 200
+    },
+    "verify_max_files": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "verify_max_hops": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "second_opinion_mode": {
+      "enum": [
+        "heterogeneous",
+        "reverse_challenge"
+      ]
+    }
+  },
+  "$defs": {
     "scope": {
       "type": "object",
       "required": [
@@ -64,19 +134,35 @@
         }
       }
     },
-    "budgets": {
-      "type": "array",
-      "items": {
-        "type": "object"
+    "bucket_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bucket_1_hunt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bucket_2_verify": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bucket_3_escalate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verify_ratio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "token_soft_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_second_opinion_per_candidate": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
-    },
-    "budget_autosize": {
-      "type": "boolean",
-      "description": "DA-10 full-coverage auto-sizing of the tasks budget (default true). Set false ONLY for fault injection / emergency cost control: pins the explicit budget even below the full-coverage requirement, with a loud budget_pinned_below_full_coverage event. Never a sampling mode."
-    },
-    "verify_budget_multiplier": {
-      "type": "number",
-      "description": "Verification allowance multiplier used by the DA-10 full-coverage budget sizing (default 2.0): required tasks = plan units x (1 + multiplier) + 1."
     },
     "safety_acceptance": {
       "type": "object",
@@ -101,16 +187,6 @@
           "type": "boolean"
         }
       }
-    },
-    "packet_continuation_max_depth": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Packet-continuation chain guard (O-T01): beyond this depth a dropped tail stays honestly uncovered. Default 8."
-    },
-    "packet_continuation_budget_chars": {
-      "type": "integer",
-      "minimum": 200,
-      "description": "Estimated character budget per continuation batch (O-T01): batches are packed from manifest line widths to fit one packet. Default 13600."
     }
   }
 }

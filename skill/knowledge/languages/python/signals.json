@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_py_01",
-    "pattern": "pickle\\.loads\\(untrusted_payload\\)",
+    "pattern": "\\b(?:pickle|marshal)\\.(?:loads?|Unpickler)\\s*\\(|\\bshelve\\.open\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-01"
+    "card_id": "py-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_02",
-    "pattern": "eval\\(user_expression\\)",
+    "pattern": "(?<![.\\w])\\beval\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-02"
+    "card_id": "py-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_03",
-    "pattern": "subprocess\\.Popen\\(.*shell=True\\)",
+    "pattern": "\\bsubprocess\\.(?:Popen|run|call)\\s*\\([^\\n]*\\bshell\\s*=\\s*True\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-03"
+    "card_id": "py-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_04",
-    "pattern": "os\\.path\\.join\\('/app/uploads',\\s*filename\\)",
+    "pattern": "^(?!.*\\bos\\.path\\.basename\\b).*\\bos\\.path\\.join\\s*\\(\\s*['\\\"][^'\\\"]+['\\\"]\\s*,\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-04"
+    "card_id": "py-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_05",
-    "pattern": "cursor\\.execute\\(f\\\"SELECT.*user_id",
+    "pattern": "\\.\\s*execute\\s*\\(\\s*f[\\\"']\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-05"
+    "card_id": "py-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_06",
-    "pattern": "xml\\.etree\\.ElementTree\\.fromstring\\(",
+    "pattern": "\\bxml\\.etree\\.ElementTree\\.fromstring\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-06"
+    "card_id": "py-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_07",
-    "pattern": "assert\\s+is_admin\\(user\\)",
+    "pattern": "^\\s*assert\\s+(?:is_|check_|has_|verify_)\\w+\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-07"
+    "card_id": "py-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_08",
-    "pattern": "urllib\\.request\\.urlopen\\(user_url\\)",
+    "pattern": "^(?!.*\\.startswith\\().*\\burllib\\.request\\.urlopen\\s*\\(\\s*[A-Za-z_]\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-08"
+    "card_id": "py-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_09",
-    "pattern": "random\\.choice\\(chars\\)",
+    "pattern": "\\brandom\\.(?:choice|randint|randrange)\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-09"
+    "card_id": "py-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_py_10",
-    "pattern": "request\\.raw\\.read\\(\\)",
+    "pattern": "\\.raw\\.read\\s*\\(\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "py-10"
+    "card_id": "py-10",
+    "status": "active"
   }
 ]

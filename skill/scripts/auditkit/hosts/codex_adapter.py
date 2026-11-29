@@ -1,42 +1,33 @@
-"""Driver adapter for Codex CLI worker execution.
+"""Headless Codex CLI driver adapter with x-* stripping, isolated `-C` cwd, and timeout/brace parity (v2.1).
 
-Implements DSR-003 / DSR-029 / DSR-064 / SD-09:
-- Launches Codex CLI in headless mode.
-- Isolates process execution and enforces process killing on timeout/cancellation.
-- Validates that target repo configs are not executed during audit invocation.
-- Classifies process exits into rate_limit / auth_error / timeout / other
-  (DSR-029), with per-category retryability.
-- Circuit breaker symmetric with the Claude adapter (DSR-064).
-- Bounded exponential backoff for retryable failures (max_retries default 2).
-- Per-task usage envelope: execute_worker returns (worker_result, usage) with
-  the usage dict captured from the SAME invocation (usage.schema semantics) —
-  never a shared adapter slot, which cross-attributed attempts when two
-  workers finished within each other's execute tail under real concurrency.
-- TerminationUncertainError with retains_budget=True when killpg outcome is
-  unconfirmed (DSR-064).
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.6 and SWR21-015:
+- Strips all `x-*` annotation keys via `strip_x_keys` before writing `--output-schema`.
+- Supports candidate CLI flags (`codex exec`, `--skip-git-repo-check`, `--json`, `-o`,
+  `--output-schema`, `--sandbox read-only`, `-C <abs_cwd>`, `-m`, `-c`, `codex exec resume`).
+- Always runs inside isolated empty `-C <abs_cwd>` (never mutable target repo).
+- Fixes v1 asymmetries: includes timeout category assignment, outermost brace `{...}`
+  extraction, token fallback parsing, `HostAuthError`, and `CircuitOpenError`.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-023  Codex CLI 独立适配：与 Claude 等价的分类/用量/熔断，不互相推断
-#   绑定实现: DSR-029, DSR-064
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
 import json
 import os
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from auditkit.contracts.errors import HostFailureError
+from auditkit.contracts.errors import CircuitOpenError, HostAuthError, HostFailureError
+from auditkit.contracts.schema_validator import strip_x_keys
 from auditkit.hosts.errors import TerminationUncertainError
 from auditkit.hosts.retry import (
+    CATEGORY_AUTH_ERROR,
     CATEGORY_FORMAT,
+    CATEGORY_RATE_LIMIT,
+    CATEGORY_TIMEOUT,
     backoff_delay_for_failure,
     build_usage_envelope,
     classify_exit_failure,
@@ -44,34 +35,59 @@ from auditkit.hosts.retry import (
 )
 
 
-def _usage_from_block(
-    parsed: Any,
-    attempt_id: Optional[str],
-    source: str,
-) -> Optional[Dict[str, Any]]:
-    """Map this invocation's host usage block onto usage.schema semantics.
-
-    Per-attempt usage envelope (P0 fix), symmetric with the Claude adapter:
-    the usage dict is built from the SAME parsed payload that produced the
-    returned worker_result and is returned together with it — it is never
-    parked on shared adapter state, so concurrent workers on one adapter
-    cannot cross-attribute per-attempt usage. Mapping follows SWR-020 /
-    DSR-033 with the generalized real-host search (O-02): the usage block is
-    located anywhere in the CLI's JSON output against a case-insensitive
-    alias table of common token-counter field names; a host-named block maps
-    to "exact", a shape-only match to "estimated", and a block without
-    usable numbers to an explicit "unavailable" with a reason. The host is
-    never inventable data: a payload without any usage block yields None.
-    ``attempt_id`` is stamped from the claim this execution served (the
-    service backfills its own authoritative claim attempt_id when unknown
-    here).
-    Requirements: SWR-020(用量映射) / DSR-033(逐次归属)
-    """
+def _usage_from_block(parsed: Any, attempt_id: Optional[str], source: str) -> Optional[Dict[str, Any]]:
     return build_usage_envelope(parsed, attempt_id, source)
 
 
+def _extract_codex_json(text: str) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """Strip markdown fences / JSONL envelopes / outer prose cleanly without mutating semantics."""
+    clean = (text or "").strip()
+    envelope_usage: Optional[Dict[str, Any]] = None
+
+    # Support JSONL stream events from `codex exec --json`
+    if "\n" in clean and clean.lstrip().startswith("{"):
+        last_message_text: Optional[str] = None
+        for line in clean.splitlines():
+            s = line.strip()
+            if not s or not s.startswith("{"):
+                continue
+            try:
+                ev = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(ev, dict):
+                if isinstance(ev.get("usage"), dict):
+                    envelope_usage = ev["usage"]
+                msg = ev.get("msg") or ev.get("item") or {}
+                if isinstance(msg, dict) and isinstance(msg.get("text"), str):
+                    last_message_text = msg["text"]
+                elif isinstance(ev.get("result"), str):
+                    last_message_text = ev["result"]
+        if last_message_text is not None:
+            clean = last_message_text.strip()
+
+    if "```json" in clean:
+        clean = clean.split("```json", 1)[1].split("```", 1)[0].strip()
+    elif "```" in clean:
+        clean = clean.split("```", 1)[1].split("```", 1)[0].strip()
+
+    try:
+        parsed = json.loads(clean)
+        if not isinstance(parsed, dict):
+            raise json.JSONDecodeError("Expected JSON object", clean, 0)
+        return parsed, envelope_usage
+    except json.JSONDecodeError:
+        start = clean.find("{")
+        end = clean.rfind("}")
+        if start != -1 and end > start:
+            parsed = json.loads(clean[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed, envelope_usage
+        raise
+
+
 class CodexDriverAdapter:
-    """Invokes Codex CLI as external worker."""
+    """Invokes Codex CLI cleanly as a headless read-only worker."""
 
     def __init__(
         self,
@@ -83,11 +99,15 @@ class CodexDriverAdapter:
         backoff_max: float = 30.0,
         rate_backoff_base: float = 30.0,
         rate_backoff_max: float = 120.0,
+        *,
+        sandbox_mode: str = "read-only",
+        use_json_events: bool = False,
+        model: Optional[str] = None,
+        config_overrides: Optional[List[str]] = None,
+        output_schema: Optional[Dict[str, Any]] = None,
+        resume_session_id: Optional[str] = None,
+        task_cwd: Optional[str] = None,
     ) -> None:
-        """Configure timeouts, retries, breaker, and backoff.
-
-        Requirements: SWR-023(support) / DSR-064(熔断退避)
-        """
         self.codex_binary = codex_binary
         self.timeout_seconds = timeout_seconds
         self.max_consecutive_failures = max_consecutive_failures
@@ -97,52 +117,70 @@ class CodexDriverAdapter:
         self.backoff_max = backoff_max
         self.rate_backoff_base = rate_backoff_base
         self.rate_backoff_max = rate_backoff_max
-        # NOTE: the former shared ``last_usage`` slot was removed (P0 fix).
-        # Usage is returned per execution by execute_worker; a shared slot
-        # cross-attributed per-attempt usage when two workers finished within
-        # each other's execute tail under real concurrency.
+        self.sandbox_mode = sandbox_mode
+        self.use_json_events = use_json_events
+        self.model = model
+        self.config_overrides = list(config_overrides or [])
+        self.output_schema = strip_x_keys(output_schema) if output_schema is not None else None
+        self.resume_session_id = resume_session_id
+        self.task_cwd = task_cwd
+
+    def build_command(
+        self,
+        *,
+        cwd_abs: str,
+        output_file: Optional[str] = None,
+        schema_file: Optional[str] = None,
+        resume_id: Optional[str] = None,
+    ) -> List[str]:
+        """Build Codex CLI argv (`codex exec` or `codex exec resume`) with isolated `-C <abs_cwd>`."""
+        cmd: List[str] = [self.codex_binary, "exec"]
+        res_id = resume_id or self.resume_session_id
+        if res_id:
+            cmd.extend(["resume", str(res_id)])
+        cmd.append("--skip-git-repo-check")
+        if self.sandbox_mode:
+            cmd.extend(["--sandbox", self.sandbox_mode])
+        cmd.extend(["-C", os.path.abspath(cwd_abs)])
+        if self.use_json_events:
+            cmd.append("--json")
+        if output_file:
+            cmd.extend(["-o", os.path.abspath(output_file)])
+        if schema_file:
+            cmd.extend(["--output-schema", os.path.abspath(schema_file)])
+        if self.model:
+            cmd.extend(["-m", str(self.model)])
+        for kv in self.config_overrides:
+            cmd.extend(["-c", str(kv)])
+        return cmd
+
+
 
     def execute_worker(
         self,
         prompt: str,
-        task_id: str,
         timeout: Optional[int] = None,
         attempt_id: Optional[str] = None,
+        *,
+        output_schema: Optional[Dict[str, Any]] = None,
+        resume_id: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        """Execute headless Codex worker and return (worker_result, usage).
-
-        Returns a per-execution tuple: the parsed JSON result plus the usage
-        dict captured from THIS invocation (usage.schema semantics:
-        schema_version / attempt_id / dimension / availability / value / unit
-        / source), or None when the host reported no usage block — absence is
-        reported as None, never invented. Usage travels with the result it
-        belongs to, so concurrent workers sharing this adapter each receive
-        their own usage (the removed ``last_usage`` slot swapped attribution
-        when completions interleaved).
-
-        Retryable failures are retried at most max_retries times with
-        exponential backoff; the circuit breaker halts dispatch after
-        max_consecutive_failures consecutive host failures.
-
-        ``attempt_id``, when supplied (the claim this call executes), is
-        stamped into the returned usage dict.
-        Requirements: SWR-023(无头执行) / DSR-029(退出分类), DSR-064(退避熔断), DSR-033(逐次用量)
-        """
         if self.consecutive_failures >= self.max_consecutive_failures:
-            breaker_exc = HostFailureError(
-                f"Circuit breaker tripped: {self.consecutive_failures} consecutive Codex host failures",
-                retryable=False,
+            raise CircuitOpenError(
+                f"Circuit breaker tripped: {self.consecutive_failures} consecutive Codex host failures"
             )
-            breaker_exc.breaker_tripped = True  # consumer: fail-safe pause
-            raise breaker_exc
 
         attempt = 0
         while True:
             try:
                 return self._execute_once(
-                    prompt, task_id, attempt_id, timeout or self.timeout_seconds
+                    prompt,
+                    attempt_id,
+                    timeout or self.timeout_seconds,
+                    output_schema=output_schema,
+                    resume_id=resume_id,
                 )
-            except TerminationUncertainError:
+            except (TerminationUncertainError, HostAuthError, CircuitOpenError):
                 raise
             except HostFailureError as exc:
                 if not exc.retryable or attempt >= self.max_retries:
@@ -162,42 +200,37 @@ class CodexDriverAdapter:
     def _execute_once(
         self,
         prompt: str,
-        task_id: str,
         attempt_id: Optional[str],
         effective_timeout: int,
+        *,
+        output_schema: Optional[Dict[str, Any]] = None,
+        resume_id: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        """Run one Codex headless invocation and classify its outcome. Requirements: SWR-023(support) / DSR-003(独立适配), DSR-029(单次分类), DSR-064(超时终止)"""
-        # Invocation contract (P0-1, verified against codex-cli 0.167.0):
-        # - the prompt is a POSITIONAL argument of `codex exec [OPTIONS] [PROMPT]`;
-        #   the real CLI rejects `--prompt` with "error: unexpected argument
-        #   '--prompt' found" (the fake host in tests/hosts/fake_hosts.py
-        #   enforces this so the defect class cannot hide behind a permissive fake);
-        # - `--skip-git-repo-check` deterministically disables codex's own git
-        #   trust gate ("Not inside a trusted directory and --skip-git-repo-check
-        #   was not specified."). SR-017 explicitly supports non-Git targets:
-        #   this audit's isolation comes from the frozen snapshot plus the
-        #   user's safety acceptance (SR-015), not from codex's interactive
-        #   trust convenience, so the gate is disabled to keep non-Git targets
-        #   equally auditable.
-        # Stream contract (IFC-04 / DA-05): the worker process must never
-        # inherit the runner's interactive stdin. stdin=PIPE binds a
-        # runner-owned pipe instead: the prompt is written once and the pipe
-        # closed, so codex exec (which reads its prompt from stdin when no
-        # positional prompt is given) receives exactly this payload and the
-        # runner's own stdin is untouched -- no blocking, no swallowed input.
-        # Prompt-via-pipe also removes the OS single-argument length ceiling
-        # that large review packets would otherwise hit on the argv path
-        # (probes keep the positional form: their prompts are tiny).
-        cmd = [
-            self.codex_binary,
-            "exec",
-            "--skip-git-repo-check",
-        ]
+        workdir = tempfile.mkdtemp(prefix="auditkit-codex-cwd-")
+        run_cwd = os.path.abspath(self.task_cwd or workdir)
+        schema_file: Optional[str] = None
+        output_file: Optional[str] = None
+
+        eff_schema = strip_x_keys(output_schema) if output_schema is not None else self.output_schema
+        if eff_schema is not None:
+            schema_file = os.path.join(workdir, "output_schema.json")
+            with open(schema_file, "w", encoding="utf-8") as sf:
+                json.dump(eff_schema, sf)
+            output_file = os.path.join(workdir, "last_message.json")
+
+        cmd = self.build_command(
+            cwd_abs=run_cwd,
+            output_file=output_file,
+            schema_file=schema_file,
+            resume_id=resume_id,
+        )
 
         proc = None
+        stdout = ""
         try:
             proc = subprocess.Popen(
                 cmd,
+                cwd=run_cwd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -205,22 +238,18 @@ class CodexDriverAdapter:
                 preexec_fn=os.setsid if hasattr(os, "setsid") else None,
             )
 
-            stdout, stderr = proc.communicate(input=prompt + '\n', timeout=effective_timeout)
+            stdout, stderr = proc.communicate(input=prompt + "\n", timeout=effective_timeout)
             if proc.returncode != 0:
                 self.consecutive_failures += 1
-                # Both streams are classification evidence (see retry.py):
-                # hosts print API errors on either stderr or stdout, and the
-                # failure reason must stay diagnosable when one is empty.
                 category, retryable = classify_exit_failure(stderr, proc.returncode, stdout=stdout)
-                if category == "rate_limit":
+                if category == CATEGORY_AUTH_ERROR:
+                    raise HostAuthError(
+                        f"Codex authentication failure: stderr={stderr[:200]!r} stdout_tail={stdout[-200:]!r}"
+                    )
+                if category == CATEGORY_RATE_LIMIT:
                     exc = HostFailureError(
                         f"Codex rate limited: stderr={stderr[:200]!r} stdout_tail={stdout[-200:]!r}",
                         retryable=True,
-                    )
-                elif category == "auth_error":
-                    exc = HostFailureError(
-                        f"Codex authentication failure: stderr={stderr[:200]!r} stdout_tail={stdout[-200:]!r}",
-                        retryable=False,
                     )
                 else:
                     exc = HostFailureError(
@@ -228,42 +257,43 @@ class CodexDriverAdapter:
                         f"stderr={stderr[:200]!r} stdout_tail={stdout[-200:]!r}",
                         retryable=retryable,
                     )
-                exc.category = category  # consumer: rate-aware retry backoff
+                exc.category = category
                 raise exc
 
-            # Reset consecutive failures on success
             self.consecutive_failures = 0
 
-            clean = stdout.strip()
-            if "```json" in clean:
-                clean = clean.split("```json")[1].split("```")[0].strip()
-            elif "```" in clean:
-                clean = clean.split("```")[1].split("```")[0].strip()
+            raw_output = stdout
+            if output_file and os.path.isfile(output_file):
+                try:
+                    msg_txt = open(output_file, "r", encoding="utf-8").read().strip()
+                    if msg_txt:
+                        raw_output = msg_txt
+                except OSError:
+                    pass
 
-            parsed = json.loads(clean)
-            return parsed, _usage_from_block(
-                parsed, attempt_id, source=type(self).__name__
-            )
+            parsed, env_usage_block = _extract_codex_json(raw_output)
+            usage = None
+            if env_usage_block is not None:
+                usage = build_usage_envelope({"usage": env_usage_block}, attempt_id, source=type(self).__name__)
+            if usage is None:
+                usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
+            return parsed, usage
 
         except subprocess.TimeoutExpired:
             self.consecutive_failures += 1
-            if proc:
-                confirmed = self._kill_process_group(proc)
-            else:
-                confirmed = False
+            confirmed = self._kill_process_group(proc) if proc else False
             if not confirmed:
                 raise TerminationUncertainError(
                     f"Codex worker timed out after {effective_timeout}s and "
-                    "process-group termination could not be confirmed; attempt "
-                    "budget must be retained pending resolution"
+                    "process-group termination could not be confirmed"
                 )
-            raise HostFailureError(f"Codex worker timed out after {effective_timeout}s", retryable=True)
+            timeout_exc = HostFailureError(
+                f"Codex worker timed out after {effective_timeout}s", retryable=True
+            )
+            timeout_exc.category = CATEGORY_TIMEOUT
+            raise timeout_exc
 
         except json.JSONDecodeError as e:
-            # Bounded format retry (DA-13): see claude_adapter — real workers
-            # occasionally emit prose-only or malformed/truncated JSON; one
-            # fresh execution usually produces contract output, so this is
-            # retryable within the existing attempt/generation caps.
             exc = HostFailureError(
                 f"Failed to parse Codex JSON output: {e}\nRaw output: {stdout[:200]}",
                 retryable=True,
@@ -276,12 +306,13 @@ class CodexDriverAdapter:
                 self._kill_process_group(proc)
             raise
 
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
     def extract_usage(self, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Extract the usage block from a structured worker result (or None). Requirements: SWR-020(support) / DSR-033(用量提取)"""
         return extract_usage(result)
 
     def _kill_process_group(self, proc: subprocess.Popen) -> bool:
-        """Kill entire process group; return True only if termination confirmed. Requirements: SWR-023(support) / DSR-064(进程组终止)"""
         try:
             if hasattr(os, "killpg") and hasattr(os, "getpgid"):
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -294,3 +325,4 @@ class CodexDriverAdapter:
             return True
         except subprocess.TimeoutExpired:
             return False
+

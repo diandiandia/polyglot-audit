@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_07",
-      "pattern": "Html\\.Raw\\(Model\\.UserBio\\)",
+      "pattern": "@?Html\\.Raw\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-07"
+      "card_id": "csharp-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

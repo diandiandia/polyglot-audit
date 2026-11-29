@@ -1,34 +1,24 @@
 """Capability representation, feature matrix, and safety policy enforcement.
 
-Implements DSR-001 / DSR-005 / DSR-021 / SD-09 / IFC-02:
-- Tracks capabilities per adapter: enforced, not_enforced, unknown.
-- Explicit reasoning when feature is unknown or not enforced.
-- Requires user safety acceptance before allowing execution if sandboxing is not enforced.
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.6 and SWR21-014:
+- Tracks host and runtime capabilities with three states: `enforced`, `mitigated`, `unknown`.
 - Never falsely claims token/cost hard limits or MCP OS sandboxing.
+- Requires explicit user approval when OS isolation is not enforced.
+- Detects CLI version upgrades requiring re-probing (`needs_reprobe`).
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-015  无法强制的权限在启动前披露并需用户明确接受，禁止静默降级
-#   绑定实现: DSR-021
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
 import datetime
 from typing import Any, Dict, List, Optional
 
-from auditkit.contracts.errors import (
-    CapabilityUnavailableError,
-    SafetyApprovalRequiredError,
-)
+from auditkit.contracts.errors import SafetyApprovalRequiredError
 
 
 class FeatureState:
     ENFORCED = "enforced"
-    NOT_ENFORCED = "not_enforced"
+    MITIGATED = "mitigated"
+    NOT_ENFORCED = "mitigated"
     UNKNOWN = "unknown"
 
 
@@ -41,40 +31,44 @@ class Capability:
         adapter_version: str,
         features: Optional[Dict[str, Dict[str, Any]]] = None,
         checked_at: Optional[str] = None,
+        mcp_non_sandbox_disclosed: Optional[bool] = None,
     ) -> None:
-        """Build a capability with conservative default disclosures.
-
-        Requirements: SWR-015(support) / DSR-021(能力披露)
-        """
         self.adapter = adapter
         self.adapter_version = adapter_version
         self.checked_at = checked_at or datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.mcp_non_sandbox_disclosed = (
+            mcp_non_sandbox_disclosed if mcp_non_sandbox_disclosed is not None else (adapter == "in_session")
+        )
         self.features = features or {
-            "structured_output": {"state": FeatureState.UNKNOWN, "reason": "Not probed in offline test"},
+            "structured_output": {"state": FeatureState.UNKNOWN, "reason": "Not probed in offline run"},
             "headless_cli": {"state": FeatureState.UNKNOWN, "reason": "Requires active probe"},
-            "filesystem_isolation": {"state": FeatureState.NOT_ENFORCED, "reason": "MCP and host prompts do not enforce OS sandbox"},
+            "filesystem_isolation": {
+                "state": FeatureState.MITIGATED,
+                "reason": "Host prompts and three-root path checks do not replace OS sandbox",
+            },
             "network_isolation": {"state": FeatureState.UNKNOWN, "reason": "Host network policy unprobed"},
-            "execution_isolation": {"state": FeatureState.NOT_ENFORCED, "reason": "Target execution prohibited by default"},
-            "hard_token_budget": {"state": FeatureState.UNKNOWN, "reason": "Upstream token hard limits not provable"},
+            "execution_isolation": {
+                "state": FeatureState.MITIGATED,
+                "reason": "Target execution prohibited except S4 explicit OS sandbox",
+            },
+            "hard_token_budget": {"state": FeatureState.UNKNOWN, "reason": "Upstream token hard limits unverified"},
         }
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize the capability report.
-
-        Requirements: SWR-023(support) / DSR-001(能力报告)
-        """
-        return {
-            "schema_version": "1.0",
+        """Serialize capability card to match `run_state.schema.json` `$defs/capability`."""
+        data: Dict[str, Any] = {
             "adapter": self.adapter,
             "adapter_version": self.adapter_version,
             "checked_at": self.checked_at,
             "features": self.features,
         }
+        if self.mcp_non_sandbox_disclosed:
+            data["mcp_non_sandbox_disclosed"] = True
+        return data
 
     def verify_safety_policy(self, safety_acceptance: Dict[str, Any]) -> None:
-        """Verify that user has explicitly approved running with unverified or un-enforced isolation. Requirements: SWR-015(批准门禁) / DSR-021(未批禁启)"""
-        user_approved = safety_acceptance.get("user_approved", False)
-
+        """Require explicit user approval when OS-level sandbox isolation is not enforced."""
+        user_approved = bool(safety_acceptance.get("user_approved", False))
         fs_state = self.features.get("filesystem_isolation", {}).get("state")
         exec_state = self.features.get("execution_isolation", {}).get("state")
         net_state = self.features.get("network_isolation", {}).get("state")
@@ -84,7 +78,6 @@ class Capability:
             or exec_state != FeatureState.ENFORCED
             or net_state != FeatureState.ENFORCED
         )
-
         if requires_approval and not user_approved:
             raise SafetyApprovalRequiredError(
                 "Host environment does not enforce OS-level sandbox isolation (filesystem, execution, network). "
@@ -95,3 +88,20 @@ class Capability:
                     "network_isolation": net_state,
                 },
             )
+
+
+def needs_reprobe(
+    previous_caps: Dict[str, Dict[str, Any]],
+    current_versions: Dict[str, str],
+) -> List[str]:
+    """Return adapter names whose CLI version changed since last probe, requiring re-probing."""
+    stale_adapters: List[str] = []
+    for adapter, new_ver in current_versions.items():
+        prev = previous_caps.get(adapter)
+        if not isinstance(prev, dict):
+            stale_adapters.append(adapter)
+            continue
+        prev_ver = str(prev.get("adapter_version") or "unknown")
+        if prev_ver != str(new_ver):
+            stale_adapters.append(adapter)
+    return sorted(stale_adapters)

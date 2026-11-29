@@ -1,431 +1,591 @@
-"""Multi-dimensional budget ledger and reservation management.
+"""Three-bucket isolated budget ledger with atomic SQL concurrency control (v2.1).
 
-Implements DSR-019 / DSR-020 / DSR-033 / DSR-066 / SD-07:
-- Integer units and explicit currency/units.
-- Atomic reservation in enforced mode before claim dispatch.
-- Verification budget protection (hunt tasks cannot consume verification reservation).
-- Safe settlement: u <= r releases (r - u); u > r freezes dispatch.
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §7, SYSTEM_DESIGN §3.4 and SWR21-013:
+- Buckets: `bucket_1_hunt` (planned hunt + continuation multiplier),
+  `bucket_2_verify` (exclusive verify base; Hunt strictly forbidden),
+  `bucket_3_escalate` (high-risk 2nd opinion + optional S4, S4 defaults to 0),
+  plus `adjudicate_pool` (independent increment for `finalize --adjudicate`).
+- Atomic single-row conditional UPDATE inside BEGIN IMMEDIATE enforces mutex on the last 1 slot.
+- `top_up(run_id, bucket, amount)` proportionally adjusts `bucket_2_verify` when topping up Bucket 1,
+  and NEVER alters `runs.state` (`paused` stays `paused`).
+- Forbids idle `bucket_2_verify -> bucket_1_hunt` backflow; permits explicit `bucket_2_verify -> bucket_3_escalate`.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-019  预算事务预留与结算：已结算+保留+新预留 ≤ 上限；不可度量维度诚实降级（unavailable）
-#   绑定实现: DSR-020, DSR-033, DSR-066
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
-import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
 
-from auditkit.contracts.errors import BudgetExhaustedError, StorageError
+import json
+import math
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+from auditkit.contracts.errors import BudgetExhaustedError, InvalidInputError, LedgerCorruptError
+from auditkit.ledger.event_store import EventStore
+
+BUCKET_1_HUNT = "bucket_1_hunt"
+BUCKET_2_VERIFY = "bucket_2_verify"
+BUCKET_3_ESCALATE = "bucket_3_escalate"
+ADJUDICATE_POOL = "adjudicate_pool"
 
 
 class BudgetLedger:
-    """Manages multi-dimensional budgets and atomic reservations."""
+    """Manages isolated task-dimension buckets, atomic reserve/settle, top-ups, and backpressure."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
-        """Bind the ledger connection for budget accounting.
-
-        Requirements: SWR-019(support) / DSR-020(账本装配)
-        """
         self.conn = conn
+        self.events = EventStore(conn)
+
+    def init_three_buckets(
+        self,
+        run_id: str,
+        *,
+        bucket_1_hunt: int,
+        bucket_2_verify: int,
+        bucket_3_escalate: int = 0,
+        continuation_multiplier: float = 1.0,
+        max_continuation_per_unit: int = 8,
+        verify_ratio: float = 1.0,
+        token_soft_limit: Optional[int] = None,
+        max_second_opinion_per_candidate: int = 2,
+        enable_s4: bool = False,
+        in_tx: bool = False,
+    ) -> None:
+        """Initialize isolated buckets B1, B2, B3 for a prepared run."""
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            b1_meta = {
+                "continuation_multiplier": float(continuation_multiplier),
+                "max_continuation_per_unit": int(max_continuation_per_unit),
+            }
+            b2_meta = {
+                "verify_ratio": float(verify_ratio),
+                "calibrated_candidate_rate": None,
+                "token_soft_limit": token_soft_limit,
+                "token_soft_consumed": 0,
+            }
+            b3_meta = {
+                "max_second_opinion_per_candidate": int(max_second_opinion_per_candidate),
+                "enable_s4": bool(enable_s4),
+                "s4_limit": int(bucket_3_escalate if enable_s4 else 0),
+                "s4_consumed": 0,
+            }
+            for dim, lim, meta in (
+                (BUCKET_1_HUNT, int(bucket_1_hunt), b1_meta),
+                (BUCKET_2_VERIFY, int(bucket_2_verify), b2_meta),
+                (BUCKET_3_ESCALATE, int(bucket_3_escalate), b3_meta),
+            ):
+                if lim < 0:
+                    raise InvalidInputError(f"Bucket '{dim}' limit must be >= 0, got {lim}")
+                self._upsert_bucket(run_id, dim, "enforced", lim, "tasks", meta)
+                self.events.append_event(
+                    run_id,
+                    "budget_adjusted",
+                    {"operation": "init", "bucket_id": dim, "delta": lim, "new_limit": lim},
+                    in_tx=True,
+                )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
+
+    def _upsert_bucket(
+        self,
+        run_id: str,
+        dimension: str,
+        mode: str,
+        limit_val: int,
+        unit: str,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO budget_dimensions (run_id, dimension, mode, limit_val, settled, reserved, unit, metadata_json)
+            VALUES (?, ?, ?, ?, 0, 0, ?, ?)
+            ON CONFLICT(run_id, dimension) DO UPDATE SET
+                mode = excluded.mode,
+                limit_val = excluded.limit_val,
+                unit = excluded.unit,
+                metadata_json = excluded.metadata_json
+            """,
+            (run_id, dimension, mode, int(limit_val), unit, json.dumps(meta or {})),
+        )
 
     def set_budget(
         self,
         run_id: str,
         dimension: str,
+        mode: str,
         limit_val: int,
-        unit: str,
-        mode: str = "enforced",
+        unit: str = "tasks",
+        *,
+        in_tx: bool = False,
     ) -> None:
-        """Initialize or update a budget dimension. Requirements: SWR-019(分维模式) / DSR-020(预算设定)"""
-        self.conn.execute(
-            """
-            INSERT INTO budget_dimensions (run_id, dimension, mode, limit_val, settled, reserved, unit)
-            VALUES (?, ?, ?, ?, 0, 0, ?)
-            ON CONFLICT(run_id, dimension) DO UPDATE SET
-                mode = excluded.mode,
-                limit_val = excluded.limit_val,
-                unit = excluded.unit
-            """,
-            (run_id, dimension, mode, limit_val, unit),
-        )
+        """Create or update a budget dimension limit cleanly inside transaction."""
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            self._upsert_bucket(run_id, dimension, mode, limit_val, unit)
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
+
+    def get_remaining(self, run_id: str, dimension: str) -> int:
+        """Return remaining atomic capacity `(limit_val - settled - reserved)` for one bucket."""
+        row = self.conn.execute(
+            "SELECT limit_val, settled, reserved FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+            (run_id, dimension),
+        ).fetchone()
+        if row is None:
+            return 0
+        return max(0, int(row["limit_val"]) - int(row["settled"]) - int(row["reserved"]))
 
     def reserve(
         self,
         run_id: str,
-        attempt_id: str,
         dimension: str,
-        amount: int,
-        is_hunt_task: bool = False,
-        verify_reserve_ratio: float = 0.3,
-    ) -> None:
-        """Reserve budget for an attempt atomically (DSR-020).
-
-        The read-check-update sequence runs inside BEGIN IMMEDIATE ... COMMIT when
-        no transaction is already active on the connection, so two concurrent
-        reservers competing for the last unit cannot both succeed. Raises
-        BudgetExhaustedError if an enforced limit would be breached. Enforces
-        verification budget protection if is_hunt_task is True.
-        Requirements: SWR-019(原子预留) / DSR-020(并发唯一), DSR-066(验证保护)
-        """
-        own_tx = not self.conn.in_transaction
-        if own_tx:
-            self.conn.execute("BEGIN IMMEDIATE")
+        attempt_id: str,
+        amount: int = 1,
+        *,
+        in_tx: bool = False,
+        allow_unavailable_passthrough: bool = False,
+    ) -> bool:
+        """Atomically reserve `amount` from `dimension`, failing on exhaustion (`BudgetExhaustedError`)."""
+        if amount < 0:
+            raise InvalidInputError(f"Reserve amount must be >= 0, got {amount}")
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
         try:
-            self._apply_reserve(run_id, attempt_id, dimension, amount, is_hunt_task, verify_reserve_ratio)
-        except BaseException:
-            if own_tx:
-                self.conn.execute("ROLLBACK")
+            res = self._apply_reserve(run_id, dimension, attempt_id, amount, allow_unavailable_passthrough)
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return res
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
             raise
-        if own_tx:
-            self.conn.execute("COMMIT")
 
     def _apply_reserve(
         self,
         run_id: str,
-        attempt_id: str,
         dimension: str,
+        attempt_id: str,
         amount: int,
-        is_hunt_task: bool,
-        verify_reserve_ratio: float,
-    ) -> None:
-        """Reservation body executed inside the caller's transaction. Requirements: SWR-019(support) / DSR-020(预留体), DSR-066(验证保留)"""
+        allow_unavailable_passthrough: bool = False,
+    ) -> bool:
+        existing = self.conn.execute(
+            "SELECT state FROM reservations WHERE attempt_id = ? AND dimension = ?",
+            (attempt_id, dimension),
+        ).fetchone()
+        if existing is not None:
+            return True
+
         row = self.conn.execute(
             "SELECT mode, limit_val, settled, reserved FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
             (run_id, dimension),
         ).fetchone()
+        if row is None:
+            if allow_unavailable_passthrough:
+                return False
+            raise BudgetExhaustedError(
+                f"Budget bucket '{dimension}' is uninitialized or exhausted for run '{run_id}'",
+                bucket=dimension,
+                dimension=dimension,
+            )
 
-        if not row:
-            # SWR-019: a dimension with no declared budget cannot be
-            # enforced — and it must not silently vanish either. Record an
-            # explicit degradation row (mode='unavailable') so the
-            # unconstrained dimension stays visible in get_summary and the
-            # "no limit applies here" fact is auditable instead of implied.
+        mode = str(row["mode"])
+        if mode != "enforced":
             self.conn.execute(
                 """
-                INSERT INTO budget_dimensions
-                    (run_id, dimension, mode, limit_val, settled, reserved, unit)
-                VALUES (?, ?, 'unavailable', 0, 0, 0, 'unknown')
-                ON CONFLICT(run_id, dimension) DO NOTHING
+                INSERT INTO reservations (attempt_id, run_id, dimension, reserved_val, settled_val, state)
+                VALUES (?, ?, ?, ?, NULL, 'reserved')
                 """,
-                (run_id, dimension),
+                (attempt_id, run_id, dimension, amount),
             )
-            return
+            return True
 
-        mode = row["mode"]
-        if mode == "unavailable":
-            # Explicitly degraded dimension (SWR-019: 无法约束的维度明确降级):
-            # there is no budget to reserve against, so reserve stays a
-            # no-op — the degradation row is the durable record that the
-            # dimension is unconstrained, and later reserves keep leaving it
-            # untouched (traceable, never silently unaccounted).
-            return
-
-        limit_val = row["limit_val"]
-        settled = row["settled"]
-        reserved = row["reserved"]
-
-        if mode == "enforced":
-            available = limit_val - (settled + reserved)
-
-            # Verification protection: if hunt task, protect verify_reserve_ratio of total limit
-            if is_hunt_task:
-                protected_for_verify = int(limit_val * verify_reserve_ratio)
-                max_hunt_available = max(0, available - protected_for_verify)
-                if amount > max_hunt_available:
-                    raise BudgetExhaustedError(
-                        f"Budget limit reached for hunt on dimension '{dimension}' "
-                        f"(available: {max_hunt_available}, requested: {amount}, protected for verify: {protected_for_verify})"
-                    )
-
-            if amount > available:
-                raise BudgetExhaustedError(
-                    f"Budget exhausted for dimension '{dimension}' "
-                    f"(limit: {limit_val}, settled: {settled}, reserved: {reserved}, requested: {amount})"
-                )
-
-        # Reservation accounting applies to every RESERVABLE mode: only
-        # `enforced` may refuse (hard limit), but observed dimensions still
-        # track their outstanding reservations honestly — a reservation that
-        # is not reflected in `reserved` would under-report the committed
-        # budget (DSR-020 / SR-019: degraded dimensions stay honest, never
-        # unaccounted). The explicitly degraded `unavailable` mode never
-        # reaches this point: it cannot constrain anything, so its reserve
-        # stays a no-op above (SWR-019).
-        self.conn.execute(
+        cur = self.conn.execute(
             """
             UPDATE budget_dimensions
             SET reserved = reserved + ?
             WHERE run_id = ? AND dimension = ?
+              AND (settled + reserved + ?) <= limit_val
             """,
-            (amount, run_id, dimension),
+            (amount, run_id, dimension, amount),
         )
+        if cur.rowcount == 0:
+            rem = max(0, int(row["limit_val"]) - int(row["settled"]) - int(row["reserved"]))
+            raise BudgetExhaustedError(
+                f"Bucket '{dimension}' exhausted (requested={amount}, remaining={rem})",
+                bucket=dimension,
+                dimension=dimension,
+                details={"requested": amount, "remaining": rem, "limit": int(row["limit_val"])},
+            )
 
         self.conn.execute(
             """
-            INSERT INTO reservations (attempt_id, dimension, reserved_val, settled_val, state)
-            VALUES (?, ?, ?, NULL, 'reserved')
-            ON CONFLICT(attempt_id, dimension) DO UPDATE SET
-                reserved_val = excluded.reserved_val,
-                state = 'reserved'
+            INSERT INTO reservations (attempt_id, run_id, dimension, reserved_val, settled_val, state)
+            VALUES (?, ?, ?, ?, NULL, 'reserved')
             """,
-            (attempt_id, dimension, amount),
+            (attempt_id, run_id, dimension, amount),
         )
+        return True
 
-    def release(self, attempt_id: str, run_id: Optional[str] = None) -> int:
-        """Release all outstanding reservations of an attempt (DSR-019 / DSR-065).
-
-        Returns the number of reservation rows released. Released amounts are
-        returned to the available pool (reserved is decreased). Settled or
-        already released reservations are left untouched.
-
-        ``run_id``: when given, the reservations are attributed to this run
-        directly. This supports in-process reservations whose key is not a
-        dispatch attempt row (e.g. connector evaluation budgets); without it,
-        the run is resolved through the attempt -> task join, and reservations
-        without a matching attempt row are left untouched.
-        Requirements: SWR-019(释放回池) / DSR-019(恢复释放), DSR-020(预留释放), DSR-065(重试释放)
-        """
-        own_tx = not self.conn.in_transaction
-        if own_tx:
-            self.conn.execute("BEGIN IMMEDIATE")
+    def release(self, attempt_id: str, run_id: Optional[str] = None, *, in_tx: bool = False) -> int:
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
         try:
             released = self._apply_release(attempt_id, run_id)
-        except BaseException:
-            if own_tx:
-                self.conn.execute("ROLLBACK")
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return released
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
             raise
-        if own_tx:
-            self.conn.execute("COMMIT")
-        return released
 
     def _apply_release(self, attempt_id: str, run_id: Optional[str] = None) -> int:
-        """Release body executed inside the caller's transaction. Requirements: SWR-019(support) / DSR-020(释放体)"""
-        res_rows = self.conn.execute(
-            "SELECT dimension, reserved_val FROM reservations WHERE attempt_id = ? AND state = 'reserved'",
+        rows = self.conn.execute(
+            "SELECT run_id, dimension, reserved_val FROM reservations WHERE attempt_id = ? AND state = 'reserved'",
             (attempt_id,),
         ).fetchall()
-        released = 0
-        for r in res_rows:
-            resolved_run_id = run_id
-            if resolved_run_id is None:
-                task_row = self.conn.execute(
-                    """
-                    SELECT t.run_id
-                    FROM attempts a
-                    JOIN tasks t ON a.task_id = t.task_id
-                    WHERE a.attempt_id = ?
-                    """,
-                    (attempt_id,),
-                ).fetchone()
-                if not task_row:
-                    continue
-                resolved_run_id = task_row["run_id"]
+        total = 0
+        for r in rows:
+            rid = run_id or str(r["run_id"])
+            val = int(r["reserved_val"])
             self.conn.execute(
                 """
                 UPDATE budget_dimensions
-                SET reserved = max(0, reserved - ?)
+                SET reserved = MAX(0, reserved - ?)
                 WHERE run_id = ? AND dimension = ?
                 """,
-                (r["reserved_val"], resolved_run_id, r["dimension"]),
+                (val, rid, r["dimension"]),
             )
             self.conn.execute(
-                "UPDATE reservations SET state = 'released' WHERE attempt_id = ? AND dimension = ?",
+                "UPDATE reservations SET state = 'released', settled_val = 0 WHERE attempt_id = ? AND dimension = ?",
                 (attempt_id, r["dimension"]),
             )
-            released += 1
-        return released
+            total += val
+        return total
 
     def settle(
         self,
         attempt_id: str,
-        dimension: str,
-        actual_used: Optional[int],
+        actual_amount: Optional[int] = None,
         run_id: Optional[str] = None,
-    ) -> None:
-        """Settle reserved budget against actual usage (DSR-020 / DSR-033).
-
-        actual_used=None records unknown usage: the reserved amount is moved to
-        settled (never released back to the available pool). Runs atomically via
-        BEGIN IMMEDIATE when no transaction is active on the connection.
-
-        ``run_id``: when given, the settlement is attributed to this run
-        directly (used for in-process reservations such as connector evaluation
-        budgets whose key is not a dispatch attempt row).
-        Requirements: SWR-019(事务结算), SWR-020 / DSR-020(结算原子), DSR-033(未知保留)
-        """
-        own_tx = not self.conn.in_transaction
-        if own_tx:
-            self.conn.execute("BEGIN IMMEDIATE")
+        *,
+        in_tx: bool = False,
+    ) -> int:
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
         try:
-            self._apply_settle(attempt_id, dimension, actual_used, run_id)
-        except BaseException:
-            if own_tx:
-                self.conn.execute("ROLLBACK")
+            settled = self._apply_settle(attempt_id, actual_amount, run_id)
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return settled
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
             raise
-        if own_tx:
-            self.conn.execute("COMMIT")
 
     def _apply_settle(
         self,
         attempt_id: str,
-        dimension: str,
-        actual_used: Optional[int],
+        actual_amount: Optional[int] = None,
         run_id: Optional[str] = None,
-    ) -> None:
-        """Settlement body executed inside the caller's transaction. Requirements: SWR-019(support) / DSR-020(结算体), DSR-033(未知保留)"""
-        # Find run_id (caller-supplied value wins; otherwise resolve through
-        # the attempt -> task join).
-        if run_id is None:
-            task_row = self.conn.execute(
+    ) -> int:
+        rows = self.conn.execute(
+            "SELECT run_id, dimension, reserved_val FROM reservations WHERE attempt_id = ? AND state = 'reserved'",
+            (attempt_id,),
+        ).fetchall()
+        total = 0
+        for r in rows:
+            rid = run_id or str(r["run_id"])
+            res_val = int(r["reserved_val"])
+            settle_val = res_val if actual_amount is None else int(actual_amount)
+            self.conn.execute(
                 """
-                SELECT t.run_id
-                FROM attempts a
-                JOIN tasks t ON a.task_id = t.task_id
-                WHERE a.attempt_id = ?
+                UPDATE budget_dimensions
+                SET reserved = MAX(0, reserved - ?),
+                    settled = settled + ?
+                WHERE run_id = ? AND dimension = ?
                 """,
-                (attempt_id,),
+                (res_val, settle_val, rid, r["dimension"]),
+            )
+            self.conn.execute(
+                "UPDATE reservations SET state = 'settled', settled_val = ? WHERE attempt_id = ? AND dimension = ?",
+                (settle_val, attempt_id, r["dimension"]),
+            )
+            total += settle_val
+        return total
+
+    def top_up(self, run_id: str, bucket: str, amount: int, *, in_tx: bool = False) -> Dict[str, Any]:
+        """Add quota to `bucket`; when topping up Hunt B1, proportionally reserve/expand Verify B2.
+
+        NEVER mutates `runs.state` (a `paused` run remains `paused`).
+        """
+        if bucket not in (BUCKET_1_HUNT, BUCKET_2_VERIFY, BUCKET_3_ESCALATE, ADJUDICATE_POOL):
+            raise InvalidInputError(f"Unsupported top-up bucket '{bucket}'")
+        if amount <= 0:
+            raise InvalidInputError(f"top-up amount must be > 0, got {amount}")
+
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = self.conn.execute(
+                "SELECT limit_val, metadata_json FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+                (run_id, bucket),
             ).fetchone()
-            if not task_row:
-                return
-            run_id = task_row["run_id"]
+            if row is None and bucket == ADJUDICATE_POOL:
+                self._upsert_bucket(run_id, ADJUDICATE_POOL, "enforced", amount, "tasks")
+                new_lim = amount
+            elif row is None:
+                raise LedgerCorruptError(f"Bucket '{bucket}' missing for run '{run_id}'")
+            else:
+                new_lim = int(row["limit_val"]) + amount
+                self.conn.execute(
+                    "UPDATE budget_dimensions SET limit_val = ? WHERE run_id = ? AND dimension = ?",
+                    (new_lim, run_id, bucket),
+                )
 
-        res_row = self.conn.execute(
-            "SELECT reserved_val, state FROM reservations WHERE attempt_id = ? AND dimension = ?",
-            (attempt_id, dimension),
-        ).fetchone()
-
-        if res_row is None:
-            # No reservation exists for this attempt/dimension (e.g. usage
-            # reported for a dimension that was never reserved at claim time).
-            # A known value is still accounted post hoc so reported usage is
-            # never silently dropped; unknown usage has nothing to settle.
-            if actual_used is None:
-                return
-            self.conn.execute(
-                "UPDATE budget_dimensions SET settled = settled + ? WHERE run_id = ? AND dimension = ?",
-                (actual_used, run_id, dimension),
+            self.events.append_event(
+                run_id,
+                "budget_adjusted",
+                {"operation": "top_up", "bucket_id": bucket, "delta": amount, "new_limit": new_lim},
+                in_tx=True,
             )
-            self.conn.execute(
+
+            verify_added = 0
+            if bucket == BUCKET_1_HUNT:
+                b2_row = self.conn.execute(
+                    "SELECT limit_val, metadata_json FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+                    (run_id, BUCKET_2_VERIFY),
+                ).fetchone()
+                if b2_row is not None:
+                    b2_meta = json.loads(b2_row["metadata_json"] or "{}")
+                    rate = b2_meta.get("calibrated_candidate_rate")
+                    ratio = float(rate) if isinstance(rate, (int, float)) and rate > 0 else float(b2_meta.get("verify_ratio", 1.0))
+                    verify_added = max(1, math.ceil(amount * ratio))
+                    b2_new_lim = int(b2_row["limit_val"]) + verify_added
+                    self.conn.execute(
+                        "UPDATE budget_dimensions SET limit_val = ? WHERE run_id = ? AND dimension = ?",
+                        (b2_new_lim, run_id, BUCKET_2_VERIFY),
+                    )
+                    self.events.append_event(
+                        run_id,
+                        "budget_adjusted",
+                        {
+                            "operation": "top_up_verify_sync",
+                            "bucket_id": BUCKET_2_VERIFY,
+                            "delta": verify_added,
+                            "new_limit": b2_new_lim,
+                        },
+                        in_tx=True,
+                    )
+
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return {"bucket": bucket, "added": amount, "new_limit": new_lim, "verify_bucket_added": verify_added}
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
+
+    def cede_bucket2_to_bucket3(
+        self,
+        run_id: str,
+        amount: int,
+        *,
+        target_bucket: str = BUCKET_3_ESCALATE,
+        in_tx: bool = False,
+    ) -> Dict[str, int]:
+        """Transfer idle Verify quota ONLY to Escalate Pool B3; strictly blocks backflow into Hunt B1."""
+        if target_bucket != BUCKET_3_ESCALATE:
+            raise InvalidInputError(
+                f"Verify Bucket 2 backflow to '{target_bucket}' is forbidden; only '{BUCKET_3_ESCALATE}' allowed"
+            )
+        if amount <= 0:
+            raise InvalidInputError("Cede amount must be > 0")
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            cur = self.conn.execute(
                 """
-                INSERT INTO reservations (attempt_id, dimension, reserved_val, settled_val, state)
-                VALUES (?, ?, 0, ?, 'settled')
+                UPDATE budget_dimensions
+                SET limit_val = limit_val - ?
+                WHERE run_id = ? AND dimension = ?
+                  AND (limit_val - settled - reserved) >= ?
                 """,
-                (attempt_id, dimension, actual_used),
+                (amount, run_id, BUCKET_2_VERIFY, amount),
             )
-            return
+            if cur.rowcount == 0:
+                rem = self.get_remaining(run_id, BUCKET_2_VERIFY)
+                raise BudgetExhaustedError(
+                    f"Insufficient idle Verify quota to cede {amount} (remaining={rem})",
+                    bucket=BUCKET_2_VERIFY,
+                )
+            self.conn.execute(
+                "UPDATE budget_dimensions SET limit_val = limit_val + ? WHERE run_id = ? AND dimension = ?",
+                (amount, run_id, BUCKET_3_ESCALATE),
+            )
+            self.events.append_event(
+                run_id,
+                "budget_adjusted",
+                {"operation": "cede_b2_to_b3", "bucket_id": BUCKET_3_ESCALATE, "delta": amount},
+                in_tx=True,
+            )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return {
+                "bucket_2_remaining": self.get_remaining(run_id, BUCKET_2_VERIFY),
+                "bucket_3_remaining": self.get_remaining(run_id, BUCKET_3_ESCALATE),
+            }
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
 
-        if res_row["state"] == "settled":
-            return
+    def allocate_adjudicate_pool(self, run_id: str, count: int, *, in_tx: bool = False) -> int:
+        """Authorize independent incremental quota for `finalize --adjudicate` without clawing back B1/B2/B3."""
+        if count <= 0:
+            raise InvalidInputError("Adjudicate allocation count must be > 0")
+        res = self.top_up(run_id, ADJUDICATE_POOL, count, in_tx=in_tx)
+        return int(res["new_limit"])
 
-        reserved_val = res_row["reserved_val"]
+    def calibrate_backpressure(
+        self,
+        run_id: str,
+        completed_hunt_units: int,
+        candidates_produced: int,
+        pending_hunt_units: int,
+        pending_verify_tasks: int,
+        *,
+        in_tx: bool = False,
+    ) -> Dict[str, Any]:
+        """Calibrate candidate density and report whether Hunt dispatch must throttle to protect Verify B2."""
+        rate = float(candidates_produced) / float(max(1, completed_hunt_units))
+        b2_rem = self.get_remaining(run_id, BUCKET_2_VERIFY)
+        projected_new_verifies = math.ceil(pending_hunt_units * rate)
+        throttle = (pending_verify_tasks + projected_new_verifies) > b2_rem and pending_verify_tasks > 0
 
-        if actual_used is None:
-            # Usage unknown: keep reservation settled at reserved_val
-            settled_amount = reserved_val
-            delta_reserved = -reserved_val
-            delta_settled = reserved_val
-        else:
-            settled_amount = actual_used
-            delta_reserved = -reserved_val
-            delta_settled = actual_used
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = self.conn.execute(
+                "SELECT metadata_json FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+                (run_id, BUCKET_2_VERIFY),
+            ).fetchone()
+            if row is not None:
+                meta = json.loads(row["metadata_json"] or "{}")
+                meta["calibrated_candidate_rate"] = round(rate, 4)
+                meta["throttle_hunt"] = throttle
+                self.conn.execute(
+                    "UPDATE budget_dimensions SET metadata_json = ? WHERE run_id = ? AND dimension = ?",
+                    (json.dumps(meta), run_id, BUCKET_2_VERIFY),
+                )
+            self.events.append_event(
+                run_id,
+                "budget_adjusted",
+                {"operation": "calibrate_backpressure", "bucket_id": BUCKET_2_VERIFY, "delta": 0, "rate": round(rate, 4), "throttle_hunt": throttle},
+                in_tx=True,
+            )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
 
-        self.conn.execute(
-            """
-            UPDATE budget_dimensions
-            SET reserved = max(0, reserved + ?),
-                settled = settled + ?
-            WHERE run_id = ? AND dimension = ?
-            """,
-            (delta_reserved, delta_settled, run_id, dimension),
-        )
+        return {
+            "calibrated_candidate_rate": round(rate, 4),
+            "bucket_2_remaining": b2_rem,
+            "projected_new_verifies": projected_new_verifies,
+            "throttle_hunt": throttle,
+        }
 
-        self.conn.execute(
-            """
-            UPDATE reservations
-            SET settled_val = ?, state = 'settled'
-            WHERE attempt_id = ? AND dimension = ?
-            """,
-            (settled_amount, attempt_id, dimension),
-        )
+    def get_dimension_metadata(self, run_id: str, dimension: str) -> Dict[str, Any]:
+        """Read one budget dimension's metadata (throttle flags, pricing knobs)."""
+        row = self.conn.execute(
+            "SELECT metadata_json FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+            (run_id, dimension),
+        ).fetchone()
+        if row is None:
+            return {}
+        try:
+            meta = json.loads(row["metadata_json"] or "{}")
+        except ValueError:
+            return {}
+        return meta if isinstance(meta, dict) else {}
+
+    def is_hunt_throttled(self, run_id: str) -> bool:
+        """True when calibrated candidate density demands throttling Hunt dispatch (SDR21-019).
+
+        The driver consults this each dispatch tick: while throttled, only
+        Verify (bucket 2) work is claimed, protecting the Verify reservation
+        from a high-candidate-rate Hunt flood until the backlog drains.
+        """
+        return bool(self.get_dimension_metadata(run_id, BUCKET_2_VERIFY).get("throttle_hunt"))
+
+    def get_continuation_pricing(self, run_id: str) -> Dict[str, Any]:
+        """Bucket-1 continuation pricing knobs (fold-rate multiplier + per-unit split cap)."""
+        meta = self.get_dimension_metadata(run_id, BUCKET_1_HUNT)
+        return {
+            "continuation_multiplier": float(meta.get("continuation_multiplier", 1.0) or 1.0),
+            "max_continuation_per_unit": meta.get("max_continuation_per_unit"),
+        }
 
     def get_summary(self, run_id: str) -> List[Dict[str, Any]]:
-        """Return list of budget statuses including usage availability and source (DSR-033).
-
-        availability reflects the recorded trusted usage for the dimension:
-        - "exact": at least one exact usage record exists.
-        - "estimated": usage records exist but none is exact.
-        - "unavailable": no usage data at all, or only unavailable records.
-        value is the recomputable numerator for the dimension: the sum of the
-        exact/estimated record values when any is known (matching how
-        settlement books the dimension), None otherwise. source is the source
-        of the most recent usage record, or None when data is missing; missing
-        values stay null and are never defaulted to zero.
-        The rows also include explicitly degraded dimensions (mode
-        'unavailable', SWR-019): a dimension that was never given a budget
-        is reported as unavailable instead of being omitted from the
-        summary.
-        Requirements: SWR-019(预算汇总), SWR-020 / DSR-033(可用性溯源)
-        """
         rows = self.conn.execute(
-            "SELECT dimension, mode, limit_val, settled, reserved, unit FROM budget_dimensions WHERE run_id = ?",
+            """
+            SELECT dimension, mode, limit_val, settled, reserved, unit, metadata_json
+            FROM budget_dimensions
+            WHERE run_id = ?
+            ORDER BY dimension
+            """,
             (run_id,),
         ).fetchall()
-
-        summaries: List[Dict[str, Any]] = []
+        out: List[Dict[str, Any]] = []
         for r in rows:
-            usage_rows = self.conn.execute(
-                """
-                SELECT availability, source, value, recorded_at
-                FROM usage_records
-                WHERE run_id = ? AND dimension = ?
-                ORDER BY recorded_at DESC
-                """,
-                (run_id, r["dimension"]),
-            ).fetchall()
-
-            if usage_rows:
-                availabilities = [u["availability"] for u in usage_rows]
-                known_values = [
-                    u["value"] for u in usage_rows
-                    if u["availability"] in ("exact", "estimated") and u["value"] is not None
-                ]
-                if "exact" in availabilities:
-                    availability = "exact"
-                elif all(a == "unavailable" for a in availabilities):
-                    availability = "unavailable"
-                else:
-                    availability = "estimated"
-                source = usage_rows[0]["source"]
-                # The reported value must be consistent with the availability
-                # label and recomputable (SR-020): when the dimension carries
-                # any known value it is the sum of the exact/estimated records
-                # — the same numerator settlement books — never just the newest
-                # record's value (a mixed dimension with an unavailable latest
-                # record would otherwise report availability "exact" and a
-                # null numerator).
-                value = sum(known_values) if known_values else None
-            else:
-                availability = "unavailable"
-                source = None
-                value = None
-
-            summaries.append(
+            meta = json.loads(r["metadata_json"] or "{}") if r["metadata_json"] else {}
+            out.append(
                 {
-                    "schema_version": "1.0",
+                    "bucket_id": r["dimension"],
                     "dimension": r["dimension"],
                     "mode": r["mode"],
-                    "limit": r["limit_val"],
-                    "settled": r["settled"],
-                    "reserved": r["reserved"],
+                    "limit": int(r["limit_val"]),
+                    "settled": int(r["settled"]),
+                    "reserved": int(r["reserved"]),
+                    "remaining": max(0, int(r["limit_val"]) - int(r["settled"]) - int(r["reserved"])),
                     "unit": r["unit"],
-                    "availability": availability,
-                    "source": source,
-                    "value": value,
+                    "metadata": meta,
                 }
             )
-        return summaries
+        return out

@@ -25,7 +25,14 @@ import unittest
 
 from auditkit.analysis.guards import GuardRecord, evaluate_guards
 from auditkit.analysis.verifier import Verifier
-from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.errors import InvalidInputError, ValidationRejected
+
+
+def _err_text(exc: BaseException) -> str:
+    msgs = [str(exc)]
+    for v in getattr(exc, "violations", ()) or ():
+        msgs.append(getattr(v, "message", str(v)))
+    return " | ".join(msgs)
 
 
 def _anchored_candidate() -> dict:
@@ -78,9 +85,10 @@ class TestSWR008(unittest.TestCase):
 
     def test_unresolved_reachability_cannot_be_confirmed(self):
         """A broken per-hop trace must never pass as a confirmed finding."""
+        # A broken trace fails semantic validation at the failing path.
         broken = _anchored_candidate()
         del broken["source"]  # reachability starts nowhere
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises((InvalidInputError, ValidationRejected)) as ctx:
             self.verifier.create_finding_from_candidate(
                 broken, "confirmed", "vt-2",
                 verify_attempt_id="att-verify-2", hunt_attempt_id="att-hunt-1",
@@ -88,11 +96,11 @@ class TestSWR008(unittest.TestCase):
                 impact_why="Attacker-controlled body is unpickled into a restored object",
                 exploitability_why="Upload endpoint reachable without authentication",
             )
-        self.assertIn("source", str(ctx.exception))
+        self.assertIn("source", _err_text(ctx.exception).lower())
 
         no_sink = _anchored_candidate()
         del no_sink["sink"]
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises((InvalidInputError, ValidationRejected)):
             self.verifier.create_finding_from_candidate(
                 no_sink, "confirmed", "vt-3",
                 verify_attempt_id="att-verify-3", hunt_attempt_id="att-hunt-1",
@@ -104,14 +112,14 @@ class TestSWR008(unittest.TestCase):
         # A confirmed verdict whose stored trace does not end at a sink is
         # rejected by the semantic validator (field located: steps).
         invalid_trace = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "finding_id": "F-BROKEN",
             "candidate_refs": ["cand-v-1"],
             "verdict": "confirmed",
             "evidence_level": "E2",
             "title": "t", "issue": "py-01", "languages": ["python"],
-            "source": {"path": "a.py", "line": 1},
-            "sink": {"path": "b.py", "line": 2},
+            "source": {"path": "a.py", "line": 1, "symbol": "handle_upload"},
+            "sink": {"path": "b.py", "line": 2, "symbol": "restore_state"},
             "steps": [
                 {"path": "a.py", "line": 1, "role": "source"},
                 {"path": "mid.py", "line": 2, "role": "propagator"},
@@ -124,11 +132,11 @@ class TestSWR008(unittest.TestCase):
                 impact_why="Attacker-controlled body is unpickled into a restored object",
                 exploitability_why="Upload endpoint reachable without authentication",
             )["rating"],
-            "provenance": {"hunt_tasks": [], "verify_tasks": ["vt-x"]},
+            "provenance": {"hunt_tasks": [], "verify_tasks": ["vt-x"], "verify_attempt_id": "att-x"},
         }
-        with self.assertRaises(InvalidInputError) as ctx2:
+        with self.assertRaises(ValidationRejected) as ctx2:
             self.verifier.validator.validate_finding(invalid_trace)
-        self.assertIn("sink", str(ctx2.exception))
+        self.assertIn("sink", _err_text(ctx2.exception).lower())
 
     # -- defense unknown cannot be confirmed ---------------------------------
     def test_defense_unknown_lands_on_needs_validation(self):
@@ -200,9 +208,9 @@ class TestSWR008(unittest.TestCase):
         self.assertTrue(unverified["unverified_reason"])
 
     def test_unknown_verdict_is_rejected_not_coerced(self):
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             self.verifier.validator.validate_finding({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "finding_id": "F-1",
                 "verdict": "probably_confirmed",
                 "evidence_level": "E1",
@@ -281,11 +289,14 @@ class TestSWR008(unittest.TestCase):
         )
         pending = self.verifier.create_finding_from_candidate(
             cand, "needs_validation", "vt-b", impact=2, exploitability=2,
-            blockers=["b"], validation_plan="p",
+            blockers=["insufficient_evidence"], validation_plan="p",
         )
         rejected = self.verifier.create_finding_from_candidate(
             cand, "rejected", "vt-c",
-            counter_evidence={"rationale": "hardcoded constant input"},
+            counter_evidence={
+                "rationale": "hardcoded constant input",
+                "anchors": [{"path": "app/handlers/upload.py", "line_start": 6, "line_end": 7}],
+            },
         )
         unverified = self.verifier.create_finding_from_candidate(
             cand, "unverified", "vt-d", unverified_reason="deadline",
@@ -303,11 +314,8 @@ class TestSWR008(unittest.TestCase):
     def test_confirmed_without_factor_reasons_lands_on_needs_validation(self):
         """SWR-011/DSR-028 (缺失因子或理由拒绝定级): a confirmed claim without
         a non-empty impact_why / exploitability_why is never graded with the
-        old canned justifications ("Demonstrated sensitive sink reachability"
-        / "Attacker input unchecked"). It degrades to needs_validation with
-        the concrete gap recorded in blockers (SR-008: 缺部署事实转
-        needs_validation — an ungradeable claim is the same honest path).
-        """
+        old canned justifications. It degrades to needs_validation with
+        closed-enum blocker plus detailed reason in validation_plan."""
         confirmed = self.verifier.create_finding_from_candidate(
             _anchored_candidate(), "confirmed", "vt-no-reasons",
             verify_attempt_id="att-verify-9", hunt_attempt_id="att-hunt-1",
@@ -316,17 +324,17 @@ class TestSWR008(unittest.TestCase):
         )
         self.assertEqual(confirmed["verdict"], "needs_validation")
         self.assertEqual(confirmed["evidence_level"], "E1")
-        self.assertIn(
-            "missing rating factor reason: impact_why", confirmed["blockers"]
-        )
-        self.assertIn(
-            "missing rating factor reason: exploitability_why",
-            confirmed["blockers"],
-        )
+        self.assertIn("insufficient_evidence", confirmed["blockers"])
+        self.assertIn("missing rating factor reason: impact_why", confirmed["validation_plan"])
+        self.assertIn("missing rating factor reason: exploitability_why", confirmed["validation_plan"])
         # No fabricated justification anywhere in the rating.
         self.assertNotIn("factor_reasons", confirmed["rating"])
-        # The demotion is auditable, not silent.
-        self.assertEqual(confirmed["demoted_from"]["claimed_verdict"], "confirmed")
+        # The demotion is auditable, not silent (V2.1 evidence_history channel).
+        hist = confirmed["evidence_history"]
+        self.assertTrue(any(
+            t["from_level"] == "E2" and t["to_level"] == "E1" and "demoted" in t["reason"]
+            for t in hist
+        ), hist)
         # The observed trace stays attached as pending-item evidence.
         self.assertEqual(confirmed["steps"], _anchored_candidate()["steps"])
         # And the demoted finding satisfies the finding contract.

@@ -1,12 +1,42 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://polyglot-audit.internal/schemas/finding.schema.json",
-  "description": "SWR-025 版本化数据契约；绑定 DSR-006/007/010/073。finding 记录：确认/待验证/驳回/未验证发现的字段契约；run_id 由服务端在落卷时盖章，用于跨 run 引用拒绝。",
+  "title": "Finding (v2.1)",
+  "description": "SWR21-001 / SD §4.2, §4.7 authoritative contract for verified findings, closed verdict x evidence_level matrix, monotonic E1->E2->E3 transitions, 4-tuple fingerprint, Rating, Provenance, and ProveRecord.",
+  "x-verdict-evidence-matrix": {
+    "confirmed": [
+      "E2",
+      "E3"
+    ],
+    "needs_validation": [
+      "E1"
+    ],
+    "rejected": [
+      "E1",
+      "E2"
+    ],
+    "unverified": [
+      "E1"
+    ]
+  },
+  "x-evidence-transitions": {
+    "E1": [
+      "E2"
+    ],
+    "E2": [
+      "E1",
+      "E3"
+    ],
+    "E3": [
+      "E1"
+    ]
+  },
   "type": "object",
   "required": [
     "schema_version",
     "finding_id",
     "candidate_refs",
+    "fingerprint",
     "verdict",
     "evidence_level",
     "provenance"
@@ -14,7 +44,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "1.0"
+      "const": "2.1"
     },
     "finding_id": {
       "type": "string",
@@ -27,8 +57,12 @@
     "candidate_refs": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       }
+    },
+    "fingerprint": {
+      "$ref": "#/$defs/fingerprint"
     },
     "verdict": {
       "enum": [
@@ -41,7 +75,418 @@
     "evidence_level": {
       "enum": [
         "E1",
-        "E2"
+        "E2",
+        "E3"
+      ]
+    },
+    "evidence_history": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence_transition"
+      }
+    },
+    "provenance": {
+      "$ref": "#/$defs/provenance"
+    },
+    "title": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "languages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "$ref": "#/$defs/endpoint"
+    },
+    "sink": {
+      "$ref": "#/$defs/endpoint"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "anchors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/anchor"
+      }
+    },
+    "guards": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "attacker": {
+      "type": "string"
+    },
+    "preconditions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rating": {
+      "$ref": "#/$defs/rating"
+    },
+    "remediation": {
+      "type": "object"
+    },
+    "variants": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "missing_runtime_config",
+          "missing_external_dependency",
+          "ambiguous_call_target",
+          "soft_cap_truncated",
+          "unproven_guard_falsification",
+          "insufficient_evidence",
+          "environmental_blocker"
+        ]
+      }
+    },
+    "validation_plan": {
+      "type": "string"
+    },
+    "counter_evidence": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/anchor"
+          }
+        }
+      }
+    },
+    "unverified_reason": {
+      "type": "string"
+    },
+    "variant_search": {
+      "type": "object"
+    },
+    "second_opinion": {
+      "type": "object"
+    },
+    "prove_record": {
+      "$ref": "#/$defs/prove_record"
+    }
+  },
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "required": [
+        "snapshot_id",
+        "path",
+        "line_start",
+        "line_end",
+        "file_sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "file_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "path",
+        "line",
+        "symbol",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "control": {
+          "type": "string"
+        },
+        "effect": {
+          "type": "string"
+        },
+        "lang": {
+          "type": "string"
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "path",
+        "line",
+        "role",
+        "note"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "lang": {
+          "type": "string"
+        }
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "required": [
+        "algo",
+        "digest",
+        "issue_id",
+        "normalized_sink_path",
+        "normalized_sink_symbol",
+        "source_kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "algo": {
+          "const": "sha256"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "issue_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "normalized_sink_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "normalized_sink_symbol": {
+          "type": "string"
+        },
+        "source_kind": {
+          "type": "string"
+        }
+      }
+    },
+    "rating": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Graded rating for adjudicated (confirmed/rejected) findings: I x X matrix with factor reasons and repair urgency.",
+          "required": [
+            "impact",
+            "exploitability",
+            "factor_reasons",
+            "calculated_severity",
+            "calculated_urgency",
+            "final_severity",
+            "final_urgency"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "schema_version": {
+              "const": "2.1"
+            },
+            "impact": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "exploitability": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "factor_reasons": {
+              "type": "object",
+              "required": [
+                "impact_why",
+                "exploitability_why"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "impact_why": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "exploitability_why": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "calculated_severity": {
+              "enum": [
+                "Critical",
+                "High",
+                "Medium",
+                "Low",
+                "Info"
+              ]
+            },
+            "calculated_urgency": {
+              "enum": [
+                "P0",
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "final_severity": {
+              "enum": [
+                "Critical",
+                "High",
+                "Medium",
+                "Low",
+                "Info"
+              ]
+            },
+            "final_urgency": {
+              "enum": [
+                "P0",
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "adjustment": {
+              "type": "object",
+              "required": [
+                "operator",
+                "reason",
+                "direction"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "operator": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "direction": {
+                  "enum": [
+                    "up",
+                    "down"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Pending rating for needs_validation findings: observed numbers + validation priority only. Repair urgency (calculated_urgency/final_urgency) and unfabricated factor_reasons are forbidden (SYSTEM_DESIGN_V2_1 §3.3: needs_validation carries V1-V3 only; SWR21-030).",
+          "required": [
+            "impact",
+            "exploitability",
+            "validation_priority"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "schema_version": {
+              "const": "2.1"
+            },
+            "impact": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "exploitability": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "calculated_severity": {
+              "enum": [
+                "Critical",
+                "High",
+                "Medium",
+                "Low",
+                "Info"
+              ]
+            },
+            "final_severity": {
+              "enum": [
+                "Critical",
+                "High",
+                "Medium",
+                "Low",
+                "Info"
+              ]
+            },
+            "validation_priority": {
+              "enum": [
+                "V1",
+                "V2",
+                "V3"
+              ]
+            }
+          }
+        }
       ]
     },
     "provenance": {
@@ -64,6 +509,12 @@
             "type": "string"
           }
         },
+        "hunt_attempt_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "verify_tasks": {
           "type": "array",
           "items": {
@@ -72,80 +523,131 @@
         },
         "verify_attempt_id": {
           "type": "string"
+        },
+        "prove_tasks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prove_record_ref": {
+          "type": "string"
+        },
+        "prior_run_ref": {
+          "type": "string"
         }
       }
     },
-    "title": {
-      "type": "string"
-    },
-    "issue": {
-      "type": "string"
-    },
-    "languages": {
-      "type": "array",
-      "items": {
-        "type": "string"
+    "prove_record": {
+      "type": "object",
+      "required": [
+        "prove_id",
+        "finding_id",
+        "attempt_id",
+        "sandbox_verified",
+        "sandbox_checks",
+        "exit_code",
+        "artifact_path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "prove_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sandbox_verified": {
+          "const": true
+        },
+        "sandbox_checks": {
+          "type": "object",
+          "required": [
+            "no_network",
+            "readonly_target",
+            "tmpdir_only",
+            "resource_caps"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "no_network": {
+              "const": true
+            },
+            "readonly_target": {
+              "const": true
+            },
+            "tmpdir_only": {
+              "const": true
+            },
+            "resource_caps": {
+              "const": true
+            }
+          }
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "artifact_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reproduced_at": {
+          "type": "string"
+        }
       }
     },
-    "source": {
-      "type": "object"
-    },
-    "sink": {
-      "type": "object"
-    },
-    "steps": {
-      "type": "array",
-      "items": {
-        "type": "object"
+    "evidence_transition": {
+      "type": "object",
+      "required": [
+        "from_level",
+        "to_level",
+        "attempt_id",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_level": {
+          "enum": [
+            "E1",
+            "E2",
+            "E3"
+          ]
+        },
+        "to_level": {
+          "enum": [
+            "E1",
+            "E2",
+            "E3"
+          ]
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ts": {
+          "type": "string"
+        }
       }
-    },
-    "guards": {
-      "type": "array",
-      "items": {
-        "type": "object"
-      }
-    },
-    "attacker": {
-      "type": "string"
-    },
-    "preconditions": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "rating": {
-      "type": "object"
-    },
-    "remediation": {
-      "type": "object"
-    },
-    "variants": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "blockers": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "validation_plan": {
-      "type": "string"
-    },
-    "counter_evidence": {
-      "type": "object"
-    },
-    "unverified_reason": {
-      "type": "string"
-    },
-    "variant_search": {
-      "type": "object"
-    },
-    "second_opinion": {
-      "type": "object"
     }
   }
 }

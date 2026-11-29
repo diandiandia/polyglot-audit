@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_10",
-      "pattern": "Data\\(capacity:\\s*remoteSize\\)",
+      "pattern": "^(?!.*\\bguard\\s+).*\\bData\\s*\\(\\s*capacity:\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-10"
+      "card_id": "swift-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

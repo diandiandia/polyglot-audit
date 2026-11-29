@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_04",
-      "pattern": "if\\s+balance\\s*>=\\s*amount\\s*\\{\\s*await\\s+deduct\\(\\)",
+      "pattern": "\\bif\\s+\\w+\\s*>=\\s*\\w+\\s*\\{\\s*await\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-04"
+      "card_id": "swift-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

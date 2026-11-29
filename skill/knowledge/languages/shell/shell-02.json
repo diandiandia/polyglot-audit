@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_02",
-      "pattern": "eval\\s+\\\"\\$user_cmd_input\\\"",
+      "pattern": "\\beval\\s+\\\"\\$[A-Za-z_]\\w*\\\"",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-02"
+      "card_id": "shell-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

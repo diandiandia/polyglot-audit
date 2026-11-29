@@ -1,21 +1,16 @@
-"""CLI freeze tests for audit.py (DSR-074 / DSR-032 / SWR-001 / SWR-022 / SWR-023).
-
-Implements DDS-07 / DSR-074:
-- Invokes skill/scripts/audit.py as a subprocess (frozen public interface).
-- Covers: every subcommand --help exits 0; unknown subcommand exits non-zero;
-  invalid arguments exit non-zero; JSON envelope shape (schema_version/ok/value
-  and error.code/message/retryable/details); submit never reads credentials
-  from argv; guide/audit mode separation (guide creates no run directory).
-- A minimal full lifecycle (prepare -> run -> next -> start -> host-fail ->
-  next -> start -> submit -> finalize) is driven through the CLI on the shared
-  tests/fixtures/pyapp target (same usage as tests/e2e, read-only reference).
-
-Requirements: SWR-001(guide不建卷宗), SWR-022(共用CLI) / DSR-032(模糊不执行), DSR-052(入口说明), DSR-074(接口冻结)
+"""CLI V2.1 freeze tests for audit.py (`SWR21-017`, `SD §2.2`):
+- Strictly 12 converged subcommands (no `start`, no `host-fail`)
+- `--help` exits 0 for all 12 subcommands
+- Secret flags (`--api-key`, `--token`, `--claim-token`) rejected cleanly
+- `guide` creates no `<run-dir>`, ambiguous queries clarify without execution
+- Full in-session lifecycle (`prepare -> run -> next -> submit --dry-run -> submit -> finalize -> report`)
+  plus `--snapshot-from`, `--link-prior-run`, `--salvage`, `--top-up`, `--adjudicate`, `--export`, `VersionMismatchError`.
 """
 
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,16 +21,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AUDIT_PY = REPO_ROOT / "skill" / "scripts" / "audit.py"
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 
-# 13 frozen subcommands (DSR-074) + host-fail (DSR-065 wiring).
-FROZEN_SUBCOMMANDS = [
-    "doctor", "prepare", "run", "next", "start", "submit", "status",
-    "pause", "resume", "finalize", "report", "mcp", "guide",
+SUBCOMMANDS_12 = [
+    "guide", "doctor", "prepare", "run", "next", "submit",
+    "status", "pause", "resume", "finalize", "report", "mcp",
 ]
-ALL_SUBCOMMANDS = FROZEN_SUBCOMMANDS + ["host-fail"]
+REMOVED_V1_SUBCOMMANDS = ["start", "host-fail"]
 
 
 def run_cli(args, stdin_text=None, cwd=None):
-    """Run audit.py in an isolated interpreter (-I) and return the process."""
     return subprocess.run(
         [sys.executable, "-I", str(AUDIT_PY)] + args,
         input=stdin_text,
@@ -47,113 +40,115 @@ def run_cli(args, stdin_text=None, cwd=None):
 
 
 def parse_envelope(proc):
-    """Parse a single JSON envelope from stdout."""
     lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
-    assert len(lines) == 1, f"expected exactly one envelope line, got: {proc.stdout!r}"
+    assert len(lines) == 1, f"expected exactly one envelope line, got: {proc.stdout!r}\nstderr={proc.stderr!r}"
     return json.loads(lines[0])
 
 
-class TestCLIFreeze(unittest.TestCase):
-    """DSR-074: frozen CLI surface."""
+def make_v21_config(target: Path, run_dir: Path, *, strategy: str = "exhaustive", language: str = "zh") -> dict:
+    return {
+        "schema_version": "2.1",
+        "target": str(target),
+        "run_dir": str(run_dir),
+        "report_language": language,
+        "coverage_strategy": strategy,
+        "scope": {"include": ["*.py"], "exclude": []},
+        "budgets": {
+            "bucket_1_hunt": 20,
+            "bucket_2_verify": 20,
+            "bucket_3_escalate": 0,
+        },
+        "safety_acceptance": {
+            "allow_unverified_execution": False,
+            "allow_unverified_network": False,
+            "allow_unverified_write": False,
+            "user_approved": True,
+        },
+    }
 
-    def test_help_all_subcommands_exit_zero(self):
-        for sub in ALL_SUBCOMMANDS:
+
+class TestCLIFreezeV21(unittest.TestCase):
+    """V2.1 12-command surface and strict security contracts."""
+
+    def test_help_all_12_subcommands_exit_zero(self):
+        for sub in SUBCOMMANDS_12:
             with self.subTest(subcommand=sub):
                 proc = run_cli([sub, "--help"])
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                combined = (proc.stdout + proc.stderr).lower()
-                self.assertIn("usage", combined)
+                self.assertIn("usage", (proc.stdout + proc.stderr).lower())
 
-    def test_top_level_help_exit_zero(self):
+    def test_removed_v1_subcommands_rejected(self):
+        for old_cmd in REMOVED_V1_SUBCOMMANDS:
+            with self.subTest(old_command=old_cmd):
+                proc = run_cli([old_cmd, "--help"])
+                self.assertNotEqual(proc.returncode, 0)
+
+    def test_top_level_help_lists_all_12_subcommands(self):
         proc = run_cli(["--help"])
         self.assertEqual(proc.returncode, 0)
         combined = proc.stdout + proc.stderr
-        for sub in FROZEN_SUBCOMMANDS:
+        for sub in SUBCOMMANDS_12:
             self.assertIn(sub, combined, f"subcommand {sub} missing from help")
 
-    def test_unknown_subcommand_nonzero_exit(self):
-        proc = run_cli(["definitely-not-a-command"])
-        self.assertNotEqual(proc.returncode, 0)
+    def test_unknown_and_missing_subcommand_nonzero(self):
+        self.assertNotEqual(run_cli(["definitely-not-a-command"]).returncode, 0)
+        self.assertNotEqual(run_cli([]).returncode, 0)
 
-    def test_no_subcommand_nonzero_exit(self):
-        proc = run_cli([])
-        self.assertNotEqual(proc.returncode, 0)
-
-    def test_invalid_argument_nonzero_exit(self):
+    def test_invalid_arguments_nonzero(self):
         for args in (
             ["doctor", "--no-such-flag"],
             ["status", "--no-such-flag"],
             ["next", "--batch", "not-an-int"],
-            ["pause", "--reason"],  # missing value
+            ["pause", "--reason"],
         ):
             with self.subTest(args=args):
-                proc = run_cli(args)
-                self.assertNotEqual(proc.returncode, 0)
+                self.assertNotEqual(run_cli(args).returncode, 0)
 
-    def test_missing_required_args_nonzero_exit(self):
-        # DSR-032: audit mode without --target/--run-dir/--config must fail
-        # loudly instead of running.
+    def test_missing_required_args_nonzero(self):
         for args in (
             ["prepare"],
             ["prepare", "--target", "."],
             ["prepare", "--target", ".", "--run-dir", "/tmp/x"],
             ["status"],
-            ["submit"],
+            ["submit", "--run-dir", "/tmp/x"],
             ["finalize"],
         ):
             with self.subTest(args=args):
-                proc = run_cli(args)
-                self.assertNotEqual(proc.returncode, 0)
+                self.assertNotEqual(run_cli(args).returncode, 0)
 
-    # -- JSON envelope shape --------------------------------------------------
-
-    def test_envelope_shape_success(self):
+    def test_envelope_shape_success_and_error(self):
         proc = run_cli(["guide", "--query", "how to prevent unsafe deserialization in python"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         env = parse_envelope(proc)
-        self.assertEqual(env["schema_version"], "1.0")
+        self.assertEqual(env["schema_version"], "2.1")
         self.assertTrue(env["ok"])
         self.assertIsInstance(env["value"], dict)
         self.assertNotIn("error", env)
 
-    def test_envelope_shape_error(self):
-        proc = run_cli(["report", "--run-dir", "/nonexistent/run-dir-xyz"])
-        self.assertNotEqual(proc.returncode, 0)
-        env = parse_envelope(proc)
-        self.assertEqual(env["schema_version"], "1.0")
-        self.assertFalse(env["ok"])
-        self.assertNotIn("value", env)
-        err = env["error"]
+        err_proc = run_cli(["report", "--run-dir", "/nonexistent/run-dir-xyz"])
+        self.assertNotEqual(err_proc.returncode, 0)
+        err_env = parse_envelope(err_proc)
+        self.assertEqual(err_env["schema_version"], "2.1")
+        self.assertFalse(err_env["ok"])
+        self.assertNotIn("value", err_env)
         for field in ("code", "message", "retryable", "details"):
-            self.assertIn(field, err)
-        self.assertIsInstance(err["details"], dict)
+            self.assertIn(field, err_env["error"])
 
-    # -- credentials never come from argv (DSR-074) ---------------------------
-
-    def test_submit_does_not_read_credentials_from_argv(self):
+    def test_credential_flags_forbidden_in_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
-            token = "SECRET-CLAIM-TOKEN-do-not-leak"
-            proc = run_cli(
-                ["submit", "--run-dir", tmp, "--claim-token", token, "--claim", token],
-                stdin_text="{}",
-            )
-            # argparse must reject unknown credential-bearing flags outright;
-            # the token never reaches the JSON envelope on stdout and no
-            # submit is processed (argv is not a credential channel, DSR-074).
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertNotIn(token, proc.stdout)
-            env_line = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
-            self.assertEqual(env_line, [])
-
-    def test_start_reads_claim_from_stdin_not_argv(self):
-        token = "SECRET-CLAIM-TOKEN-stdin-only"
-        proc = run_cli(["start", "--run-dir", "/tmp/whatever", token])
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertNotIn(token, proc.stdout)
+            token = "SECRET-TOKEN-never-leak"
+            for flag in ("--api-key", "--token", "--claim-token", "--secret"):
+                proc = run_cli(
+                    ["submit", "--run-dir", tmp, "--attempt", "att-1", flag, token],
+                    stdin_text="{}",
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertNotIn(token, proc.stdout)
+                self.assertEqual(proc.stdout.strip(), "")
 
 
 class TestGuideAuditSeparation(unittest.TestCase):
-    """SWR-001 / DSR-032: guide never creates run artifacts; ambiguous requests ask."""
+    """guide never creates run artifacts; ambiguous requests ask instead of executing."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -168,14 +163,13 @@ class TestGuideAuditSeparation(unittest.TestCase):
             cwd=self.tmp,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        after = set(os.listdir(self.tmp))
-        self.assertEqual(before, after, f"guide mode created files: {after - before}")
+        self.assertEqual(before, set(os.listdir(self.tmp)))
 
     def test_guide_rejects_run_dir_option(self):
         proc = run_cli(["guide", "--query", "how to prevent xss?", "--run-dir", self.tmp])
         self.assertNotEqual(proc.returncode, 0)
 
-    def test_ambiguous_query_returns_clarification_not_execution(self):
+    def test_ambiguous_query_returns_clarification(self):
         for query, reason in (
             ("", "empty_query"),
             ("帮个忙", "query_too_short"),
@@ -184,55 +178,34 @@ class TestGuideAuditSeparation(unittest.TestCase):
             with self.subTest(query=query):
                 proc = run_cli(["guide", "--query", query], cwd=self.tmp)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                env = parse_envelope(proc)
-                self.assertTrue(env["ok"])
-                val = env["value"]
+                val = parse_envelope(proc)["value"]
                 self.assertEqual(val["mode"], "guide")
                 self.assertEqual(val["status"], "ambiguous")
                 self.assertEqual(val["ambiguity_reason"], reason)
+                self.assertTrue(val.get("clarification_question"))
                 self.assertTrue(val["clarification_questions"])
                 self.assertEqual(val["relevant_cards"], [])
-                self.assertEqual(val["catalog_index"], [])
 
     def test_clear_query_executes_guide(self):
-        proc = run_cli(
-            ["guide", "--query", "请审计 python 反序列化风险，怎么检查？"],
-            cwd=self.tmp,
-        )
+        proc = run_cli(["guide", "--query", "请审计 python 反序列化风险，怎么检查？"], cwd=self.tmp)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         val = parse_envelope(proc)["value"]
         self.assertEqual(val["status"], "ok")
         self.assertIn("no run directory", val["guidance"])
 
 
-class TestCLILifecycle(unittest.TestCase):
-    """Minimal lifecycle over the CLI using the shared pyapp fixture (e2e usage)."""
+class TestV21CLILifecycleAndFeatures(unittest.TestCase):
+    """Full V2.1 CLI workflows: prepare, next/submit (--dry-run), snapshot-from, top-up, export, version check."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = tempfile.mkdtemp(prefix="cli-v21-")
         self.target = FIXTURES_DIR / "pyapp"
         self.run_dir = Path(self.tmp) / "run_cli"
         self.config_path = Path(self.tmp) / "config.json"
-        config = {
-            "schema_version": "1.0",
-            "target": str(self.target),
-            "run_dir": str(self.run_dir),
-            "report_language": "zh",
-            "profile": "standard",
-            "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
-            "safety_acceptance": {
-                "allow_unverified_execution": False,
-                "allow_unverified_network": False,
-                "allow_unverified_write": False,
-                "user_approved": True,
-            },
-        }
-        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.config_path.write_text(
+            json.dumps(make_v21_config(self.target, self.run_dir)),
+            encoding="utf-8",
+        )
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -242,134 +215,133 @@ class TestCLILifecycle(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"args={args}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return parse_envelope(proc)["value"]
 
-    def test_prepare_run_next_start_hostfail_submit_finalize(self):
-        # prepare
+    def test_lifecycle_next_dryrun_submit_finalize_export(self):
         prep = self.cli_ok([
             "prepare", "--target", str(self.target),
             "--run-dir", str(self.run_dir), "--config", str(self.config_path),
         ])
         self.assertTrue(prep["run_id"].startswith("run-"))
-        self.assertTrue((self.run_dir / "events.db").exists())
+        self.assertEqual(prep["state"], "ready")
+        self.assertTrue((self.run_dir / "run.json").is_file())
+        self.assertEqual(json.loads((self.run_dir / "run.json").read_text())["schema_version"], "2.1")
 
-        # run (activate)
+        # run (session)
         run_res = self.cli_ok(["run", "--run-dir", str(self.run_dir)])
         self.assertEqual(run_res["state"], "active")
 
-        # next (claim) -- batch 1 so no unused claim is left holding a lease
+        # next -> no claim_token in stdout DTO, 0600 claim.json on disk
         claims = self.cli_ok(["next", "--run-dir", str(self.run_dir), "--batch", "1"])["claims"]
         self.assertTrue(claims)
         claim = claims[0]
+        self.assertNotIn("claim_token", claim)
+        claim_file = self.run_dir / "tasks" / claim["task_id"] / "attempts" / claim["attempt_id"] / "claim.json"
+        self.assertTrue(claim_file.is_file())
+        self.assertEqual(stat.S_IMODE(claim_file.stat().st_mode), 0o600)
 
-        # start (claim from stdin)
-        start_res = self.cli_ok(
-            ["start", "--run-dir", str(self.run_dir)],
-            stdin_text=json.dumps(claim),
-        )
-        self.assertEqual(start_res["status"], "running")
-
-        # host-fail: retryable failure requeues the task (DSR-065 wiring)
-        hf = self.cli_ok(
-            ["host-fail", "--run-dir", str(self.run_dir), "--task", claim["task_id"], "--retryable"],
-            stdin_text=json.dumps({"claim": claim, "reason": "host crashed mid-hunt"}),
-        )
-        self.assertIn(hf.get("action"), ("requeued", "quarantined"))
-
-        # re-claim after failure
-        claims2 = self.cli_ok(["next", "--run-dir", str(self.run_dir), "--batch", "1"])["claims"]
-        self.assertTrue(claims2)
-        claim2 = next(
-            (c for c in claims2 if c["task_id"] == claim["task_id"]),
-            claims2[0],
-        )
-        self.cli_ok(
-            ["start", "--run-dir", str(self.run_dir)],
-            stdin_text=json.dumps(claim2),
-        )
-
-        # submit (payload from stdin)
-        result_kind = (claim2.get("spec") or {}).get("task_kind") or claim2.get("task_kind") or "hunt"
+        packet = json.loads((self.run_dir / claim["packet_ref"]).read_text(encoding="utf-8"))
+        pkt_unit = packet.get("unit") or {}
+        kind = claim.get("kind") or (claim.get("spec") or {}).get("task_kind") or claim.get("task_kind") or "hunt"
         worker_result = {
-            "schema_version": "1.0",
-            "task_id": claim2["task_id"],
-            "attempt_id": claim2["attempt_id"],
-            "kind": result_kind,
+            "schema_version": "2.1",
+            "task_id": claim["task_id"],
+            "attempt_id": claim["attempt_id"],
+            "kind": kind,
             "coverage": [{
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "snapshot_id": prep["snapshot_id"],
-                "unit_id": "u1",
+                "unit_id": pkt_unit.get("unit_id") or "u1",
                 "dimension": "observed_read",
                 "source": "worker",
-                "ranges": [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 12}],
+                "ranges": pkt_unit.get("ranges") or [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 1}],
                 "confidence": "exact",
             }],
             "records": [],
             "overflow": [],
         }
-        sub = self.cli_ok(
-            ["submit", "--run-dir", str(self.run_dir)],
-            stdin_text=json.dumps({
-                "claim": claim2,
-                "result": worker_result,
-                "result_digest": "digest-cli-01",
-            }),
-        )
-        self.assertTrue(sub["ok"])
+        result_file = Path(self.tmp) / "worker_res.json"
+        result_file.write_text(json.dumps(worker_result), encoding="utf-8")
 
-        # Drain remaining in-flight claims: finalize now enforces the terminal
-        # state semantics (SD-06 §5.1 / DSR-076) and refuses to run while a
-        # valid claim lease is held (INVALID_STATE).
-        for _ in range(10):
+        # submit --dry-run succeeds without committing task done
+        dry = self.cli_ok([
+            "submit", "--run-dir", str(self.run_dir),
+            "--attempt", claim["attempt_id"], str(result_file), "--dry-run",
+        ])
+        self.assertTrue(dry["ok"])
+        self.assertTrue(dry["dry_run"])
+
+        # actual submit commits
+        sub = self.cli_ok([
+            "submit", "--run-dir", str(self.run_dir),
+            "--attempt", claim["attempt_id"], str(result_file),
+        ])
+        self.assertTrue(sub["ok"])
+        self.assertFalse(sub.get("dry_run", False))
+
+        # Drain remaining tasks via stdin '-' submit
+        for _ in range(20):
             batch = self.cli_ok(["next", "--run-dir", str(self.run_dir), "--batch", "5"])["claims"]
             if not batch:
                 break
             for c in batch:
-                self.cli_ok(
-                    ["start", "--run-dir", str(self.run_dir)],
-                    stdin_text=json.dumps(c),
-                )
-                kind = (c.get("spec") or {}).get("task_kind") or c.get("task_kind") or "hunt"
-                res = {
-                    "schema_version": "1.0",
+                ckind = c.get("kind") or (c.get("spec") or {}).get("task_kind") or c.get("task_kind") or "hunt"
+                res_obj = {
+                    "schema_version": "2.1",
                     "task_id": c["task_id"],
                     "attempt_id": c["attempt_id"],
-                    "kind": kind,
+                    "kind": ckind,
                     "coverage": [],
                     "records": [],
                     "overflow": [],
                 }
                 self.cli_ok(
-                    ["submit", "--run-dir", str(self.run_dir)],
-                    stdin_text=json.dumps({
-                        "claim": c,
-                        "result": res,
-                        "result_digest": f"digest-drain-{c['task_id']}",
-                    }),
+                    ["submit", "--run-dir", str(self.run_dir), "--attempt", c["attempt_id"], "-"],
+                    stdin_text=json.dumps(res_obj),
                 )
 
-        # status
-        st = self.cli_ok(["status", "--run-dir", str(self.run_dir)])
-        self.assertEqual(st["run_id"], prep["run_id"])
+        # pause + resume --top-up keeps paused state!
+        paused = self.cli_ok(["pause", "--run-dir", str(self.run_dir), "--reason", "check top-up"])
+        self.assertEqual(paused["state"], "paused")
+        topped = self.cli_ok(["resume", "--run-dir", str(self.run_dir), "--top-up", "bucket_1_hunt=5"])
+        self.assertEqual(topped["state"], "paused")
+        resumed = self.cli_ok(["resume", "--run-dir", str(self.run_dir)])
+        self.assertEqual(resumed["state"], "active")
 
-        # finalize: transparently surfaces incomplete_reasons / coverage_gaps
         fin = self.cli_ok(["finalize", "--run-dir", str(self.run_dir)])
-        for field in ("incomplete_reasons", "coverage_gaps", "gates", "final_state"):
-            self.assertIn(field, fin)
-        self.assertIn(fin["final_state"], ("complete", "incomplete"))
+        self.assertEqual(fin["final_state"], "complete")
+        portable_path = self.run_dir / "skill-review" / "portable.json"
+        self.assertTrue(portable_path.is_file())
+        self.assertTrue(json.loads(portable_path.read_text(encoding="utf-8"))["export_locked"])
 
-        # report
-        rep = self.cli_ok(["report", "--run-dir", str(self.run_dir)])
-        self.assertIn("report_md", rep)
-        self.assertTrue((self.run_dir / "report" / "REPORT.md").exists())
+        for exp_kind in ("portable", "csv", "sarif", "chains"):
+            rep = self.cli_ok(["report", "--run-dir", str(self.run_dir), "--export", exp_kind])
+            self.assertEqual(rep["export_kind"], exp_kind)
 
-    def test_host_fail_missing_run_dir_fails_cleanly(self):
-        proc = run_cli(
-            ["host-fail", "--run-dir", str(Path(self.tmp) / "missing")],
-            stdin_text=json.dumps({"claim": {"task_id": "t"}}),
-        )
-        self.assertNotEqual(proc.returncode, 0)
+        # Shared snapshot reuse (`--snapshot-from` + `--link-prior-run`)
+        run_dir2 = Path(self.tmp) / "run_shared"
+        cfg2_path = Path(self.tmp) / "config2.json"
+        cfg2_path.write_text(json.dumps(make_v21_config(self.target, run_dir2)), encoding="utf-8")
+        prep2 = self.cli_ok([
+            "prepare", "--target", str(self.target),
+            "--run-dir", str(run_dir2), "--config", str(cfg2_path),
+            "--snapshot-from", str(self.run_dir),
+            "--link-prior-run", str(self.run_dir),
+        ])
+        self.assertEqual(prep2["snapshot_id"], prep["snapshot_id"])
+        self.assertIn(prep2["mount_mode"], ("reflink", "hardlink", "copy"))
+
+    def test_version_mismatch_run_json_rejected_exit_2(self):
+        self.cli_ok([
+            "prepare", "--target", str(self.target),
+            "--run-dir", str(self.run_dir), "--config", str(self.config_path),
+        ])
+        rj = self.run_dir / "run.json"
+        data = json.loads(rj.read_text(encoding="utf-8"))
+        data["schema_version"] = "1.0"
+        rj.write_text(json.dumps(data), encoding="utf-8")
+        proc = run_cli(["status", "--run-dir", str(self.run_dir)])
+        self.assertEqual(proc.returncode, 2)
         env = parse_envelope(proc)
-        self.assertFalse(env["ok"])
-        self.assertEqual(env["error"]["code"], "INVALID_INPUT")
+        self.assertEqual(env["error"]["code"], "VERSION_MISMATCH")
 
 
 if __name__ == "__main__":

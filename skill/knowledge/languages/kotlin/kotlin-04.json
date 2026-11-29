@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_kotlin_04",
-      "pattern": "webView\\.addJavascriptInterface\\(",
+      "pattern": "\\.addJavascriptInterface\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "kotlin-04"
+      "card_id": "kotlin-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

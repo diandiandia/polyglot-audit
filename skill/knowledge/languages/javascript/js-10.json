@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_10",
-      "pattern": "Math\\.random\\(\\)\\.toString\\(36\\)",
+      "pattern": "\\bMath\\.random\\s*\\(\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-10"
+      "card_id": "js-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_scala_01",
-    "pattern": "ois\\.readObject\\(\\)",
+    "pattern": "\\.\\s*readObject\\s*\\(\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-01"
+    "card_id": "scala-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_02",
-    "pattern": "s\\\"sh -c \\$userInput\\\"\\.!",
+    "pattern": "\\bs\\\"sh\\s+-c\\s+\\$\\w+\\\"\\s*\\.!",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-02"
+    "card_id": "scala-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_03",
-    "pattern": "statement\\.execute\\(s\\\"SELECT",
+    "pattern": "\\.execute\\s*\\(\\s*s\\\"(?:SELECT|INSERT|UPDATE|DELETE)\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-03"
+    "card_id": "scala-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_04",
-    "pattern": "implicit\\s+def\\s+toAdmin",
+    "pattern": "\\bimplicit\\s+def\\s+\\w+\\s*\\([^)\\n]+\\)\\s*:",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-04"
+    "card_id": "scala-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_05",
-    "pattern": "parseInput\\(data\\)\\.get",
+    "pattern": "\\w+\\s*\\([^)\\n]*\\)\\.(?:get|head)\\b(?!OrElse)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-05"
+    "card_id": "scala-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_06",
-    "pattern": "Future\\s*\\{\\s*mutableState\\s*\\+=",
+    "pattern": "\\bFuture\\s*\\{[^}\\n]*\\+=[^}\\n]*\\}",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-06"
+    "card_id": "scala-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_07",
-    "pattern": "scala\\.xml\\.XML\\.load\\(",
+    "pattern": "\\bscala\\.xml\\.XML\\.load(?:String|File)?\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-07"
+    "card_id": "scala-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_08",
-    "pattern": "LazyList\\.from\\(0\\)",
+    "pattern": "\\bLazyList\\.from\\s*\\(\\s*0\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-08"
+    "card_id": "scala-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_09",
-    "pattern": "Source\\.fromFile\\(userPath\\)",
+    "pattern": "^(?!.*\\bsanitize\\s*\\().*\\bSource\\.fromFile\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-09"
+    "card_id": "scala-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_scala_10",
-    "pattern": "case\\s+class\\s+UserCredentials\\(",
+    "pattern": "^(?!.*\\boverride\\s+def\\s+toString\\b).*\\bcase\\s+class\\s+\\w+\\s*\\([^)]*\\b(?:pass(?:word)?|secret|token|key)\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "scala-10"
+    "card_id": "scala-10",
+    "status": "active"
   }
 ]

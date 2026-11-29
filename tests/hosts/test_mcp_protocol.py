@@ -66,10 +66,12 @@ def _seed_run(run_dir: Path) -> str:
     conn.execute(
         """
         INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-        VALUES (?, 'snp-01', 'active', '1.0', '0.1.0', '1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+        VALUES (?, 'snp-01', 'active', '2.1', '2.1.0', '2.1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
         """,
         (run_id,),
     )
+    from auditkit.ledger.budget import BudgetLedger
+    BudgetLedger(conn).init_three_buckets(run_id, bucket_1_hunt=5, bucket_2_verify=5, bucket_3_escalate=2)
     conn.commit()
     conn.close()
     return run_id
@@ -143,7 +145,7 @@ class TestMCPServerProtocol(unittest.TestCase):
         )
         self.assertEqual(
             set(schemas["submit"]["properties"]),
-            {"run_id", "task_id", "attempt_id", "generation", "claim_token", "result"},
+            {"run_id", "attempt_id", "result", "claim_token", "dry_run"},
         )
         self.assertEqual(schemas["submit"]["properties"]["result"]["type"], "object")
         self.assertEqual(
@@ -151,7 +153,7 @@ class TestMCPServerProtocol(unittest.TestCase):
         )
         self.assertEqual(
             set(schemas["read_artifact"]["properties"]),
-            {"run_id", "relative_path"},
+            {"run_id", "artifact_id"},
         )
 
     # -- tools/call ---------------------------------------------------------

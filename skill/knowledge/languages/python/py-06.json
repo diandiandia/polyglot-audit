@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_06",
-      "pattern": "xml\\.etree\\.ElementTree\\.fromstring\\(",
+      "pattern": "\\bxml\\.etree\\.ElementTree\\.fromstring\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-06"
+      "card_id": "py-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

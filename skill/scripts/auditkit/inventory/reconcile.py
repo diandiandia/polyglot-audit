@@ -1,55 +1,51 @@
-"""Inventory reconciliation counts (DSR-014).
+"""Inventory and dual-denominator reconciliation (v2.1).
 
-Provides ``reconcile(manifest)``: a single honest accounting that
-- counts included, excluded and unknown-language files,
-- aggregates by language and by component,
-- asserts the reconciliation invariant
-  ``known_language + excluded + unknown_language == total_files``.
-
-No silent double counting: unknown-language files are inventoried (they are
-part of ``included``) and reported separately so the three-way sum with
-``excluded`` reconstructs the discovered total exactly.
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.4, §4.9 and SWR21-009:
+- Reconciles `known_language + unknown_language + excluded == total_files`.
+- Tracks dual denominators: `snapshot_total` (entire frozen snapshot) vs
+  `plan_scoped_total` (scoped source units excluding binaries & `cont:` continuations).
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-004  清点分母对账：纳入+排除+未知 == 总数；无信号不等于安全
-#   绑定实现: DSR-014
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
-from typing import Any, Dict, Optional
+
+from typing import Any, Dict, List, Optional
 
 from auditkit.contracts.errors import InvalidInputError
 
 
-def reconcile(manifest: Any, discovered_total: Optional[int] = None, strict: bool = False) -> Dict[str, Any]:
-    """Reconcile inventory counts for a snapshot manifest (DSR-014).
+def _is_continuation_unit(u: Dict[str, Any]) -> bool:
+    uid = str(u.get("unit_id") or "")
+    return (
+        uid.startswith("cont:")
+        or u.get("batch_kind") == "continuation"
+        or bool(u.get("parent_unit_id"))
+    )
 
-    - ``manifest``: a :class:`auditkit.snapshot.manifest.SnapshotManifest`
-      (or any object with ``files`` and ``excluded`` lists).
-    - ``discovered_total``: total files discovered in the source tree. When
-      omitted, it is derived as ``included + excluded``.
-    - ``strict``: when True, raises InvalidInputError if the counts do not
-      reconcile (instead of just reporting ``reconciled: False``).
 
-    Returns a dict with ``included``, ``known_language``, ``unknown_language``,
-    ``excluded``, ``total_files``, ``by_language``, ``by_component``,
-    ``included_plus_excluded_plus_unknown`` and ``reconciled``.
-
-    Requirements: SWR-004(分母三路对账) / DSR-014(对账不变量).
-    """
-    files = list(getattr(manifest, "files", []) or [])
-    excluded = list(getattr(manifest, "excluded", []) or [])
+def reconcile(
+    manifest: Any,
+    discovered_total: Optional[int] = None,
+    strict: bool = False,
+    *,
+    plan: Optional[Dict[str, Any]] = None,
+    units: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Reconcile snapshot inventory and plan-scoped unit counts."""
+    files = list(
+        getattr(manifest, "files", None)
+        or (manifest.get("files", []) if isinstance(manifest, dict) else [])
+    )
+    excluded = list(
+        getattr(manifest, "excluded", None)
+        or (manifest.get("excluded", []) if isinstance(manifest, dict) else [])
+    )
 
     included = len(files)
     excluded_count = len(excluded)
     unknown_files = [f for f in files if f.get("language", "unknown") == "unknown"]
     unknown_count = len(unknown_files)
     known_count = included - unknown_count
+    binary_count = sum(1 for f in files if f.get("is_binary") or f.get("encoding") == "binary")
 
     by_language: Dict[str, int] = {}
     by_component: Dict[str, int] = {}
@@ -67,12 +63,31 @@ def reconcile(manifest: Any, discovered_total: Optional[int] = None, strict: boo
         and three_way_total == total
     )
 
+    raw_units = list(units if units is not None else ((plan or {}).get("units") or []))
+    original_units = [u for u in raw_units if isinstance(u, dict) and not _is_continuation_unit(u)]
+    continuation_units = [u for u in raw_units if isinstance(u, dict) and _is_continuation_unit(u)]
+
+    denoms = (
+        getattr(manifest, "denominators", None)
+        or (manifest.get("denominators") if isinstance(manifest, dict) else None)
+        or {}
+    )
+    snapshot_total = int(denoms.get("snapshot_total", included))
+    plan_scoped_total = int(
+        denoms.get("plan_scoped_total", included - binary_count)
+    )
+
     summary: Dict[str, Any] = {
         "included": included,
         "known_language": known_count,
         "unknown_language": unknown_count,
+        "binary_inventoried": binary_count,
         "excluded": excluded_count,
         "total_files": total,
+        "snapshot_total": snapshot_total,
+        "plan_scoped_total": plan_scoped_total,
+        "original_unit_count": len(original_units),
+        "continuation_unit_count": len(continuation_units),
         "by_language": dict(sorted(by_language.items())),
         "by_component": dict(sorted(by_component.items())),
         "included_plus_excluded_plus_unknown": three_way_total,

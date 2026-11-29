@@ -1,275 +1,343 @@
-"""Error types and exit code mapping for polyglot-audit.
+"""Unified exception hierarchy and exit code mapping for polyglot-audit v2.1.
 
-Adheres strictly to IFC-03 §3.1 and IFC-06 error classifications.
+Aligned with SOFTWARE_DESIGN_V2_1.md §2.2 & §6 and SWR21-004:
+- Exit Code 1: Internal failure / ledger corruption / snapshot drift
+- Exit Code 2: Usage, configuration, schema load, registry, or version mismatch
+- Exit Code 3: Run state, lock held, stale attempt, content conflict, or budget exhausted
+- Exit Code 4: Schema/semantic validation rejected or gate failed
+- Exit Code 5: Environment, three-root escape, unsupported filesystem, probe, host auth, or sandbox unavailable
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-025  无效输入可定位、不可静默修复成有效结论（错误类型与退出码契约）
-#   绑定实现: DSR-006, DSR-074
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-# ==============================================================================
-# 软件需求追踪与实现规范 (Software Requirements Traceability)
-# ==============================================================================
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md
-# 设计依据: docs/design/SOFTWARE_DESIGN.md；系统需求: docs/design/SYSTEM_REQUIREMENTS.md
-# --- 需求编号: SWR-025 / DSR-006 / DSR-074 ---
-# 需求描述: 定义版本化 schema 及标准库子集校验器、语义规则；无效输入可定位、
-#   不可静默修复成有效结论；CLI 退出码契约（错误码 → 退出码映射）。
-#   └─ 对应系统需求 SR-025: 结构化输入严格验证类型、限制、条件字段、语义和跨记录关系；
-#      无效输入可定位、不可静默修复成有效结论。
-# ==============================================================================
-
 from __future__ import annotations
-from typing import Any, Dict, Optional
+
+from typing import Any, Dict, List, Optional
+
+
+ERROR_CODE_TO_EXIT_CODE: Dict[str, int] = {
+    # Exit Code 1: internal / corrupt / snapshot drift
+    "LEDGER_CORRUPT": 1,
+    "SNAPSHOT_DRIFT": 1,
+    "STORAGE_ERROR": 1,
+    "CORRUPT_RUN": 1,
+    "SNAPSHOT_INCONSISTENT": 1,
+    # Exit Code 2: usage / config / version mismatch / schema load / registry
+    "VERSION_MISMATCH": 2,
+    "SCHEMA_LOAD_ERROR": 2,
+    "UNSUPPORTED_SCHEMA": 2,
+    "INVALID_INPUT": 2,
+    "LIMIT_EXCEEDED": 2,
+    "REGISTRY_UNREGISTERED": 2,
+    # Exit Code 3: state / lock / idempotency / budget conflict
+    "INVALID_STATE": 3,
+    "LOCK_HELD": 3,
+    "STALE_ATTEMPT": 3,
+    "CONTENT_CONFLICT": 3,
+    "IDEMPOTENCY_CONFLICT": 3,
+    "BUDGET_EXHAUSTED": 3,
+    # Exit Code 4: validation / gate rejected
+    "VALIDATION_REJECTED": 4,
+    "GATE_FAILED": 4,
+    # Exit Code 5: env / three-root isolation / probe / host auth / sandbox
+    "PATH_ESCAPE": 5,
+    "PATH_SAFE_VIOLATION": 5,
+    "PATH_UNSAFE": 5,
+    "FS_UNSUPPORTED": 5,
+    "PROBE_REFUSED": 5,
+    "SANDBOX_UNAVAILABLE": 5,
+    "HOST_AUTH_ERROR": 5,
+    "CIRCUIT_OPEN": 5,
+    "HOST_FAILURE": 5,
+    "CAPABILITY_UNAVAILABLE": 5,
+    "SAFETY_APPROVAL_REQUIRED": 5,
+    "USAGE_UNKNOWN": 5,
+}
 
 
 class AuditError(Exception):
-    """Base class for all domain errors in auditkit.
+    """Base error for all polyglot-audit domain and boundary failures."""
 
-    Requirements: SWR-025(错误可定位,不静默修复) / DSR-006(错误码), DSR-074(退出码)
-    """
+    error_code: str = "LEDGER_CORRUPT"
+    retryable: bool = False
 
     def __init__(
         self,
-        code: str,
         message: str,
         *,
-        retryable: bool = False,
         details: Optional[Dict[str, Any]] = None,
+        retryable: Optional[bool] = None,
+        error_code: Optional[str] = None,
     ) -> None:
-        """Store code/message/retryable/details for contract serialization.
-
-        Requirements: SWR-025(错误对象,support) / DSR-006(support)
-        """
-        super().__init__(f"[{code}] {message}")
-        self.code = code
+        super().__init__(message)
         self.message = message
-        self.retryable = retryable
-        self.details = details or {}
+        self.details = dict(details or {})
+        if retryable is not None:
+            self.retryable = retryable
+        if error_code is not None:
+            self.error_code = error_code
+
+    @property
+    def exit_code(self) -> int:
+        """Return CLI exit code (1..5) mapped from this error's code."""
+        return ERROR_CODE_TO_EXIT_CODE.get(self.error_code, 1)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert error to contract error representation (IFC-02).
-
-        Requirements: SWR-025(错误信封可定位) / DSR-006(support)
-        """
+        """Serialize error to structured dictionary matching run_state $defs/error."""
         return {
-            "code": self.code,
+            "code": self.error_code,
             "message": self.message,
             "retryable": self.retryable,
             "details": self.details,
         }
 
-    @property
-    def exit_code(self) -> int:
-        """Map this error's code to its contract CLI exit code (IFC-03).
 
-        Requirements: SWR-025(退出码映射) / DSR-074(退出码契约)
-        """
-        return ERROR_CODE_TO_EXIT_CODE.get(self.code, 1)
+# --- Exit Code 1: Internal / Corrupt / Snapshot Drift ---
 
 
-# IFC-03 §3.1 defined error codes
-ERROR_CODE_TO_EXIT_CODE: Dict[str, int] = {
-    # Exit Code 2: Input / schema / limits
-    "INVALID_INPUT": 2,
-    "UNSUPPORTED_SCHEMA": 2,
-    "PATH_UNSAFE": 2,
-    "LIMIT_EXCEEDED": 2,
-    # Exit Code 3: State / concurrency conflicts
-    "INVALID_STATE": 3,
-    "STALE_ATTEMPT": 3,
-    "IDEMPOTENCY_CONFLICT": 3,
-    # Exit Code 4: Budget / capability
-    "BUDGET_EXHAUSTED": 4,
-    "CAPABILITY_UNAVAILABLE": 4,
-    "SAFETY_APPROVAL_REQUIRED": 4,
-    "USAGE_UNKNOWN": 4,
-    # Exit Code 5: Host failure
-    "HOST_FAILURE": 5,
-    # Exit Code 6: Storage / corruption / snapshot inconsistency
-    "STORAGE_ERROR": 6,
-    "CORRUPT_RUN": 6,
-    "SNAPSHOT_INCONSISTENT": 6,
-    # Exit Code 7: Gate failure
-    "GATE_FAILED": 7,
-}
+class LedgerCorruptError(AuditError):
+    """SQLite ledger or projection table integrity failure (recoverable only via --salvage)."""
+
+    error_code = "LEDGER_CORRUPT"
+    retryable = False
+
+
+class SnapshotDriftError(AuditError):
+    """Target changed during capture, out of space on capture, or shared mount tampered."""
+
+    error_code = "SNAPSHOT_DRIFT"
+    retryable = False
+
+
+# --- Exit Code 2: Usage / Config / Version Mismatch / Schema Load / Registry ---
+
+
+class VersionMismatchError(AuditError):
+    """Run schema_version, skill_version, or knowledge_version is unsupported (silent migration forbidden)."""
+
+    error_code = "VERSION_MISMATCH"
+    retryable = False
+
+
+class SchemaLoadError(AuditError):
+    """Schema file missing, malformed JSON, or contains unsupported non-x-* keyword."""
+
+    error_code = "SCHEMA_LOAD_ERROR"
+    retryable = False
 
 
 class InvalidInputError(AuditError):
-    """Invalid input detected; exit code 2.
+    """User input, CLI argument, or payload shape validation failure."""
 
-    Requirements: SWR-025(无效输入退出2) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to INVALID_INPUT / exit 2. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("INVALID_INPUT", message, retryable=False, details=details)
-
-
-class UnsupportedSchemaError(AuditError):
-    """Unsupported schema keyword or version; exit code 2.
-
-    Requirements: SWR-025(未支持schema退出2) / DSR-007(未支持即拒绝), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to UNSUPPORTED_SCHEMA / exit 2. Requirements: SWR-025 / DSR-007(错误码映射,support)"""
-        super().__init__("UNSUPPORTED_SCHEMA", message, retryable=False, details=details)
-
-
-class PathUnsafeError(AuditError):
-    """Unsafe target/path access; exit code 2.
-
-    Requirements: SWR-025(路径不安全退出2) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to PATH_UNSAFE / exit 2. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("PATH_UNSAFE", message, retryable=False, details=details)
+    error_code = "INVALID_INPUT"
+    retryable = False
 
 
 class LimitExceededError(AuditError):
-    """Configured limit exceeded; exit code 2.
+    """Configured structural boundary or resource limit exceeded."""
 
-    Requirements: SWR-025(超限退出2) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to LIMIT_EXCEEDED / exit 2. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("LIMIT_EXCEEDED", message, retryable=False, details=details)
+    error_code = "LIMIT_EXCEEDED"
+    retryable = False
 
 
-class InvalidStateError(AuditError):
-    """Invalid state transition or precondition; exit code 3.
+class RegistryUnregisteredError(AuditError):
+    """Unregistered schema, domain event type, or external probe tool/flag encountered."""
 
-    Requirements: SWR-025(状态冲突退出3) / DSR-006(错误码), DSR-074(退出码)
-    """
+    error_code = "REGISTRY_UNREGISTERED"
+    retryable = False
 
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to INVALID_STATE / exit 3. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("INVALID_STATE", message, retryable=False, details=details)
+
+# --- Exit Code 3: State / Lock / Attempt / Content Conflict / Budget ---
+
+
+class StateError(AuditError):
+    """Illegal Run/Task FSM state or disallowed transition."""
+
+    error_code = "INVALID_STATE"
+    retryable = False
+
+
+class LockHeldError(AuditError):
+    """Active exclusive run lock held by another live process."""
+
+    error_code = "LOCK_HELD"
+    retryable = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        holder_pid: Optional[int] = None,
+        lock_kind: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        retryable: Optional[bool] = None,
+    ) -> None:
+        merged = dict(details or {})
+        if holder_pid is not None:
+            merged["holder_pid"] = holder_pid
+        if lock_kind is not None:
+            merged["lock_kind"] = lock_kind
+        super().__init__(message, details=merged, retryable=retryable)
+        self.holder_pid = holder_pid
+        self.lock_kind = lock_kind
 
 
 class StaleAttemptError(AuditError):
-    """Expired or superseded attempt (stale claim/generation); exit code 3.
+    """Submission references an expired or superseded attempt generation."""
 
-    Requirements: SWR-025(过期attempt退出3) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to STALE_ATTEMPT / exit 3. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("STALE_ATTEMPT", message, retryable=False, details=details)
+    error_code = "STALE_ATTEMPT"
+    retryable = False
 
 
-class IdempotencyConflictError(AuditError):
-    """Conflicting duplicate submission for the same key; exit code 3.
+class ContentConflictError(AuditError):
+    """Same attempt_id or task_key reused with conflicting canonical SHA-256 payload."""
 
-    Requirements: SWR-025(幂等冲突退出3) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to IDEMPOTENCY_CONFLICT / exit 3. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("IDEMPOTENCY_CONFLICT", message, retryable=False, details=details)
+    error_code = "CONTENT_CONFLICT"
+    retryable = False
 
 
 class BudgetExhaustedError(AuditError):
-    """Budget reserve/settlement exhausted; exit code 4.
+    """Isolated task bucket quota exhausted."""
 
-    Requirements: SWR-025(预算耗尽退出4) / DSR-006(错误码), DSR-074(退出码)
-    """
+    error_code = "BUDGET_EXHAUSTED"
+    retryable = False
 
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to BUDGET_EXHAUSTED / exit 4. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("BUDGET_EXHAUSTED", message, retryable=False, details=details)
-
-
-class CapabilityUnavailableError(AuditError):
-    """Required host capability missing or unproven; exit code 4.
-
-    Requirements: SWR-025(能力缺失退出4) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to CAPABILITY_UNAVAILABLE / exit 4. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("CAPABILITY_UNAVAILABLE", message, retryable=False, details=details)
-
-
-class SafetyApprovalRequiredError(AuditError):
-    """Unapproved safety-relevant action requested; exit code 4.
-
-    Requirements: SWR-025(需安全批准退出4) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to SAFETY_APPROVAL_REQUIRED / exit 4. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("SAFETY_APPROVAL_REQUIRED", message, retryable=False, details=details)
+    def __init__(
+        self,
+        message: str,
+        *,
+        bucket: Optional[str] = None,
+        dimension: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        retryable: Optional[bool] = None,
+    ) -> None:
+        merged = dict(details or {})
+        if bucket is not None:
+            merged["bucket"] = bucket
+        if dimension is not None:
+            merged["dimension"] = dimension
+        super().__init__(message, details=merged, retryable=retryable)
+        self.bucket = bucket
+        self.dimension = dimension
 
 
-class UsageUnknownError(AuditError):
-    """Usage data unavailable or not constrainable; exit code 4.
-
-    Requirements: SWR-025(用量未知退出4) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to USAGE_UNKNOWN / exit 4. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("USAGE_UNKNOWN", message, retryable=False, details=details)
+# --- Exit Code 4: Validation / Gate Rejected ---
 
 
-class HostFailureError(AuditError):
-    """Host adapter or process failure; exit code 5.
+class ValidationRejected(AuditError):
+    """Schema or domain semantic validation returned non-empty Violation list (raw logged to validation.json)."""
 
-    Requirements: SWR-025(宿主失败退出5) / DSR-006(错误码), DSR-074(退出码)
-    """
+    error_code = "VALIDATION_REJECTED"
+    retryable = True
 
-    def __init__(self, message: str, retryable: bool = True, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to HOST_FAILURE / exit 5. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("HOST_FAILURE", message, retryable=retryable, details=details)
-
-
-class StorageError(AuditError):
-    """Persistence or storage failure; exit code 6.
-
-    Requirements: SWR-025(存储失败退出6) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to STORAGE_ERROR / exit 6. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("STORAGE_ERROR", message, retryable=False, details=details)
-
-
-class CorruptRunError(AuditError):
-    """Referenced run state/artifact is corrupt or missing; exit code 6.
-
-    Requirements: SWR-025(run损坏退出6) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to CORRUPT_RUN / exit 6. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("CORRUPT_RUN", message, retryable=False, details=details)
-
-
-class SnapshotInconsistentError(AuditError):
-    """Snapshot drift or inconsistency detected; exit code 6.
-
-    Requirements: SWR-025(快照不一致退出6) / DSR-006(错误码), DSR-074(退出码)
-    """
-
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to SNAPSHOT_INCONSISTENT / exit 6. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("SNAPSHOT_INCONSISTENT", message, retryable=False, details=details)
+    def __init__(
+        self,
+        message: str,
+        *,
+        violations: Optional[List[Any]] = None,
+        validation_path: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        retryable: Optional[bool] = None,
+    ) -> None:
+        serialized: List[Dict[str, Any]] = []
+        for v in violations or []:
+            if hasattr(v, "to_dict"):
+                serialized.append(v.to_dict())
+            elif isinstance(v, dict):
+                serialized.append(dict(v))
+            else:
+                serialized.append({"path": "$", "message": str(v), "rule_id": "validation"})
+        merged = dict(details or {})
+        if serialized:
+            merged["violations"] = serialized
+        if validation_path:
+            merged["validation_path"] = str(validation_path)
+        super().__init__(message, details=merged, retryable=True if retryable is None else retryable)
+        self.violations = list(violations or [])
+        self.validation_path = validation_path
 
 
 class GateFailedError(AuditError):
-    """A programmatic gate check failed; exit code 7.
+    """Programmatic G0-G4 gate check did not pass."""
 
-    Requirements: SWR-025(门禁失败退出7) / DSR-006(错误码), DSR-074(退出码)
-    """
+    error_code = "GATE_FAILED"
+    retryable = False
 
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None) -> None:
-        """Map to GATE_FAILED / exit 7. Requirements: SWR-025 / DSR-006(错误码映射,support)"""
-        super().__init__("GATE_FAILED", message, retryable=False, details=details)
+
+# --- Exit Code 5: Environment / Three-Root Isolation / Probe / Host Auth / Sandbox ---
+
+
+class PathEscapeError(AuditError):
+    """Three-root separation violation, symlink escape, or path traversal rejected."""
+
+    error_code = "PATH_ESCAPE"
+    retryable = False
+
+
+class FsUnsupportedError(AuditError):
+    """Non-local or unsupported POSIX filesystem (e.g., NFS/SMB) rejected for run/snapshot storage."""
+
+    error_code = "FS_UNSUPPORTED"
+    retryable = False
+
+
+class ProbeRefusedError(AuditError):
+    """External syntax probe profile rejected by ProbeRegistry security invariants."""
+
+    error_code = "PROBE_REFUSED"
+    retryable = False
+
+
+class SandboxUnavailableError(AuditError):
+    """S4 dynamic proof OS sandbox preconditions are not satisfied; maintain E2."""
+
+    error_code = "SANDBOX_UNAVAILABLE"
+    retryable = False
+
+
+class HostFailureError(AuditError):
+    """External host adapter runtime failure."""
+
+    error_code = "HOST_FAILURE"
+    retryable = True
+
+
+class HostAuthError(HostFailureError):
+    """Deterministic host CLI authentication/authorization error (non-retryable)."""
+
+    error_code = "HOST_AUTH_ERROR"
+    retryable = False
+
+
+class CircuitOpenError(HostFailureError):
+    """Repeated host execution failures tripped circuit breaker (Run -> paused)."""
+
+    error_code = "CIRCUIT_OPEN"
+    retryable = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        details: Optional[Dict[str, Any]] = None,
+        retryable: Optional[bool] = False,
+    ) -> None:
+        super().__init__(message, details=details, retryable=retryable)
+        self.breaker_tripped = True
+
+
+# --- Transitional compatibility aliases (cleared across M1-M3 call-site updates) ---
+
+
+StorageError = LedgerCorruptError
+CorruptRunError = LedgerCorruptError
+InvalidStateError = StateError
+
+
+class SafetyApprovalRequiredError(HostFailureError):
+    error_code = "SAFETY_APPROVAL_REQUIRED"
+
+
+def get_exit_code(err: BaseException) -> int:
+    """Resolve CLI process exit code (1..5) for an exception instance."""
+    if isinstance(err, AuditError):
+        return err.exit_code
+    return 1

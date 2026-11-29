@@ -12,11 +12,11 @@ import threading
 import unittest
 from unittest import mock
 
-from auditkit.contracts.errors import HostFailureError
+from auditkit.contracts.errors import CircuitOpenError, HostAuthError, HostFailureError
 from auditkit.hosts.claude_adapter import ClaudeDriverAdapter
 from auditkit.hosts.codex_adapter import CodexDriverAdapter
 from auditkit.hosts.errors import TerminationUncertainError
-from auditkit.hosts.retry import backoff_delay_for_failure, compute_backoff_delay, extract_usage
+from auditkit.hosts.retry import CATEGORY_TIMEOUT, backoff_delay_for_failure, compute_backoff_delay, extract_usage
 
 import fake_hosts
 
@@ -51,7 +51,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("rate limited", str(ctx.exception))
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(adapter.consecutive_failures, 1)
@@ -62,7 +62,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("authentication failure", str(ctx.exception))
         self.assertFalse(ctx.exception.retryable)
 
@@ -73,7 +73,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("rate limited", str(ctx.exception))
         self.assertTrue(ctx.exception.retryable)
 
@@ -83,7 +83,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("authentication failure", str(ctx.exception))
         self.assertFalse(ctx.exception.retryable)
 
@@ -93,7 +93,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("exited with code 7", str(ctx.exception))
         self.assertFalse(ctx.exception.retryable)
 
@@ -111,10 +111,13 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "codex", headless_stdout='{"ok": true}'
         )
         adapter = self.make_codex(binary)
-        result, _usage = adapter.execute_worker("reply with OK", "t1")
+        result, _usage = adapter.execute_worker("reply with OK")
         self.assertEqual(result["ok"], True)
         invoked = fake_hosts.last_invoked_args(self.temp_dir, "codex")
-        self.assertEqual(invoked, ["exec", "--skip-git-repo-check"])
+        self.assertEqual(invoked[:2], ["exec", "--skip-git-repo-check"])
+        self.assertIn("--sandbox", invoked)
+        self.assertIn("read-only", invoked)
+        self.assertIn("-C", invoked)
         self.assertNotIn("reply with OK", invoked)
         stdin_text = fake_hosts.last_stdin(self.temp_dir, "codex")
         self.assertIn("reply with OK", stdin_text)
@@ -128,7 +131,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "codex", headless_stdout='{"ok": true}'
         )
         adapter = self.make_codex(binary)
-        result, _usage = adapter.execute_worker("reply with OK", "t1")
+        result, _usage = adapter.execute_worker("reply with OK")
         self.assertEqual(result["ok"], True)
         invoked = fake_hosts.last_invoked_args(self.temp_dir, "codex")
         self.assertIn("--skip-git-repo-check", invoked)
@@ -160,7 +163,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
         adapter = self.make_claude(binary, timeout_seconds=1)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("timed out", str(ctx.exception))
         self.assertTrue(ctx.exception.retryable)
 
@@ -174,7 +177,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
         self.assertIn("exited with code 1", str(ctx.exception))
         self.assertIn("stdout_tail", str(ctx.exception))
@@ -188,7 +191,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("rate limited", str(ctx.exception))
         self.assertTrue(ctx.exception.retryable)
 
@@ -198,7 +201,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
 
     def test_prose_output_is_retryable_format_failure(self):
@@ -212,7 +215,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(getattr(ctx.exception, "category", None), "format")
 
@@ -225,7 +228,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(getattr(ctx.exception, "category", None), "format")
 
@@ -236,7 +239,7 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(getattr(ctx.exception, "category", None), "format")
 
@@ -286,7 +289,7 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
         adapter = self.make_claude(
             binary, max_retries=2, backoff_base=0.0, rate_backoff_base=0.01, rate_backoff_max=0.02
         )
-        result, _usage = adapter.execute_worker("prompt", "t1")
+        result, _usage = adapter.execute_worker("prompt")
         self.assertEqual(result["ok"], True)
         self.assertEqual(adapter.consecutive_failures, 0)
 
@@ -306,7 +309,7 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_exit=0, headless_stdout=envelope
         )
         adapter = self.make_claude(binary)
-        result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-x1")
+        result, usage = adapter.execute_worker("prompt", attempt_id="att-x1")
         self.assertEqual(result["ok"], True)
         self.assertIsNotNone(usage)
         self.assertEqual(usage["availability"], "exact")
@@ -326,7 +329,7 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_exit=0, headless_stdout=envelope
         )
         adapter = self.make_claude(binary)
-        result, usage = adapter.execute_worker("prompt", "t1")
+        result, usage = adapter.execute_worker("prompt")
         self.assertEqual(result["ok"], True)
         self.assertIsNone(usage)
 
@@ -335,13 +338,13 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
         the legacy path when the CLI ignores --output-format json."""
         binary = fake_hosts.create_fake_host(self.temp_dir, "claude")
         adapter = self.make_claude(binary)
-        result, _usage = adapter.execute_worker("prompt", "t1")
+        result, _usage = adapter.execute_worker("prompt")
         self.assertEqual(result["ok"], True)
 
     def test_retryable_failure_backs_off_then_succeeds(self):
         binary = fake_hosts.create_rate_limited_fake_host(self.temp_dir, "claude", fail_first=2)
         adapter = self.make_claude(binary, max_retries=2, backoff_base=0.0)
-        result, _usage = adapter.execute_worker("prompt", "t1")
+        result, _usage = adapter.execute_worker("prompt")
         self.assertEqual(result["ok"], True)
         counter = os.path.join(self.temp_dir, "claude.attempt_counter")
         with open(counter, encoding="utf-8") as f:
@@ -353,7 +356,7 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
         binary = fake_hosts.create_rate_limited_fake_host(self.temp_dir, "codex", fail_first=5)
         adapter = self.make_codex(binary, max_retries=2, backoff_base=0.0)
         with self.assertRaises(HostFailureError):
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         counter = os.path.join(self.temp_dir, "codex.attempt_counter")
         with open(counter, encoding="utf-8") as f:
             attempts = len(f.read().split())
@@ -366,7 +369,7 @@ class TestBackoffAndRetry(unittest.TestCase, RetryTestMixin):
         )
         adapter = self.make_claude(binary, max_retries=2, backoff_base=0.0)
         with self.assertRaises(HostFailureError):
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         counter = os.path.join(self.temp_dir, "claude.attempt_counter")
         self.assertFalse(os.path.exists(counter))
 
@@ -387,9 +390,9 @@ class TestCircuitBreaker(unittest.TestCase, RetryTestMixin):
         adapter = self.make_codex(binary)
         for _ in range(3):
             with self.assertRaises(HostFailureError):
-                adapter.execute_worker("prompt", "t1")
+                adapter.execute_worker("prompt")
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("Circuit breaker", str(ctx.exception))
         self.assertFalse(ctx.exception.retryable)
         # Fail-safe pause marker: the dispatch layer pauses the run on this
@@ -403,9 +406,9 @@ class TestCircuitBreaker(unittest.TestCase, RetryTestMixin):
         adapter = self.make_claude(binary)
         for _ in range(3):
             with self.assertRaises(HostFailureError):
-                adapter.execute_worker("prompt", "t1")
+                adapter.execute_worker("prompt")
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertIn("Circuit breaker", str(ctx.exception))
         self.assertTrue(getattr(ctx.exception, "breaker_tripped", False))
 
@@ -413,9 +416,9 @@ class TestCircuitBreaker(unittest.TestCase, RetryTestMixin):
         binary = fake_hosts.create_rate_limited_fake_host(self.temp_dir, "claude", fail_first=2)
         adapter = self.make_claude(binary, max_retries=1, backoff_base=0.0)
         with self.assertRaises(HostFailureError):
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertEqual(adapter.consecutive_failures, 2)
-        adapter.execute_worker("prompt", "t2")  # succeeds, resets counter
+        adapter.execute_worker("prompt", attempt_id="t2")  # succeeds, resets counter
         self.assertEqual(adapter.consecutive_failures, 0)
 
 
@@ -439,14 +442,16 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-1")
+        result, usage = adapter.execute_worker("prompt", attempt_id="att-1")
         self.assertEqual(result["ok"], True)
         self.assertEqual(usage, {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "attempt_id": "att-1",
             "dimension": "tokens",
             "availability": "exact",
             "value": 15,
+            "input_tokens": 10,
+            "output_tokens": 5,
             "unit": "tokens",
             "source": "ClaudeDriverAdapter",
         })
@@ -464,10 +469,10 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "codex", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_codex(binary)
-        result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-2")
+        result, usage = adapter.execute_worker("prompt", attempt_id="att-2")
         self.assertEqual(result["ok"], True)
         self.assertEqual(usage, {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "attempt_id": "att-2",
             "dimension": "tokens",
             "availability": "exact",
@@ -478,16 +483,16 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
 
     def test_usage_envelope_unavailable_when_block_has_no_numbers(self):
         """A usage block without numeric values maps to an explicit
-        unavailable record with a reason, never an invented value."""
+        unavailable record with value=None and a reason."""
         payload = {"ok": True, "usage": {"note": "metering disabled"}}
         binary = fake_hosts.create_fake_host(
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-3")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-3")
         self.assertEqual(usage["availability"], "unavailable")
         self.assertTrue(usage["reason"])
-        self.assertNotIn("value", usage)
+        self.assertIsNone(usage["value"])
         self.assertEqual(usage["attempt_id"], "att-3")
 
     # ------------------------------------------------- O-02 real-host usage
@@ -507,7 +512,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-meta")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-meta")
         self.assertEqual(usage["availability"], "exact")
         self.assertEqual(usage["value"], 200)
         self.assertEqual(usage["attempt_id"], "att-meta")
@@ -524,7 +529,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-shape")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-shape")
         self.assertEqual(usage["availability"], "estimated")
         self.assertEqual(usage["value"], 120)
 
@@ -540,7 +545,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-camel")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-camel")
         self.assertEqual(usage["availability"], "exact")
         self.assertEqual(usage["value"], 10)
 
@@ -555,7 +560,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-total")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-total")
         self.assertEqual(usage["value"], 20)
 
     def test_usage_unrelated_numbers_do_not_inflate_token_count(self):
@@ -570,7 +575,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-noise")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-noise")
         self.assertEqual(usage["value"], 10)
 
     def test_usage_host_declared_unavailable_is_honored(self):
@@ -584,10 +589,10 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "claude", headless_stdout=json.dumps(payload)
         )
         adapter = self.make_claude(binary)
-        _result, usage = adapter.execute_worker("prompt", "t1", attempt_id="att-unavail")
+        _result, usage = adapter.execute_worker("prompt", attempt_id="att-unavail")
         self.assertEqual(usage["availability"], "unavailable")
         self.assertTrue(usage["reason"])
-        self.assertNotIn("value", usage)
+        self.assertIsNone(usage["value"])
 
     def test_usage_none_when_absent(self):
         """DSR-029: missing usage is reported as None, never invented."""
@@ -595,7 +600,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
             self.temp_dir, "codex", headless_stdout='{"ok": true}'
         )
         adapter = self.make_codex(binary)
-        result, usage = adapter.execute_worker("prompt", "t1")
+        result, usage = adapter.execute_worker("prompt")
         self.assertEqual(result["ok"], True)
         self.assertIsNone(usage)
         self.assertIsNone(extract_usage({"ok": True}))
@@ -637,7 +642,7 @@ class TestUsageExtraction(unittest.TestCase, RetryTestMixin):
                 for round_no in range(3):
                     start.wait()
                     _result, usage = adapter.execute_worker(
-                        f"work {marker}", f"task-{marker}-{round_no}",
+                        f"work {marker}",
                         attempt_id=f"att-{marker}-{round_no}",
                     )
                     collected[(marker, round_no)] = (usage or {}).get("value")
@@ -684,7 +689,7 @@ class TestTerminationUncertain(unittest.TestCase, RetryTestMixin):
 
         adapter._kill_process_group = flaky_kill
         with self.assertRaises(TerminationUncertainError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retains_budget)
         self.assertTrue(ctx.exception.retryable)
         # Not retried despite retryable=True: budget state must be resolved first
@@ -695,14 +700,14 @@ class TestTerminationUncertain(unittest.TestCase, RetryTestMixin):
         adapter = self.make_codex(binary, timeout_seconds=1, max_retries=3)
         with mock.patch.object(adapter, "_kill_process_group", return_value=False):
             with self.assertRaises(TerminationUncertainError) as ctx:
-                adapter.execute_worker("prompt", "t1")
+                adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retains_budget)
 
     def test_confirmed_kill_raises_plain_timeout(self):
         binary = fake_hosts.create_fake_host(self.temp_dir, "codex", sleep_seconds=30)
         adapter = self.make_codex(binary, timeout_seconds=1, max_retries=0)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertNotIsInstance(ctx.exception, TerminationUncertainError)
 
 
@@ -723,9 +728,94 @@ class TestFormatError(unittest.TestCase, RetryTestMixin):
         binary = fake_hosts.create_fake_host(self.temp_dir, "codex", headless_stdout="not json")
         adapter = self.make_codex(binary)
         with self.assertRaises(HostFailureError) as ctx:
-            adapter.execute_worker("prompt", "t1")
+            adapter.execute_worker("prompt")
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(getattr(ctx.exception, "category", None), "format")
+
+
+class TestV21AdapterFeatures(unittest.TestCase, RetryTestMixin):
+    """V2.1 adapter contracts: x-* stripping on schemas, isolated task_cwd,
+    Codex timeout classification + outer-brace extraction, HostAuthError,
+    and CircuitOpenError."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="v21-adapter-")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_claude_and_codex_auth_raise_host_auth_error(self):
+        binary_c = fake_hosts.create_fake_host(
+            self.temp_dir, "claude", headless_exit=1, headless_stderr="invalid api key"
+        )
+        with self.assertRaises(HostAuthError) as ctx_c:
+            self.make_claude(binary_c).execute_worker("prompt")
+        self.assertEqual(ctx_c.exception.exit_code, 5)
+        self.assertFalse(ctx_c.exception.retryable)
+
+        binary_x = fake_hosts.create_fake_host(
+            self.temp_dir, "codex", headless_exit=1, headless_stderr="not logged in"
+        )
+        with self.assertRaises(HostAuthError) as ctx_x:
+            self.make_codex(binary_x).execute_worker("prompt")
+        self.assertEqual(ctx_x.exception.exit_code, 5)
+        self.assertFalse(ctx_x.exception.retryable)
+
+    def test_circuit_open_raises_circuit_open_error(self):
+        binary = fake_hosts.create_fake_host(
+            self.temp_dir, "claude", headless_exit=1, headless_stderr="429 rate limit exceeded"
+        )
+        adapter = self.make_claude(binary, max_consecutive_failures=1)
+        with mock.patch.object(adapter, "_execute_once", wraps=adapter._execute_once) as wrapped:
+            with self.assertRaises(HostFailureError):
+                adapter.execute_worker("prompt")
+            with self.assertRaises(CircuitOpenError) as ctx:
+                adapter.execute_worker("prompt")
+        self.assertIsInstance(ctx.exception, HostFailureError)
+        self.assertEqual(ctx.exception.exit_code, 5)
+        self.assertEqual(wrapped.call_count, 1)
+
+    def test_claude_and_codex_strip_x_keys_in_schema(self):
+        raw_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "x-registry-id": "worker_result",
+            "type": "object",
+            "properties": {
+                "notes": {"type": "string", "x-untrusted-derived": True},
+            },
+        }
+        claude = self.make_claude("claude", json_schema=raw_schema)
+        self.assertNotIn("x-registry-id", claude.json_schema)
+        self.assertNotIn("x-untrusted-derived", claude.json_schema["properties"]["notes"])
+
+        codex = self.make_codex("codex", output_schema=raw_schema)
+        self.assertNotIn("x-registry-id", codex.output_schema)
+        self.assertNotIn("x-untrusted-derived", codex.output_schema["properties"]["notes"])
+
+    def test_codex_uses_isolated_task_cwd_and_outer_brace_json(self):
+        custom_cwd = os.path.join(self.temp_dir, "isolated-cwd")
+        os.makedirs(custom_cwd)
+        binary = fake_hosts.create_fake_host(
+            self.temp_dir,
+            "codex",
+            headless_stdout='Prelude text before JSON\n{"ok": true, "findings": []}\nTrailing commentary',
+        )
+        adapter = self.make_codex(binary, task_cwd=custom_cwd)
+        result, _usage = adapter.execute_worker("prompt")
+        self.assertTrue(result["ok"])
+        invoked = fake_hosts.last_invoked_args(self.temp_dir, "codex")
+        idx = invoked.index("-C")
+        self.assertEqual(invoked[idx + 1], os.path.abspath(custom_cwd))
+
+    def test_codex_timeout_exit_classified_as_timeout_category(self):
+        binary = fake_hosts.create_fake_host(
+            self.temp_dir, "codex", headless_exit=1, headless_stderr="request timed out waiting for backend"
+        )
+        adapter = self.make_codex(binary)
+        with self.assertRaises(HostFailureError) as ctx:
+            adapter.execute_worker("prompt")
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.category, CATEGORY_TIMEOUT)
 
 
 if __name__ == "__main__":

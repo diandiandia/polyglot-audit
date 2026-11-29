@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_08",
-      "pattern": "LazyList\\.from\\(0\\)",
+      "pattern": "\\bLazyList\\.from\\s*\\(\\s*0\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-08"
+      "card_id": "scala-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

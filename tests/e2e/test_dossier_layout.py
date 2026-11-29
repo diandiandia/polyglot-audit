@@ -36,7 +36,6 @@ from __future__ import annotations
 import copy
 import json
 import shutil
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -49,7 +48,7 @@ if str(SKILL_SCRIPTS) not in sys.path:
 
 from auditkit.analysis.verifier import Verifier  # noqa: E402
 from auditkit.app.service import AuditAppService  # noqa: E402
-from auditkit.contracts.errors import InvalidInputError, StorageError  # noqa: E402
+from auditkit.contracts.errors import StorageError, ValidationRejected
 from auditkit.ledger.db import get_db_connection, init_database  # noqa: E402
 
 SKILL_DIR = REPO_ROOT / "skill"
@@ -64,12 +63,13 @@ REPORT_SET = (
     "report/coverage.csv",
     "report/AUDIT-TRAIL.md",
     "report/COST.md",
+    "report/lessons.md",
 )
 
 
 def guard_record() -> dict:
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "guard_id": "guard-mw",
         "status": "observed",
         "mechanism": "Middleware validates request bodies",
@@ -81,7 +81,7 @@ def guard_record() -> dict:
 
 def usage_exact(attempt_id: str) -> dict:
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "attempt_id": attempt_id,
         "dimension": "tokens",
         "availability": "exact",
@@ -106,17 +106,17 @@ class DossierLayoutBase(unittest.TestCase):
     # ------------------------------------------------------------ helpers
     def make_config(self, target: Path, task_budget: int = 20) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "quick",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": task_budget, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": task_budget,
+                "bucket_2_verify": task_budget,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -126,9 +126,9 @@ class DossierLayoutBase(unittest.TestCase):
         }
 
     def worker_result(self, claim, records=()) -> dict:
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim.get("kind") or "hunt"
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -138,14 +138,15 @@ class DossierLayoutBase(unittest.TestCase):
         }
 
     def submit(self, claim, records=(), with_usage: bool = True) -> dict:
-        """Start and submit one claim; the submitted payload is snapshotted
+        """Submit one claim; the submitted payload is snapshotted
         for later equality assertions against the published dossier artifact."""
-        self.app.start(self.run_dir, claim)
         result = self.worker_result(claim, records)
         self.submitted_results[claim["task_id"]] = copy.deepcopy(result)
         return self.app.submit(
-            self.run_dir, claim, result,
-            f"digest-{claim['attempt_id']}",
+            self.run_id,
+            claim["attempt_id"],
+            result,
+            run_dir=self.run_dir,
             usage=usage_exact(claim["attempt_id"]) if with_usage else None,
         )
 
@@ -161,21 +162,21 @@ class DossierLayoutBase(unittest.TestCase):
         self.app.activate(run_id, self.run_dir)
 
         claims = self.app.next(run_id, self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        hunts = [c for c in claims if c["spec"]["task_kind"] == "hunt"]
+        recon = next(c for c in claims if c["kind"] == "recon")
+        hunts = [c for c in claims if c["kind"] == "hunt"]
         self.submit(recon, [guard_record()])
 
         candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-layout-01",
             "issue": "py-01",
             "source": {"path": "danger.py", "line": 4, "symbol": "handler",
                        "kind": "param", "control": "user_input"},
-            "sink": {"path": "danger.py", "line": 4, "symbol": "os.system",
+            "sink": {"path": "danger.py", "line": 5, "symbol": "os.system",
                      "kind": "rce", "effect": "command execution"},
             "steps": [
                 {"path": "danger.py", "line": 4, "role": "source", "note": "request body"},
-                {"path": "danger.py", "line": 4, "role": "sink", "note": "os.system call"},
+                {"path": "danger.py", "line": 5, "role": "sink", "note": "os.system call"},
             ],
             "guard_analysis": "none",
             "impact_claim": "RCE",
@@ -187,7 +188,7 @@ class DossierLayoutBase(unittest.TestCase):
 
         verify_claim = next(
             c for c in self.app.next(run_id, self.run_dir, batch_size=10)
-            if c["spec"]["task_kind"] == "verify"
+            if c["kind"] == "verify"
         )
         # Medium severity (3 x 2): below the second-opinion scope so the run
         # reaches the complete terminal state without extra fan-out.
@@ -197,12 +198,10 @@ class DossierLayoutBase(unittest.TestCase):
             impact=3, exploitability=2,
             impact_why="Command execution on the studied path",
             exploitability_why="Reachable only from an authenticated session",
-            remediation={"where": "danger.py:4", "change": "drop shell exec",
+            remediation={"where": "danger.py:5", "change": "drop shell exec",
                          "regression_test": "reject metacharacters"},
         )
-        self.submit(verify_claim, [{
-            "schema_version": "1.0", "verdict": "confirmed", "finding": finding,
-        }])
+        self.submit(verify_claim, [finding])
 
         fin = self.app.finalize(run_id, self.run_dir, findings=[])
         self.assertEqual(fin["final_state"], "complete", fin)
@@ -228,21 +227,20 @@ class TestSection101Layout(DossierLayoutBase):
         info = self.run_complete_audit()
         run_id = info["run_id"]
 
-        # 1. run.json — immutable run metadata.
+        # 1. run.json — immutable run state projection (v2.1 schema).
         run_json = self.run_dir / "run.json"
         self.assertTrue(run_json.is_file(), "missing run.json")
         meta = json.loads(run_json.read_text(encoding="utf-8"))
         for field in (
-            "target", "snapshot_id", "root_hash", "skill_version",
-            "skill_payload_sha256", "dossier_version", "config", "profile",
-            "budgets", "created_at",
+            "schema_version", "run_id", "skill_version", "knowledge_version",
+            "state", "snapshot_id", "coverage_strategy", "denominators",
+            "parse_fidelity_matrix", "buckets", "capabilities", "created_at",
+            "updated_at", "revision",
         ):
             self.assertIn(field, meta, f"run.json missing {field}")
-        self.assertEqual(meta["dossier_version"], "1.0")
+        self.assertEqual(meta["schema_version"], "2.1")
         self.assertEqual(meta["run_id"], run_id)
-        self.assertEqual(meta["profile"], "quick")
-        self.assertEqual(meta["budgets"], meta["config"]["budgets"])
-        self.assertRegex(meta["skill_payload_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(meta["coverage_strategy"], "exhaustive")
         self.assertTrue(meta["skill_version"])
 
         # 2. events.db — the ledger.
@@ -258,16 +256,17 @@ class TestSection101Layout(DossierLayoutBase):
         self.assertTrue(inventory["reconciled"])
         self.assertEqual(inventory["snapshot_id"], meta["snapshot_id"])
 
-        # 4. plan/plan.json — units, dispositions, queue priority, budget
+        # 4. plan/plan.json — units, dispositions, coverage strategy, budget
         #    allocation, platform evidence and component detection.
         plan = json.loads(
             (self.run_dir / "plan" / "plan.json").read_text(encoding="utf-8")
         )
-        for field in ("units", "dispositions", "profile", "budgets",
-                      "queue_priority", "platform_evidence",
-                      "component_detection", "inventory_reconciliation"):
+        for field in (
+            "schema_version", "units", "denominators", "coverage_strategy",
+            "parse_fidelity_matrix", "platform_matrix", "platform_evidence",
+            "component_detection", "inventory_reconciliation",
+        ):
             self.assertIn(field, plan)
-        self.assertEqual(plan["budgets"], meta["budgets"])
         self.assertFalse((self.run_dir / "plan.json").exists(),
                          "the flat legacy plan.json must not be written anymore")
 
@@ -316,7 +315,7 @@ class TestSection101Layout(DossierLayoutBase):
         self.assertEqual(record["verdict"], "confirmed")
         history = json.loads(history_path.read_text(encoding="utf-8"))
         event_types = [h["event_type"] for h in history["history"]]
-        self.assertIn("verified_findings_stored", event_types)
+        self.assertIn("finding_adjudicated", event_types)
         self.assertEqual(
             history["history"],
             sorted(history["history"], key=lambda h: h["revision"]),
@@ -331,10 +330,14 @@ class TestSection101Layout(DossierLayoutBase):
             (self.run_dir / "skill-review" / "SKILL-REVIEW.md").is_file(),
             "missing the local skill self-review",
         )
-        # §10.1 boundary: report/ holds ONLY the report set — the self-review
-        # is not a report file, and the portable export stays off by default.
+        # V2.1 boundary: report/ holds ONLY Layer B1 report deliverables;
+        # skill-review/ holds SKILL-REVIEW.md AND ALWAYS-persisted Layer B2 portable.json (export_locked=True).
         self.assertFalse((self.run_dir / "report" / "SKILL-REVIEW.md").exists())
-        self.assertFalse((self.run_dir / "skill-review" / "portable.json").exists())
+        portable_file = self.run_dir / "skill-review" / "portable.json"
+        self.assertTrue(portable_file.is_file(), "V2.1 Layer B2 portable.json must always be staged")
+        portable_doc = json.loads(portable_file.read_text(encoding="utf-8"))
+        self.assertEqual(portable_doc["schema_version"], "2.1")
+        self.assertTrue(portable_doc["export_locked"])
 
     def test_report_holds_no_self_review_and_findings_dual_form_agrees(self):
         """report/findings.json (machine-readable summary) and the
@@ -369,27 +372,6 @@ class TestRunJsonImmutability(DossierLayoutBase):
             self.app.prepare(str(target), str(self.run_dir), self.make_config(target))
         self.assertEqual((self.run_dir / "run.json").read_bytes(), before)
 
-    def test_skill_payload_digest_is_deterministic_and_cache_insensitive(self):
-        """The skill digest is a deterministic function of the asset payload:
-        generated bytecode caches never change it."""
-        digest_a = AuditAppService._compute_skill_payload_sha256(SKILL_DIR)
-        digest_b = AuditAppService._compute_skill_payload_sha256(SKILL_DIR)
-        self.assertEqual(digest_a, digest_b)
-        pycache = SKILL_DIR / "scripts" / "__pycache__"
-        # Self-sufficient precondition (isolated runs with -I never write
-        # bytecode caches): the digest must be insensitive to cache
-        # presence, so the cache is created here rather than assumed.
-        pycache.mkdir(parents=True, exist_ok=True)
-        self.assertTrue(pycache.is_dir(), "precondition: a bytecode cache exists")
-        sentinel = pycache / "layout-probe.pyc"
-        sentinel.write_bytes(b"x")
-        try:
-            digest_c = AuditAppService._compute_skill_payload_sha256(SKILL_DIR)
-        finally:
-            sentinel.unlink(missing_ok=True)
-        self.assertEqual(digest_c, digest_a)
-
-
 class TestTaskArtifacts(DossierLayoutBase):
     """tasks/<id>/{result,usage,validation}.json publication semantics."""
 
@@ -416,43 +398,36 @@ class TestTaskArtifacts(DossierLayoutBase):
         prep = self.app.prepare(str(target), str(self.run_dir), self.make_config(target))
         self.app.activate(prep["run_id"], self.run_dir)
         claims = self.app.next(prep["run_id"], self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        self.app.start(self.run_dir, recon)
-        self.app.submit(
-            self.run_dir, recon, self.worker_result(recon), "digest-recon",
-            usage=None,
-        )
+        recon = next(c for c in claims if c["kind"] == "recon")
+        self.submit(recon, with_usage=False)
         self.assertTrue((self.run_dir / "tasks" / recon["task_id"] / "result.json").exists())
         self.assertFalse((self.run_dir / "tasks" / recon["task_id"] / "usage.json").exists())
 
     def test_schema_rejection_publishes_validation_log_with_field_paths(self):
         """DSR-018: a schema-rejected worker result is never accepted, and the
-        refusal is published as the task's validation log (reason + field
-        paths) before the bounded retry path runs."""
+        refusal is published as the task's validation log before the bounded retry path runs."""
         target = self.temp_dir / "target"
         target.mkdir(parents=True)
         (target / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
         prep = self.app.prepare(str(target), str(self.run_dir), self.make_config(target))
         self.app.activate(prep["run_id"], self.run_dir)
         claims = self.app.next(prep["run_id"], self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        self.app.start(self.run_dir, recon)
+        recon = next(c for c in claims if c["kind"] == "recon")
 
         malformed = self.worker_result(recon)
         del malformed["kind"]  # required by the worker_result contract
-        with self.assertRaises(InvalidInputError) as ctx:
-            self.app.submit(self.run_dir, recon, malformed, "digest-bad")
-        self.assertIn("kind", str(ctx.exception))
+        with self.assertRaises(ValidationRejected) as ctx:
+            self.app.submit(prep["run_id"], recon["attempt_id"], malformed, run_dir=self.run_dir)
+        self.assertTrue(ctx.exception.violations)
 
         log_path = self.run_dir / "tasks" / recon["task_id"] / "validation.json"
         self.assertTrue(log_path.is_file(), "schema rejection left no validation log")
         log = json.loads(log_path.read_text(encoding="utf-8"))
-        self.assertTrue(log["rejected"])
-        self.assertIn("kind", log["reason"])
-        self.assertTrue(log["errors"], "field paths must be recorded")
+        self.assertEqual(log["task_id"], recon["task_id"])
+        self.assertTrue(log["violations"], "field paths must be recorded")
         self.assertTrue(
-            any("kind" in json.dumps(e) for e in log["errors"]),
-            "the failing field path must appear in the recorded errors",
+            any("kind" in json.dumps(v) for v in log["violations"]),
+            "the failing field path must appear in the recorded violations",
         )
         # The task was NOT accepted: no result artifact was published.
         self.assertFalse((self.run_dir / "tasks" / recon["task_id"] / "result.json").exists())
@@ -484,20 +459,20 @@ class TestCandidatePoolAndEmptyHistory(DossierLayoutBase):
         run_id = prep["run_id"]
         self.app.activate(run_id, self.run_dir)
         claims = self.app.next(run_id, self.run_dir, batch_size=10)
-        recon = next(c for c in claims if c["spec"]["task_kind"] == "recon")
-        hunts = [c for c in claims if c["spec"]["task_kind"] == "hunt"]
+        recon = next(c for c in claims if c["kind"] == "recon")
+        hunts = [c for c in claims if c["kind"] == "hunt"]
         self.submit(recon, [])
         candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-layout-02",
             "issue": "py-01",
             "source": {"path": "danger.py", "line": 4, "symbol": "handler",
                        "kind": "param", "control": "user_input"},
-            "sink": {"path": "danger.py", "line": 4, "symbol": "os.system",
+            "sink": {"path": "danger.py", "line": 5, "symbol": "os.system",
                      "kind": "rce", "effect": "command execution"},
             "steps": [
                 {"path": "danger.py", "line": 4, "role": "source", "note": "n1"},
-                {"path": "danger.py", "line": 4, "role": "sink", "note": "n2"},
+                {"path": "danger.py", "line": 5, "role": "sink", "note": "n2"},
             ],
             "guard_analysis": "none",
             "impact_claim": "RCE",
@@ -510,7 +485,7 @@ class TestCandidatePoolAndEmptyHistory(DossierLayoutBase):
         # interruption): the candidate surfaces as F-UNVERIFIED-*.
         fin = self.app.finalize(run_id, self.run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
-        unverified_id = f"F-UNVERIFIED-cand-layout-02"
+        unverified_id = "F-UNVERIFIED-cand-layout-02"
         record = json.loads(
             (self.run_dir / "findings" / unverified_id / "record.json").read_text(encoding="utf-8")
         )
@@ -537,8 +512,8 @@ class TestLegacyLayoutReadOnly(DossierLayoutBase):
                 INSERT INTO runs (run_id, snapshot_id, state, schema_version,
                                   skill_version, knowledge_version, config_ref,
                                   revision, created_at, updated_at)
-                VALUES ('run-legacy001', 'snp-legacy', 'complete', '1.0',
-                        '0.1.0', '1.0', 'config.json', 3, ?, ?)
+                VALUES ('run-legacy001', 'snp-legacy', 'complete', '2.1',
+                        '2.1.0', '2.1', 'config.json', 3, ?, ?)
                 """,
                 ("2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z"),
             )
@@ -622,6 +597,12 @@ class TestLegacyLayoutReadOnly(DossierLayoutBase):
         conn = get_db_connection(legacy / "events.db")
         try:
             conn.execute("UPDATE runs SET state = 'active' WHERE run_id = 'run-legacy001'")
+            # Keep the legacy fixture ledger-consistent: revision must equal the
+            # number of replayed events or finalize's G3 same-revision
+            # reconciliation honestly rejects the dossier.
+            conn.execute(
+                "UPDATE runs SET revision = (SELECT count(*) FROM events WHERE run_id = 'run-legacy001')"
+            )
             conn.commit()
         finally:
             conn.close()

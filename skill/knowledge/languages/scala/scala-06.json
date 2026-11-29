@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_06",
-      "pattern": "Future\\s*\\{\\s*mutableState\\s*\\+=",
+      "pattern": "\\bFuture\\s*\\{[^}\\n]*\\+=[^}\\n]*\\}",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-06"
+      "card_id": "scala-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

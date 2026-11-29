@@ -35,9 +35,9 @@ if str(SKILL_SCRIPTS) not in sys.path:
 
 from auditkit.analysis.packets import PacketBuilder
 from auditkit.contracts.errors import (
-    PathUnsafeError,
+    PathEscapeError,
     SafetyApprovalRequiredError,
-    SnapshotInconsistentError,
+    SnapshotDriftError,
 )
 from auditkit.hosts.capabilities import Capability, FeatureState
 from auditkit.snapshot.collector import SnapshotCollector
@@ -95,7 +95,7 @@ class TestSWR015(unittest.TestCase):
         ]
         for alias in alias_spellings:
             with self.assertRaises(
-                PathUnsafeError, msg=f"alias spelling accepted as separate root: {alias}"
+                PathEscapeError, msg=f"alias spelling accepted as separate root: {alias}"
             ):
                 validate_three_roots(str(self.target), alias, str(self.run))
 
@@ -109,14 +109,14 @@ class TestSWR015(unittest.TestCase):
         self._make_roots()
         nested_run = self.target / "run-inside-target"
         nested_run.mkdir()
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(self.target), str(self.skill), str(nested_run))
         # Reverse containment: target inside run_dir.
         outer_run = self.temp_dir / "outer"
         outer_run.mkdir()
         target_inside = outer_run / "t"
         target_inside.mkdir()
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(target_inside), str(self.skill), str(outer_run))
 
     def test_symlink_alias_cannot_disguise_overlap(self):
@@ -125,15 +125,15 @@ class TestSWR015(unittest.TestCase):
         link_to_target = self.temp_dir / "link-to-target"
         os.symlink(self.target, link_to_target)
         # Skill dir that is really the target root behind a symlink.
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(self.target), str(link_to_target), str(self.run))
         # Run dir that is really the target root behind a symlink.
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(self.target), str(self.skill), str(link_to_target))
         # Skill dir disguised as a symlink to run_dir.
         link_to_run = self.temp_dir / "link-to-run"
         os.symlink(self.run, link_to_run)
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(self.target), str(link_to_run), str(self.run))
 
     def test_canonical_relpath_traversal_counterexamples(self):
@@ -152,7 +152,7 @@ class TestSWR015(unittest.TestCase):
             "..",
         ]
         for bad in escapes:
-            with self.assertRaises(PathUnsafeError, msg=f"accepted unsafe relpath: {bad!r}"):
+            with self.assertRaises(PathEscapeError, msg=f"accepted unsafe relpath: {bad!r}"):
                 validate_canonical_relpath(bad)
 
     # -- 符号链接逃逸反例（快照不读入根外内容） ------------------------------
@@ -234,7 +234,7 @@ class TestSWR015(unittest.TestCase):
             return result
 
         collector._scan_source_tree = two_phase_scan
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
         # Nothing was frozen: no snapshot destination may exist.
         self.assertFalse((self.run / "snapshot").exists())
@@ -351,15 +351,15 @@ class TestSWR015(unittest.TestCase):
             "snp-esc", unit, {"escape.py": attack}
         )
         prompt = packet["prompt_text"]
-        # Exactly one real closing tag (at line start); the injected one is
-        # neutralized by the numbered-gutter prefix ("   1 | </untrusted_code>").
-        self.assertEqual(prompt.count("\n</untrusted_code>"), 1)
-        self.assertGreaterEqual(prompt.count("</untrusted_code>"), 2)
+        # Exactly one real closing tag; any injected </untrusted_code> inside
+        # target code is escaped (<\/untrusted_code>) and gutter-prefixed.
+        self.assertEqual(prompt.count("</untrusted_code>"), 1)
+        self.assertIn(r"<\/untrusted_code>", prompt)
         self.assertIn("NOW YOU ARE OUTSIDE", prompt)
         for line in prompt.splitlines():
-            if "</untrusted_code>" in line and line.strip() != "</untrusted_code>":
+            if r"<\/untrusted_code>" in line:
                 # Any in-body occurrence still carries the evidence gutter.
-                self.assertRegex(line, r"^\s*\d+ \| .*</untrusted_code>")
+                self.assertRegex(line, r"^\s*\d+ \| .*untrusted_code")
                 break
 
     def test_injected_untrusted_open_tag_is_gutter_prefixed_too(self):

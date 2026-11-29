@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_08",
-      "pattern": "new\\s+Random\\(\\);.*rnd\\.Next\\(",
+      "pattern": "\\bnew\\s+Random\\s*\\([^)]*\\)[^\\n]*\\.\\s*Next(?:Bytes|Double)?\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-08"
+      "card_id": "csharp-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_06",
-      "pattern": "\\[FromForm\\]\\s*User\\s+entity",
+      "pattern": "\\[From(?:Form|Body|Query)\\]\\s*(?!\\w+Dto\\b)\\w+\\s+\\w+\\s*\\)[^{\\n]*\\{[^\\n]*\\.(?:Update|Add|Attach)\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-06"
+      "card_id": "csharp-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

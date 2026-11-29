@@ -23,7 +23,7 @@ if str(_SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SKILL_SCRIPTS))
 
 from auditkit.app.service import AuditAppService  # noqa: E402
-from auditkit.contracts.errors import UnsupportedSchemaError  # noqa: E402
+from auditkit.contracts.errors import VersionMismatchError  # noqa: E402
 from auditkit.ledger.db import (  # noqa: E402
     SUPPORTED_KNOWLEDGE_VERSION_MAJOR,
     SUPPORTED_SCHEMA_VERSIONS,
@@ -59,7 +59,7 @@ class TestSWR027(unittest.TestCase):
 
     # ------------------------------------------------------------ helpers
     def _seed_run(self, db_path, run_id="run-swr-027", state="active",
-                  schema_version="1.0", skill_version="0.1.0", knowledge_version="1.0",
+                  schema_version="2.1", skill_version="2.1.0", knowledge_version="2.0",
                   with_work=False):
         init_database(db_path)
         conn = get_db_connection(db_path)
@@ -89,7 +89,7 @@ class TestSWR027(unittest.TestCase):
                 """
                 INSERT INTO budget_dimensions (run_id, dimension, mode, limit_val,
                                                settled, reserved, unit)
-                VALUES (?, 'tasks', 'enforced', 5, 1, 1, 'tasks')
+                VALUES (?, 'bucket_1_hunt', 'enforced', 5, 1, 1, 'tasks')
                 """,
                 (run_id,),
             )
@@ -98,7 +98,7 @@ class TestSWR027(unittest.TestCase):
                 INSERT INTO events (event_id, run_id, revision, event_type, occurred_at,
                                     actor, payload_version, payload_json)
                 VALUES ('evt-027', ?, 1, 'attempt_claimed', '2026-11-14T00:00:01Z',
-                        'worker', '1.0', '{"task_id": "task-027"}')
+                        'worker', '2.1', '{"task_id": "task-027"}')
                 """,
                 (run_id,),
             )
@@ -131,13 +131,17 @@ class TestSWR027(unittest.TestCase):
         run_dir = self.temp_dir / "run"
         shutil.copytree(FIXTURES_APP, target)
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [],
+            "budgets": {
+                "bucket_1_hunt": 10,
+                "bucket_2_verify": 5,
+                "bucket_3_escalate": 2,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -156,24 +160,24 @@ class TestSWR027(unittest.TestCase):
         finally:
             conn.close()
         self.assertIn(row["schema_version"], SUPPORTED_SCHEMA_VERSIONS)
-        self.assertEqual(row["schema_version"], "1.0")
+        self.assertEqual(row["schema_version"], "2.1")
         self.assertEqual(row["skill_version"], SKILL_VERSION)
         self.assertEqual(row["knowledge_version"].split(".", 1)[0],
                          SUPPORTED_KNOWLEDGE_VERSION_MAJOR)
 
     # --------------------------------------- 受支持版本读取正常
     def test_supported_version_reads_normally(self):
-        """受支持版本（1.0）：版本检查放行并返回版本信息，服务读路径与派发均正常。"""
+        """受支持版本（2.1）：版本检查放行并返回版本信息，服务读路径与派发均正常。"""
         db_path = self.temp_dir / "events.db"
         run_id = self._seed_run(db_path, with_work=True)
         conn = get_db_connection(db_path)
         try:
             info = check_version_compatibility(conn, run_id)
             self.assertEqual(info["run_id"], run_id)
-            self.assertEqual(info["schema_version"], "1.0")
+            self.assertEqual(info["schema_version"], "2.1")
 
             queue = TaskQueue(conn)
-            claim = queue.claim(run_id, batch_size=1)
+            claim = queue.next_batch(run_id, limit=1)
             # The seeded attempt already holds the task; nothing new to claim.
             self.assertEqual(claim, [])
         finally:
@@ -190,20 +194,20 @@ class TestSWR027(unittest.TestCase):
         # 1. The version check itself fails closed, explicitly.
         conn = get_db_connection(db_path)
         try:
-            with self.assertRaises(UnsupportedSchemaError) as ctx:
+            with self.assertRaises(VersionMismatchError) as ctx:
                 check_version_compatibility(conn, run_id)
             self.assertIn(schema_version, str(ctx.exception))
-            self.assertIn("prohibited", str(ctx.exception))
+            self.assertIn("forbidden", str(ctx.exception))
         finally:
             conn.close()
 
         # 2. Every service read/dispatch path fails closed (no degraded read).
-        with self.assertRaises(UnsupportedSchemaError):
+        with self.assertRaises(VersionMismatchError):
             self.app.status(run_id, run_dir)
         conn = get_db_connection(db_path)
         try:
-            with self.assertRaises(UnsupportedSchemaError):
-                TaskQueue(conn).claim(run_id, batch_size=1)
+            with self.assertRaises(VersionMismatchError):
+                TaskQueue(conn).next_batch(run_id, limit=1)
         finally:
             conn.close()
 
@@ -222,7 +226,7 @@ class TestSWR027(unittest.TestCase):
         self._assert_rejection_leaves_record_untouched("99.0")
 
     def test_unsupported_old_schema_version_rejected_and_record_untouched(self):
-        """旧 schema_version（'0.9'）显式拒绝；记录不被修改（旧格式只读需显式支持）。"""
+        """旧 schema_version（'0.9' / '1.0'）显式拒绝；记录不被修改。"""
         self._assert_rejection_leaves_record_untouched("0.9")
 
     def test_event_payload_version_rejected_on_append_and_replay(self):
@@ -235,8 +239,8 @@ class TestSWR027(unittest.TestCase):
         conn = get_db_connection(db_path)
         try:
             store = EventStore(conn)
-            with self.assertRaises(UnsupportedSchemaError):
-                store.append_event(run_id, "run_paused", "service", {}, payload_version="2.0")
+            with self.assertRaises(VersionMismatchError):
+                store.append_event(run_id, "run_state_changed", {"from_state": "active", "to_state": "paused", "reason": "x"}, payload_version="2.0")
 
             # Forge an event with an unsupported payload version directly, then
             # require replay to refuse (no silent reinterpretation).
@@ -244,13 +248,13 @@ class TestSWR027(unittest.TestCase):
                 """
                 INSERT INTO events (event_id, run_id, revision, event_type, occurred_at,
                                     actor, payload_version, payload_json)
-                VALUES ('evt-future', ?, 1, 'run_paused', '2026-11-14T00:00:02Z',
-                        'service', '2.0', '{"reason": "x"}')
+                VALUES ('evt-future', ?, 1, 'run_state_changed', '2026-11-14T00:00:02Z',
+                        'service', '2.0', '{"from_state": "active", "to_state": "paused", "reason": "x"}')
                 """,
                 (run_id,),
             )
             conn.commit()
-            with self.assertRaises(UnsupportedSchemaError):
+            with self.assertRaises(VersionMismatchError):
                 store.replay_events(run_id)
         finally:
             conn.close()
@@ -262,44 +266,44 @@ class TestSWR027(unittest.TestCase):
         db_path = self.temp_dir / "events-kv.db"
 
         # Future knowledge major: rejected.
-        run_id = self._seed_run(db_path, knowledge_version="2.0")
+        run_id = self._seed_run(db_path, knowledge_version="3.0")
         conn = get_db_connection(db_path)
         try:
-            with self.assertRaises(UnsupportedSchemaError) as ctx:
+            with self.assertRaises(VersionMismatchError) as ctx:
                 check_version_compatibility(conn, run_id)
             self.assertIn("knowledge_version", str(ctx.exception))
-            self.assertIn("prohibited", str(ctx.exception))
+            self.assertIn("forbidden", str(ctx.exception))
         finally:
             conn.close()
 
-        # Same major, older minor: still readable (compatible old format).
+        # Same major (2.x), compatible minor: still readable.
         db_path2 = self.temp_dir / "events-kv-ok.db"
-        run_id2 = self._seed_run(db_path2, knowledge_version="1.3")
+        run_id2 = self._seed_run(db_path2, knowledge_version="2.0")
         conn2 = get_db_connection(db_path2)
         try:
             info = check_version_compatibility(conn2, run_id2)
-            self.assertEqual(info["knowledge_version"], "1.3")
+            self.assertEqual(info["knowledge_version"], "2.0")
         finally:
             conn2.close()
 
         # Skill major mismatch is rejected with the same fail-closed policy.
         db_path3 = self.temp_dir / "events-sv.db"
-        run_id3 = self._seed_run(db_path3, skill_version="1.0.0")
+        run_id3 = self._seed_run(db_path3, skill_version="3.0.0")
         conn3 = get_db_connection(db_path3)
         try:
-            with self.assertRaises(UnsupportedSchemaError) as ctx:
+            with self.assertRaises(VersionMismatchError) as ctx:
                 check_version_compatibility(conn3, run_id3)
             self.assertIn("skill_version", str(ctx.exception))
         finally:
             conn3.close()
 
-        # Same skill major, older minor: readable.
+        # Same skill major (2.x), older minor: readable.
         db_path4 = self.temp_dir / "events-sv-ok.db"
-        run_id4 = self._seed_run(db_path4, skill_version="0.0.9")
+        run_id4 = self._seed_run(db_path4, skill_version="2.0.9")
         conn4 = get_db_connection(db_path4)
         try:
             info = check_version_compatibility(conn4, run_id4)
-            self.assertEqual(info["skill_version"], "0.0.9")
+            self.assertEqual(info["skill_version"], "2.0.9")
         finally:
             conn4.close()
 
@@ -308,13 +312,13 @@ class TestSWR027(unittest.TestCase):
         db_path = self.temp_dir / "events-locate.db"
         bad_run = self._seed_run(db_path, run_id="run-bad", schema_version="2.5")
         good_run = self._seed_run(
-            Path(str(db_path) + ".2"), run_id="run-good", schema_version="1.0"
+            Path(str(db_path) + ".2"), run_id="run-good", schema_version="2.1"
         )
         self.assertEqual(bad_run, "run-bad")
         self.assertEqual(good_run, "run-good")
         conn = get_db_connection(db_path)
         try:
-            with self.assertRaises(UnsupportedSchemaError) as ctx:
+            with self.assertRaises(VersionMismatchError) as ctx:
                 check_version_compatibility(conn, bad_run)
         finally:
             conn.close()

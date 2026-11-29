@@ -16,6 +16,7 @@ Implements DSR-024 / SD-04 / SR-006:
 #
 
 from __future__ import annotations
+import uuid
 from typing import Any, Dict, List, Optional
 
 from auditkit.contracts.errors import InvalidInputError
@@ -35,6 +36,7 @@ class GuardRecord:
         anchors: Optional[List[Dict[str, Any]]] = None,
         applicability: str = "",
         exceptions: Optional[List[str]] = None,
+        falsified_verified: bool = False,
     ) -> None:
         """Store guard fields verbatim; status must stay three-state.
 
@@ -46,6 +48,7 @@ class GuardRecord:
         self.anchors = anchors or []
         self.applicability = applicability
         self.exceptions = exceptions or []
+        self.falsified_verified = bool(falsified_verified)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the guard record without dropping status or exceptions.
@@ -53,13 +56,14 @@ class GuardRecord:
         Requirements: SWR-006(support) / DSR-024(support)
         """
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "guard_id": self.guard_id,
             "status": self.status,
             "mechanism": self.mechanism,
             "anchors": self.anchors,
             "applicability": self.applicability,
             "exceptions": self.exceptions,
+            "falsified_verified": self.falsified_verified,
         }
 
     @classmethod
@@ -75,6 +79,7 @@ class GuardRecord:
             anchors=data.get("anchors", []),
             applicability=data.get("applicability", ""),
             exceptions=data.get("exceptions", []),
+            falsified_verified=bool(data.get("falsified_verified", False)),
         )
 
 
@@ -105,7 +110,7 @@ class GuardManager:
         """
         return [g.to_dict() for g in self.guards.values()]
 
-    def render_prompt_summary(self, max_tokens: int = 300) -> str:
+    def render_prompt_summary(self) -> str:
         """Render concise guard summary for prompt packet.
 
         Requirements: SWR-006(守卫摘要进提示包) / DSR-024(support)
@@ -121,6 +126,88 @@ class GuardManager:
                 lines.append(f"  Exceptions: {', '.join(g.exceptions)}")
 
         return "\n".join(lines)
+
+    def sample_falsify(
+        self,
+        guards: Optional[List[Any]] = None,
+        *,
+        snapshot_id: str = "default",
+        entrypoints: Optional[List[Dict[str, Any]]] = None,
+        max_samples_per_guard: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Generate S1 falsification sampling tasks for claimed/global guards (`SWR21-018`, `SD §4.7`).
+
+        For every claimed guard (default: all registered `observed` / `unknown` guards),
+        emits edge-entry / non-allowlisted / bypass verification tasks so unproven
+        guards can never silently suppress S2 hunting.
+        """
+        source_guards = guards if guards is not None else list(self.guards.values())
+        return sample_falsify(
+            source_guards,
+            snapshot_id=snapshot_id,
+            entrypoints=entrypoints,
+            max_samples_per_guard=max_samples_per_guard,
+        )
+
+
+GuardBaseline = GuardManager
+
+
+_GLOBAL_APPLICABILITY_TOKENS = ("*", "all", "global", "everywhere")
+
+
+def sample_falsify(
+    guards: List[Any],
+    *,
+    snapshot_id: str = "default",
+    entrypoints: Optional[List[Dict[str, Any]]] = None,
+    max_samples_per_guard: int = 3,
+) -> List[Dict[str, Any]]:
+    """S1 guard-falsification sampler (`SWR21-018`): generate non-allowlisted bypass sampling tasks."""
+    if max_samples_per_guard < 1:
+        raise InvalidInputError(f"max_samples_per_guard must be >= 1, got {max_samples_per_guard}")
+    tasks: List[Dict[str, Any]] = []
+    ep_list = list(entrypoints or [])
+
+    for raw in guards:
+        guard = _normalize_guard_record(raw)
+        if guard.status == "not_found":
+            continue
+        # Sample non-allowlisted entries outside declared exceptions
+        exc_set = {e for e in guard.exceptions if isinstance(e, str) and e}
+        candidate_entries = [
+            ep for ep in ep_list if str(ep.get("path", "")) not in exc_set
+        ][:max_samples_per_guard]
+        sampled_ranges: List[Dict[str, Any]] = []
+        for ep in candidate_entries:
+            p = str(ep.get("path") or "")
+            if p:
+                sampled_ranges.append({
+                    "path": p,
+                    "line_start": max(1, int(ep.get("line_start", ep.get("line", 1)) or 1)),
+                    "line_end": max(1, int(ep.get("line_end", ep.get("line", 1)) or 1)),
+                })
+
+        tasks.append({
+            "schema_version": "2.1",
+            "task_kind": "hunt",
+            "task_key": f"falsify:{guard.guard_id}:{uuid.uuid4().hex[:6]}",
+            "snapshot_id": str(snapshot_id or "default"),
+            "falsification_for_guard": guard.guard_id,
+            "target_guard_status": guard.status,
+            "unproven_blocker": "unproven_guard_falsification",
+            "exempt_allowed": bool(guard.falsified_verified),
+            "hypothesis": (
+                f"Falsify claimed guard '{guard.guard_id}' ({guard.mechanism}) via "
+                "non-allowlisted edge entrypoints, middleware ordering gaps, or raw dispatch bypasses."
+            ),
+            "unit": {
+                "unit_id": f"falsify-{guard.guard_id}",
+                "language": "unknown",
+                "ranges": sampled_ranges,
+            },
+        })
+    return tasks
 
 
 VALID_GUARD_STATUSES = ("observed", "not_found", "unknown")
@@ -243,6 +330,7 @@ def evaluate_guards(candidate: Dict[str, Any], guard_records: List[Any]) -> Dict
             continue
 
         # status == "observed"
+        is_global_claim = (guard.applicability or "").strip().lower() in _GLOBAL_APPLICABILITY_TOKENS
         covered_path = _covers_path(guard.applicability, paths)
         matched_exc: Optional[str] = None
         exception_path: Optional[str] = None
@@ -264,6 +352,12 @@ def evaluate_guards(candidate: Dict[str, Any], guard_records: List[Any]) -> Dict
             reasons.append(
                 f"Guard '{guard.guard_id}' explicitly declares an exception covering "
                 f"'{exception_path}'; exemption granted with recorded evidence."
+            )
+        elif is_global_claim and not guard.falsified_verified:
+            reasons.append(
+                f"Guard '{guard.guard_id}' claims global applicability ('{guard.applicability}') "
+                "without S1 falsification verification (unproven_guard_falsification); "
+                "blanket exemption prohibited and candidate not suppressed."
             )
         elif covered_path:
             if not guard.anchors:

@@ -20,7 +20,7 @@ class TestPerformance(unittest.TestCase):
                 "path": f"src/module_{i // 100}/file_{i}.py",
                 "file_type": "regular",
                 "bytes": 1024 + (i % 500),
-                "sha256": f"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             }
             for i in range(10000)
         ]

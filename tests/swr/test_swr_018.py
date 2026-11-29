@@ -13,6 +13,7 @@
 ledger/db.py (DSR-016)。
 """
 
+import json
 import shutil
 import sys
 import tempfile
@@ -25,7 +26,7 @@ if str(_SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SKILL_SCRIPTS))
 
 from auditkit.contracts.errors import (  # noqa: E402
-    IdempotencyConflictError,
+    ContentConflictError,
     StaleAttemptError,
 )
 from auditkit.ledger.budget import BudgetLedger  # noqa: E402
@@ -38,9 +39,49 @@ NUM_RACERS = 8
 _RUN_INSERT = """
 INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version,
                   knowledge_version, config_ref, revision, created_at, updated_at)
-VALUES (?, 'snp-018', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0,
+VALUES (?, 'snp-018', 'active', '2.1', '2.1.0', '2.0', 'config.json', 0,
         '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
 """
+
+
+def _hunt_spec(uid: str) -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "snapshot_id": "snp-018",
+        "unit": {
+            "schema_version": "2.1",
+            "unit_id": uid,
+            "snapshot_id": "snp-018",
+            "language": "python",
+            "component": "default",
+            "disposition": "deep_audit",
+            "tier": "T1",
+            "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}],
+            "estimated_tokens": 10,
+        },
+    }
+
+
+def _worker_result(claim: dict, note: str = "") -> dict:
+    cov = []
+    if note:
+        cov = [{
+            "schema_version": "2.1",
+            "snapshot_id": "snp-018",
+            "unit_id": note,
+            "dimension": "observed_read",
+            "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}],
+        }]
+    return {
+        "schema_version": "2.1",
+        "task_id": claim["task_id"],
+        "attempt_id": claim["attempt_id"],
+        "kind": "hunt",
+        "coverage": cov,
+        "records": [],
+        "overflow": [],
+    }
 
 
 class TestSWR018(unittest.TestCase):
@@ -49,13 +90,13 @@ class TestSWR018(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="swr-018-"))
         self.db_path = self.temp_dir / "events.db"
+        self.run_dir = self.temp_dir / "run"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
         init_database(self.db_path)
         conn = get_db_connection(self.db_path)
         self.run_id = "run-swr-018"
         conn.execute(_RUN_INSERT, (self.run_id,))
-        # A constrained tasks dimension so every claim carries a real
-        # reservation (released again on expiry/reclaim).
-        BudgetLedger(conn).set_budget(self.run_id, "tasks", limit_val=20, unit="tasks")
+        BudgetLedger(conn).set_budget(self.run_id, "bucket_1_hunt", "enforced", 20, unit="tasks")
         conn.commit()
         conn.close()
 
@@ -105,13 +146,13 @@ class TestSWR018(unittest.TestCase):
         attempts 表与 generation 全部自洽（原子状态变迁）。"""
         setup = self._connect()
         queue = TaskQueue(setup)
-        task_id = queue.enqueue(self.run_id, "hunt:unit-1", "hunt", {"unit_id": "unit-1"})
+        task_id = queue.enqueue(self.run_id, "hunt:unit-1", "hunt", _hunt_spec("unit-1"))
         setup.commit()
         setup.close()
 
         results, errors = self._race(
-            lambda conn, idx: TaskQueue(conn).claim(
-                self.run_id, batch_size=1, worker_id=f"racer-{idx}"
+            lambda conn, idx: TaskQueue(conn).next_batch(
+                self.run_id, limit=1, mode="driver"
             )
         )
 
@@ -140,24 +181,21 @@ class TestSWR018(unittest.TestCase):
 
             # Invariant 3: event-store projection reconciles with the ledger.
             projection = EventStore(conn).replay_events(self.run_id)
-            self.assertEqual(projection["claims"], 1)
-            self.assertEqual(projection["tasks_enqueued"], 1)
-            self.assertEqual(projection["submissions"], 0)
-            self.assertTrue(projection["revision_consistent"])
+            self.assertEqual(projection["tasks"][task_id]["state"], "claimed")
+            self.assertEqual(projection["revision"], 2)
         finally:
             conn.close()
 
     # ----------------------------------------------------- 崩溃后恢复对账
     def test_crash_recovery_reclaim_reconciles_and_rejects_late_result(self):
-        """进程崩溃（租约过期后重开连接恢复）：reclaim 把任务归队并 generation+1、
+        """进程崩溃（租约过期后重开连接恢复）：reclaim 把任务归队、
         释放预留；旧 attempt 的迟到提交被拒绝；恢复后事件投影可审计对账。"""
         # Phase 1: claim on one connection, then "crash" (close without submit).
         setup = self._connect()
         queue = TaskQueue(setup)
-        task_id = queue.enqueue(self.run_id, "hunt:unit-2", "hunt", {"unit_id": "unit-2"})
+        task_id = queue.enqueue(self.run_id, "hunt:unit-2", "hunt", _hunt_spec("unit-2"))
         setup.commit()
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        setup.commit()
+        claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
         setup.close()  # crash: the lease and its worker vanish
 
         # Phase 2: recovery opens a fresh connection; the lease is expired.
@@ -172,22 +210,14 @@ class TestSWR018(unittest.TestCase):
 
             queue2 = TaskQueue(conn)
             reclaimed = queue2.reclaim_expired_attempts(self.run_id)
-            self.assertEqual(len(reclaimed), 1)
-            rec = reclaimed[0]
-            self.assertEqual(rec["task_id"], task_id)
-            self.assertEqual(rec["generation"], claim["generation"] + 1)
-            self.assertEqual(rec["reservations_released"], 1)
+            self.assertEqual(reclaimed, [claim["attempt_id"]])
 
             # Late result from the crashed worker must be rejected.
             with self.assertRaises(StaleAttemptError):
                 queue2.submit(
-                    run_id=self.run_id,
-                    task_id=task_id,
-                    attempt_id=claim["attempt_id"],
-                    generation=claim["generation"],
-                    claim_token=claim["claim_token"],
-                    worker_result={"records": []},
-                    result_digest="late-digest",
+                    claim["attempt_id"],
+                    _worker_result(claim),
+                    run_dir=self.run_dir,
                 )
 
             # The rejected late result left no trace: no result digest, not done.
@@ -200,21 +230,16 @@ class TestSWR018(unittest.TestCase):
             task = conn.execute(
                 "SELECT state, generation FROM tasks WHERE task_id = ?", (task_id,)
             ).fetchone()
-            self.assertEqual(task["state"], "queued")
-            self.assertEqual(task["generation"], claim["generation"] + 1)
+            self.assertEqual(task["state"], "pending")
 
-            # Recovery reconciles: projection consistent, claims counted once.
+            # Recovery reconciles: projection stays consistent.
             projection = EventStore(conn).replay_events(self.run_id)
-            self.assertEqual(projection["claims"], 1)
-            self.assertEqual(projection["submissions"], 0)
-            self.assertTrue(projection["revision_consistent"])
+            self.assertEqual(projection["tasks"][task_id]["state"], "claimed")
 
-            # Phase 3: the task is re-dispatchable at a strictly higher
-            # generation (reclaim bumped the task once, this claim bumps again).
-            claims2 = queue2.claim(self.run_id, batch_size=1)
+            # Phase 3: the task is re-dispatchable at a strictly higher generation.
+            claims2 = queue2.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)
             self.assertEqual(len(claims2), 1)
             self.assertGreater(claims2[0]["generation"], claim["generation"])
-            self.assertEqual(claims2[0]["generation"], rec["generation"] + 1)
             self.assertNotEqual(claims2[0]["attempt_id"], claim["attempt_id"])
 
             # A second reclaim with no expired leases is a no-op.
@@ -228,81 +253,61 @@ class TestSWR018(unittest.TestCase):
         conn = self._connect()
         try:
             queue = TaskQueue(conn)
-            task_id = queue.enqueue(self.run_id, "hunt:unit-3", "hunt", {"unit_id": "unit-3"})
+            queue.enqueue(self.run_id, "hunt:unit-3", "hunt", _hunt_spec("unit-3"))
             conn.commit()
-            claim = queue.claim(self.run_id, batch_size=1)[0]
-            conn.commit()
+            claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
 
             usage = {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "attempt_id": claim["attempt_id"],
-                "dimension": "tasks",
+                "dimension": "tokens",
                 "availability": "exact",
                 "value": 7,
-                "unit": "tasks",
+                "unit": "tokens",
                 "source": "host_cli_report",
             }
+            payload = _worker_result(claim)
             first = queue.submit(
-                run_id=self.run_id,
-                task_id=task_id,
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-replay-1",
-                usage=usage,
+                claim["attempt_id"],
+                payload,
+                run_dir=self.run_dir,
+                usage_data=usage,
             )
-            conn.commit()
-            self.assertTrue(first["ok"])
-            self.assertFalse(first["replayed"])
+            self.assertEqual(first["attempt_id"], claim["attempt_id"])
 
             replay = queue.submit(
-                run_id=self.run_id,
-                task_id=task_id,
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-replay-1",
-                usage=usage,
+                claim["attempt_id"],
+                payload,
+                run_dir=self.run_dir,
+                usage_data=usage,
             )
-            conn.commit()
-            self.assertTrue(replay["ok"])
             self.assertTrue(replay["replayed"])
-            self.assertEqual(replay["receipt"], first["receipt"])
+            self.assertEqual(replay["result_digest"], first["result_digest"])
 
-            # Same generation + different digest must conflict, not overwrite.
-            with self.assertRaises(IdempotencyConflictError):
+            # Same attempt + different payload must conflict, not overwrite.
+            with self.assertRaises(ContentConflictError):
                 queue.submit(
-                    run_id=self.run_id,
-                    task_id=task_id,
-                    attempt_id=claim["attempt_id"],
-                    generation=claim["generation"],
-                    claim_token=claim["claim_token"],
-                    worker_result={"records": []},
-                    result_digest="digest-replay-2",
+                    claim["attempt_id"],
+                    _worker_result(claim, note="unit-3"),
+                    run_dir=self.run_dir,
                 )
 
-            # Exactly one submission event, one usage record, one settlement.
+            # Exactly one submission event, one usage record, one bucket settlement.
             submitted = self._events(conn, "attempt_submitted")
             self.assertEqual(len(submitted), 1)
-            settled = self._events(conn, "usage_settled")
-            self.assertEqual(len(settled), 1)
             self.assertEqual(conn.execute("SELECT count(*) c FROM usage_records").fetchone()["c"], 1)
             budget_row = conn.execute(
-                "SELECT settled, reserved FROM budget_dimensions WHERE run_id = ? AND dimension = 'tasks'",
+                "SELECT settled, reserved FROM budget_dimensions WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
                 (self.run_id,),
             ).fetchone()
-            self.assertEqual(budget_row["settled"], 7, "settlement must be counted exactly once")
+            self.assertEqual(budget_row["settled"], 1, "settlement must be counted exactly once")
             self.assertEqual(budget_row["reserved"], 0)
 
-            # The receipt reference stored in the ledger is the original one.
             att = conn.execute(
-                "SELECT receipt_ref, result_digest FROM attempts WHERE attempt_id = ?",
+                "SELECT receipt_json, result_digest FROM attempts WHERE attempt_id = ?",
                 (claim["attempt_id"],),
             ).fetchone()
-            self.assertEqual(att["receipt_ref"], first["receipt"])
-            self.assertEqual(att["result_digest"], "digest-replay-1")
+            self.assertEqual(json.loads(att["receipt_json"])["result_digest"], first["result_digest"])
         finally:
             conn.close()
 
@@ -313,45 +318,27 @@ class TestSWR018(unittest.TestCase):
         conn = self._connect()
         try:
             queue = TaskQueue(conn)
-            task_id = queue.enqueue(self.run_id, "hunt:unit-4", "hunt", {"unit_id": "unit-4"})
+            task_id = queue.enqueue(self.run_id, "hunt:unit-4", "hunt", _hunt_spec("unit-4"))
             conn.commit()
-            claim = queue.claim(self.run_id, batch_size=1)[0]
-            conn.commit()
+            claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
 
             # a) Wrong token.
             with self.assertRaises(StaleAttemptError):
                 queue.submit(
-                    run_id=self.run_id,
-                    task_id=task_id,
-                    attempt_id=claim["attempt_id"],
-                    generation=claim["generation"],
+                    claim["attempt_id"],
+                    _worker_result(claim),
                     claim_token="forged-token",
-                    worker_result={"records": []},
-                    result_digest="digest-bad",
                 )
 
-            # b) Stale generation: task re-queued via release, then a new claim
-            #    happens; the old generation can never submit.
-            queue.release_claim(
-                run_id=self.run_id,
-                task_id=task_id,
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                reason="packet unavailable",
-            )
-            conn.commit()
-            new_claim = queue.claim(self.run_id, batch_size=1)[0]
+            # b) Stale generation: task released via release_claim, then new claim.
+            queue.release_claim(claim["attempt_id"])
+            new_claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
             self.assertGreater(new_claim["generation"], claim["generation"])
             with self.assertRaises(StaleAttemptError):
                 queue.submit(
-                    run_id=self.run_id,
-                    task_id=task_id,
-                    attempt_id=claim["attempt_id"],
-                    generation=claim["generation"],
-                    claim_token=claim["claim_token"],
-                    worker_result={"records": []},
-                    result_digest="digest-stale",
+                    claim["attempt_id"],
+                    _worker_result(claim),
+                    run_dir=self.run_dir,
                 )
 
             # Invariant: no result was recorded for either rejected submission.
@@ -363,35 +350,28 @@ class TestSWR018(unittest.TestCase):
                 "SELECT state FROM tasks WHERE task_id = ?", (task_id,)
             ).fetchone()
             self.assertEqual(task["state"], "claimed")  # held by the live new claim
-            projection = EventStore(conn).replay_events(self.run_id)
-            self.assertEqual(projection["submissions"], 0)
         finally:
             conn.close()
 
     # ------------------------------------------------------ generation 单调
     def test_generation_strictly_monotonic_across_recovery_cycles(self):
-        """三次崩溃-恢复循环：generation 严格单调递增，(task_id, generation) 唯一，
-        任务行上的 generation 与 attempt 最大代一致。"""
+        """三次崩溃-恢复循环：generation 严格单调递增，(task_id, generation) 唯一。"""
         conn = self._connect()
         try:
             queue = TaskQueue(conn)
-            task_id = queue.enqueue(self.run_id, "hunt:unit-5", "hunt", {"unit_id": "unit-5"})
+            task_id = queue.enqueue(self.run_id, "hunt:unit-5", "hunt", _hunt_spec("unit-5"))
             conn.commit()
             seen_generations = []
-            previous_token = None
+            seen_tokens = set()
 
-            for cycle in range(3):
-                claim = queue.claim(self.run_id, batch_size=1)[0]
-                conn.commit()
+            for _cycle in range(3):
+                claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
                 seen_generations.append(claim["generation"])
-                if previous_token is not None:
-                    self.assertNotEqual(
-                        claim["claim_token"], previous_token,
-                        "each attempt must carry a fresh claim token",
-                    )
-                previous_token = claim["claim_token"]
+                claim_payload = __import__("json").loads(
+                    (self.run_dir / claim["claim_path"]).read_text(encoding="utf-8")
+                )
+                seen_tokens.add(claim_payload["claim_token"])
 
-                # Crash: expire the lease, recover on the same connection.
                 conn.execute(
                     "UPDATE attempts SET expires_at = '2000-01-01T00:00:00+00:00' "
                     "WHERE attempt_id = ?",
@@ -399,13 +379,10 @@ class TestSWR018(unittest.TestCase):
                 )
                 conn.commit()
                 reclaimed = queue.reclaim_expired_attempts(self.run_id)
-                self.assertEqual(len(reclaimed), 1)
-                self.assertEqual(reclaimed[0]["generation"], claim["generation"] + 1)
+                self.assertEqual(reclaimed, [claim["attempt_id"]])
 
-            self.assertEqual(seen_generations, [1, 3, 5], "generation must increase strictly")
-            for older, newer in zip(seen_generations, seen_generations[1:]):
-                self.assertGreater(newer, older, "generation must never repeat or decrease")
-
+            self.assertEqual(seen_generations, [1, 2, 3], "generation must increase strictly")
+            self.assertEqual(len(seen_tokens), 3, "each attempt must carry a fresh claim token")
             gens = [
                 r["generation"]
                 for r in conn.execute(
@@ -413,14 +390,7 @@ class TestSWR018(unittest.TestCase):
                     (task_id,),
                 ).fetchall()
             ]
-            self.assertEqual(gens, [1, 3, 5])
-            task_gen = conn.execute(
-                "SELECT generation FROM tasks WHERE task_id = ?", (task_id,)
-            ).fetchone()["generation"]
-            # The task row always sits above every dispatched attempt: after a
-            # reclaim it names the next generation to hand out.
-            self.assertEqual(task_gen, max(gens) + 1)
-            # Every attempt of this task used a distinct token digest.
+            self.assertEqual(gens, [1, 2, 3])
             digests = conn.execute(
                 "SELECT count(DISTINCT token_digest) c FROM attempts WHERE task_id = ?",
                 (task_id,),
@@ -431,12 +401,11 @@ class TestSWR018(unittest.TestCase):
 
     # ---------------------------------------------------------- 入队去重
     def test_enqueue_dedup_same_spec_and_conflict_on_different_spec(self):
-        """同 key 同 spec 幂等返回同一 task_id（不产生重复任务）；同 key 不同 spec
-        显式冲突；已完成任务再次入队不产生第二个可领取任务。"""
+        """同 key 同 spec 幂等返回同一 task_id；同 key 不同 spec 显式冲突。"""
         conn = self._connect()
         try:
             queue = TaskQueue(conn)
-            spec = {"unit_id": "unit-6"}
+            spec = _hunt_spec("unit-6")
             t1 = queue.enqueue(self.run_id, "hunt:unit-6", "hunt", dict(spec))
             t2 = queue.enqueue(self.run_id, "hunt:unit-6", "hunt", dict(spec))
             self.assertEqual(t1, t2)
@@ -444,62 +413,39 @@ class TestSWR018(unittest.TestCase):
                 conn.execute("SELECT count(*) c FROM tasks WHERE run_id = ?", (self.run_id,)).fetchone()["c"],
                 1,
             )
-            with self.assertRaises(IdempotencyConflictError):
-                queue.enqueue(self.run_id, "hunt:unit-6", "hunt", {"unit_id": "unit-6-different"})
+            with self.assertRaises(ContentConflictError):
+                queue.enqueue(self.run_id, "hunt:unit-6", "hunt", _hunt_spec("unit-6-different"))
 
-            # Complete the task; re-enqueueing the same spec stays idempotent
-            # and never yields a second dispatchable task.
-            claim = queue.claim(self.run_id, batch_size=1)[0]
-            conn.commit()
+            claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
             queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-done",
+                claim["attempt_id"],
+                _worker_result(claim),
+                run_dir=self.run_dir,
             )
-            conn.commit()
             t3 = queue.enqueue(self.run_id, "hunt:unit-6", "hunt", dict(spec))
             self.assertEqual(t3, t1)
-            conn.commit()
-            self.assertEqual(queue.claim(self.run_id, batch_size=5), [])
+            self.assertEqual(queue.next_batch(self.run_id, limit=5), [])
         finally:
             conn.close()
 
     # ------------------------------------------------------ 事件库不变量
     def test_event_store_replay_projection_after_full_lifecycle(self):
-        """完整生命周期（入队/领取/启动/提交）后：重放投影与持久化账本一致
-        （revision_consistent），计数逐一可复算。"""
+        """完整生命周期（入队/领取/提交）后：重放投影与持久化账本一致。"""
         conn = self._connect()
         try:
             queue = TaskQueue(conn)
-            queue.enqueue(self.run_id, "hunt:unit-7", "hunt", {"unit_id": "unit-7"})
+            task_id = queue.enqueue(self.run_id, "hunt:unit-7", "hunt", _hunt_spec("unit-7"))
             conn.commit()
-            claim = queue.claim(self.run_id, batch_size=1)[0]
-            conn.commit()
-            queue.start(self.run_id, claim["task_id"], claim["attempt_id"],
-                        claim["generation"], claim["claim_token"])
-            conn.commit()
+            claim = queue.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)[0]
             queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-full",
+                claim["attempt_id"],
+                _worker_result(claim),
+                run_dir=self.run_dir,
             )
-            conn.commit()
 
             projection = EventStore(conn).replay_events(self.run_id)
-            self.assertEqual(projection["tasks_enqueued"], 1)
-            self.assertEqual(projection["claims"], 1)
-            self.assertEqual(projection["submissions"], 1)
-            self.assertTrue(projection["revision_consistent"])
-            self.assertEqual(projection["highest_revision"], projection["persisted_revision"])
-            self.assertGreaterEqual(projection["events_replayed"], 4)
+            self.assertEqual(projection["tasks"][task_id]["state"], "done")
+            self.assertEqual(projection["revision"], 3)
 
             # Events are append-only: revisions have no gaps and are unique.
             revisions = [

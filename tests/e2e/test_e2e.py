@@ -13,7 +13,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from auditkit.analysis.hunter import HuntResultParser
 from auditkit.analysis.verifier import Verifier
 from auditkit.app.service import AuditAppService
 from auditkit.ledger.db import get_db_connection
@@ -33,9 +32,42 @@ class TestE2E(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
     # ------------------------------------------------------------- helpers
+    @staticmethod
+    def _v21_config(target_dir, run_dir, include):
+        return {
+            "schema_version": "2.1",
+            "target": str(target_dir),
+            "run_dir": str(run_dir),
+            "report_language": "zh",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": list(include), "exclude": []},
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 5,
+            },
+            "safety_acceptance": {
+                "allow_unverified_execution": False,
+                "allow_unverified_network": False,
+                "allow_unverified_write": False,
+                "user_approved": True,
+            },
+        }
+
+    @staticmethod
+    def _claim_ranges(run_dir, claim):
+        conn = get_db_connection(Path(run_dir) / "events.db")
+        try:
+            row = conn.execute(
+                "SELECT spec_json FROM tasks WHERE task_id = ?", (claim["task_id"],)
+            ).fetchone()
+            return (json.loads(row["spec_json"]).get("unit") or {}).get("ranges", []) if row else []
+        finally:
+            conn.close()
+
     def _recon_result(self, claim):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "recon",
@@ -46,7 +78,7 @@ class TestE2E(unittest.TestCase):
 
     def _hunt_result(self, claim, records):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "hunt",
@@ -56,23 +88,17 @@ class TestE2E(unittest.TestCase):
         }
 
     def _drain_pass(self, run_id, run_dir, records_by_task=None):
-        """Claim+start+submit every queued task until the queue is drained.
-
-        SR-012/026 terminal semantics: finalize requires the plan scope to be
-        fully processed, so every E2E fixture completes recon, all hunts and
-        the verify fan-out before finalizing.
-        """
+        """Claim+submit every queued task until the queue is drained."""
         records_by_task = records_by_task or {}
         while True:
             claims = self.app.next(run_id, run_dir, batch_size=10)
             if not claims:
                 break
             for claim in claims:
-                self.app.start(run_dir, claim)
-                task_kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+                task_kind = claim.get("kind") or "hunt"
                 records = records_by_task.get(claim["task_id"], [])
                 result = {
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "task_id": claim["task_id"],
                     "attempt_id": claim["attempt_id"],
                     "kind": task_kind,
@@ -80,24 +106,23 @@ class TestE2E(unittest.TestCase):
                     "records": records,
                     "overflow": [],
                 }
-                self.app.submit(run_dir, claim, result, f"digest-{claim['attempt_id']}")
+                self.app.submit(run_id, claim["attempt_id"], result, run_dir=run_dir)
 
     def _run_recon_and_hunts(self, run_id, run_dir, hunt_records_fn=None):
         """Submit the recon task, then all hunt tasks (with per-task records)."""
         claims = self.app.next(run_id, run_dir, batch_size=10)
         self.assertTrue(claims)
-        recon_claim = next(c for c in claims if (c.get("spec") or {}).get("task_kind") == "recon")
-        self.app.start(run_dir, recon_claim)
-        self.app.submit(run_dir, recon_claim, self._recon_result(recon_claim), "digest-recon")
+        recon_claim = next(c for c in claims if c.get("kind") == "recon")
+        self.app.submit(run_id, recon_claim["attempt_id"], self._recon_result(recon_claim), run_dir=run_dir)
 
-        hunt_claims = [c for c in claims if (c.get("spec") or {}).get("task_kind") == "hunt"]
+        hunt_claims = [c for c in claims if c.get("kind") == "hunt"]
         self.assertTrue(hunt_claims)
         for c in hunt_claims:
-            self.app.start(run_dir, c)
             self.app.submit(
-                run_dir, c,
+                run_id,
+                c["attempt_id"],
                 self._hunt_result(c, hunt_records_fn(c) if hunt_records_fn else []),
-                f"digest-hunt-{c['attempt_id']}",
+                run_dir=run_dir,
             )
         return hunt_claims
 
@@ -106,16 +131,8 @@ class TestE2E(unittest.TestCase):
         target_dir = FIXTURES_DIR / "pyapp"
         run_dir = Path(self.temp_dir) / "run_pyapp"
 
-        config = {
-            "schema_version": "1.0",
-            "target": str(target_dir),
-            "run_dir": str(run_dir),
-            "report_language": "zh",
-            "profile": "standard",
-            "scope": {"include": ["*.py"], "exclude": ["tests/*"]},
-            "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced", "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks", "availability": "exact"}],
-            "safety_acceptance": {"allow_unverified_execution": False, "allow_unverified_network": False, "allow_unverified_write": False, "user_approved": True},
-        }
+        config = self._v21_config(target_dir, run_dir, ["*.py"])
+        config["scope"]["exclude"] = ["tests/*"]
 
         # 1. Prepare
         prep = self.app.prepare(str(target_dir), str(run_dir), config)
@@ -128,21 +145,20 @@ class TestE2E(unittest.TestCase):
         # 3. Next (Claim): recon first (DDS-05 S1), then every hunt unit.
         claims = self.app.next(run_id, run_dir, batch_size=10)
         self.assertTrue(len(claims) >= 1)
-        recon_claim = next(c for c in claims if (c.get("spec") or {}).get("task_kind") == "recon")
-        self.app.start(run_dir, recon_claim)
-        self.app.submit(run_dir, recon_claim, self._recon_result(recon_claim), "digest-recon-py01")
+        recon_claim = next(c for c in claims if c.get("kind") == "recon")
+        self.app.submit(run_id, recon_claim["attempt_id"], self._recon_result(recon_claim), run_dir=run_dir)
 
         # 4. Process hunt tasks: the candidate flows through a real hunt task.
         candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-py-01",
             "issue": "py-01",
-            "source": {"path": "app/handlers/upload.py", "line": 8, "symbol": "handle_upload", "kind": "http_body", "control": "request_data['body']"},
-            "sink": {"path": "app/storage/state.py", "line": 10, "symbol": "restore_state", "kind": "deserialization", "effect": "arbitrary object instantiation"},
+            "source": {"path": "app/handlers/upload.py", "line": 6, "symbol": "handle_upload", "kind": "http_body", "control": "request_data['body']"},
+            "sink": {"path": "app/storage/state.py", "line": 6, "symbol": "restore_state", "kind": "deserialization", "effect": "arbitrary object instantiation"},
             "steps": [
-                {"path": "app/handlers/upload.py", "line": 8, "role": "source", "note": "read raw_payload from request"},
+                {"path": "app/handlers/upload.py", "line": 6, "role": "source", "note": "read raw_payload from request"},
                 {"path": "app/handlers/upload.py", "line": 10, "role": "propagate", "note": "pass payload to restore_state"},
-                {"path": "app/storage/state.py", "line": 10, "role": "sink", "note": "pickle.loads on payload"},
+                {"path": "app/storage/state.py", "line": 9, "role": "sink", "note": "pickle.loads on payload"},
             ],
             "guard_analysis": "No input validation or schema checks on upload path",
             "impact_claim": "Remote Code Execution via arbitrary deserialization",
@@ -155,25 +171,23 @@ class TestE2E(unittest.TestCase):
                 dict(candidate, provenance={"hunt_tasks": [c["task_id"]]})
             ] if any(
                 r["path"] == candidate["sink"]["path"]
-                for r in c["spec"]["unit"]["ranges"]
+                for r in self._claim_ranges(run_dir, c)
             ) else []
 
-        hunt_claims = [c for c in claims if (c.get("spec") or {}).get("task_kind") == "hunt"]
+        hunt_claims = [c for c in claims if c.get("kind") == "hunt"]
         self.assertTrue(hunt_claims)
         submitted_candidate = None
         for c in hunt_claims:
-            self.app.start(run_dir, c)
             records = hunt_records(c)
             if records:
                 submitted_candidate = records[0]
             self.app.submit(
-                run_dir, c, self._hunt_result(c, records), f"digest-py01-{c['attempt_id']}"
+                run_id, c["attempt_id"], self._hunt_result(c, records), run_dir=run_dir
             )
         self.assertIsNotNone(submitted_candidate)
         worker_result = {"records": [submitted_candidate]}
 
-        # 5. Drain the verify fan-out (a candidate enqueues verify work; the
-        #    independent finding below is the adjudicated E2 result).
+        # 5. Drain the verify fan-out.
         self._drain_pass(run_id, run_dir)
 
         # 5. Independent Verification
@@ -186,8 +200,15 @@ class TestE2E(unittest.TestCase):
             exploitability=4,
             impact_why="RCE via pickle.loads",
             exploitability_why="Unauthenticated request body",
-            remediation={"where": "app/storage/state.py:10", "change": "Replace pickle with safe JSON parser", "regression_test": "Reject pickle payloads"},
+            verify_attempt_id="att-verify-py01",
+            remediation={"where": "app/storage/state.py:9", "change": "Replace pickle with safe JSON parser", "regression_test": "Reject pickle payloads"},
         )
+        finding["second_opinion"] = {
+            "schema_version": "2.1",
+            "resolution": "corroborated",
+            "primary": {"verdict": "confirmed"},
+            "secondary": {"verdict": "confirmed"},
+        }
 
         # 6. Finalize & publish reports
         fin = self.app.finalize(run_id, run_dir, findings=[finding])
@@ -205,23 +226,14 @@ class TestE2E(unittest.TestCase):
         target_dir = FIXTURES_DIR / "ts_js"
         run_dir = Path(self.temp_dir) / "run_ts_js"
 
-        config = {
-            "schema_version": "1.0",
-            "target": str(target_dir),
-            "run_dir": str(run_dir),
-            "report_language": "zh",
-            "profile": "standard",
-            "scope": {"include": ["*.js", "*.ts"], "exclude": []},
-            "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced", "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks", "availability": "exact"}],
-            "safety_acceptance": {"allow_unverified_execution": False, "allow_unverified_network": False, "allow_unverified_write": False, "user_approved": True},
-        }
+        config = self._v21_config(target_dir, run_dir, ["*.js", "*.ts"])
 
         prep = self.app.prepare(str(target_dir), str(run_dir), config)
         run_id = prep["run_id"]
         self.app.activate(run_id, run_dir)
 
         js_candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-js-01",
             "issue": "js-04",
             "source": {"path": "src/view.js", "line": 3, "symbol": "renderUserProfile", "kind": "param", "control": "userComment"},
@@ -241,11 +253,10 @@ class TestE2E(unittest.TestCase):
                 dict(js_candidate, provenance={"hunt_tasks": [c["task_id"]]})
             ] if any(
                 r["path"] == js_candidate["sink"]["path"]
-                for r in c["spec"]["unit"]["ranges"]
+                for r in self._claim_ranges(run_dir, c)
             ) else []
 
         self._run_recon_and_hunts(run_id, run_dir, hunt_records_fn=hunt_records)
-        worker_result = None
         self._drain_pass(run_id, run_dir)
 
         verifier = Verifier()
@@ -257,7 +268,14 @@ class TestE2E(unittest.TestCase):
             exploitability=3,
             impact_why="DOM XSS",
             exploitability_why="User parameter unescaped",
+            verify_attempt_id="att-verify-js01",
         )
+        finding["second_opinion"] = {
+            "schema_version": "2.1",
+            "resolution": "corroborated",
+            "primary": {"verdict": "confirmed"},
+            "secondary": {"verdict": "confirmed"},
+        }
         fin = self.app.finalize(run_id, run_dir, findings=[finding])
         self.assertEqual(fin["final_state"], "complete")
 
@@ -266,16 +284,7 @@ class TestE2E(unittest.TestCase):
         target_dir = FIXTURES_DIR / "goapp"
         run_dir = Path(self.temp_dir) / "run_go"
 
-        config = {
-            "schema_version": "1.0",
-            "target": str(target_dir),
-            "run_dir": str(run_dir),
-            "report_language": "zh",
-            "profile": "standard",
-            "scope": {"include": ["*.go"], "exclude": []},
-            "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced", "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks", "availability": "exact"}],
-            "safety_acceptance": {"allow_unverified_execution": False, "allow_unverified_network": False, "allow_unverified_write": False, "user_approved": True},
-        }
+        config = self._v21_config(target_dir, run_dir, ["*.go"])
 
         prep = self.app.prepare(str(target_dir), str(run_dir), config)
         run_id = prep["run_id"]
@@ -283,11 +292,11 @@ class TestE2E(unittest.TestCase):
 
         # Worker confirms auth.go error ignoring is critical, but io.go is safe
         go_candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-go-01",
             "issue": "go-02",
             "source": {"path": "auth.go", "line": 15, "symbol": "handleAdminAction", "kind": "token", "control": "token"},
-            "sink": {"path": "auth.go", "line": 17, "symbol": "grantAccess", "kind": "auth_bypass", "effect": "fail-open authorization"},
+            "sink": {"path": "auth.go", "line": 17, "symbol": "verifyToken", "kind": "auth_bypass", "effect": "fail-open authorization"},
             "steps": [
                 {"path": "auth.go", "line": 15, "role": "source", "note": "token received"},
                 {"path": "auth.go", "line": 17, "role": "sink", "note": "error ignored via _ on verifyToken"},
@@ -303,7 +312,7 @@ class TestE2E(unittest.TestCase):
                 dict(go_candidate, provenance={"hunt_tasks": [c["task_id"]]})
             ] if any(
                 r["path"] == go_candidate["sink"]["path"]
-                for r in c["spec"]["unit"]["ranges"]
+                for r in self._claim_ranges(run_dir, c)
             ) else []
 
         self._run_recon_and_hunts(run_id, run_dir, hunt_records_fn=hunt_records)
@@ -318,7 +327,14 @@ class TestE2E(unittest.TestCase):
             exploitability=4,
             impact_why="Auth bypass",
             exploitability_why="Ignored verification return code",
+            verify_attempt_id="att-verify-go01",
         )
+        finding["second_opinion"] = {
+            "schema_version": "2.1",
+            "resolution": "corroborated",
+            "primary": {"verdict": "confirmed"},
+            "secondary": {"verdict": "confirmed"},
+        }
         fin = self.app.finalize(run_id, run_dir, findings=[finding])
         self.assertEqual(fin["final_state"], "complete")
 
@@ -327,16 +343,7 @@ class TestE2E(unittest.TestCase):
         target_dir = FIXTURES_DIR / "boundary"
         run_dir = Path(self.temp_dir) / "run_boundary"
 
-        config = {
-            "schema_version": "1.0",
-            "target": str(target_dir),
-            "run_dir": str(run_dir),
-            "report_language": "zh",
-            "profile": "standard",
-            "scope": {"include": ["*"], "exclude": []},
-            "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced", "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks", "availability": "exact"}],
-            "safety_acceptance": {"allow_unverified_execution": False, "allow_unverified_network": False, "allow_unverified_write": False, "user_approved": True},
-        }
+        config = self._v21_config(target_dir, run_dir, ["*"])
 
         prep = self.app.prepare(str(target_dir), str(run_dir), config)
         run_id = prep["run_id"]
@@ -344,7 +351,7 @@ class TestE2E(unittest.TestCase):
 
         # Worker outputs frontier and sink probe
         frontier = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "frontier_id": "front-01",
             "source": {"path": "caller.py", "line": 8, "symbol": "dispatch_payload", "kind": "param"},
             "boundary": "libnative.so",
@@ -353,11 +360,11 @@ class TestE2E(unittest.TestCase):
             "provenance": {"hunt_tasks": []},
         }
         probe = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "probe_id": "probe-01",
-            "sink": {"path": "callee.c", "line": 10, "symbol": "system", "kind": "rce"},
+            "sink": {"path": "callee.c", "line": 9, "symbol": "system", "kind": "rce"},
             "boundary": "libnative.so",
-            "steps": [{"path": "callee.c", "line": 10, "role": "sink", "note": "system(buffer)"}],
+            "steps": [{"path": "callee.c", "line": 9, "role": "sink", "note": "system(buffer)"}],
             "guard_analysis": "Buffer copy without bounds check",
             "open_questions": [],
             "provenance": {"hunt_tasks": []},
@@ -365,9 +372,10 @@ class TestE2E(unittest.TestCase):
 
         def hunt_records(c):
             records = []
-            if any(r["path"].endswith("caller.py") for r in c["spec"]["unit"]["ranges"]):
+            ranges = self._claim_ranges(run_dir, c)
+            if any(r["path"].endswith("caller.py") for r in ranges):
                 records.append(dict(frontier, provenance={"hunt_tasks": [c["task_id"]]}))
-            if any(r["path"].endswith("callee.c") for r in c["spec"]["unit"]["ranges"]):
+            if any(r["path"].endswith("callee.c") for r in ranges):
                 records.append(dict(probe, provenance={"hunt_tasks": [c["task_id"]]}))
             return records
 
@@ -379,7 +387,7 @@ class TestE2E(unittest.TestCase):
             paired = [
                 json.loads(r["payload_json"])
                 for r in conn.execute(
-                    "SELECT payload_json FROM events WHERE event_type = 'connector_paired'"
+                    "SELECT payload_json FROM events WHERE event_type = 'chain_connected'"
                 ).fetchall()
             ]
         finally:

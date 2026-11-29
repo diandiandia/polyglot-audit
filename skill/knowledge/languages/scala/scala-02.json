@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_02",
-      "pattern": "s\\\"sh -c \\$userInput\\\"\\.!",
+      "pattern": "\\bs\\\"sh\\s+-c\\s+\\$\\w+\\\"\\s*\\.!",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-02"
+      "card_id": "scala-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

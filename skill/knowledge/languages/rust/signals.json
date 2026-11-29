@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_rust_01",
-    "pattern": "slice::from_raw_parts\\(ptr,\\s*external_len\\)",
+    "pattern": "^(?!.*\\bif\\s+[^;{]*<=).*\\bslice::from_raw_parts(?:_mut)?\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-01"
+    "card_id": "rust-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_02",
-    "pattern": "CString::new\\(s\\)\\.unwrap\\(\\)\\.as_ptr\\(\\)",
+    "pattern": "\\bCString::new\\s*\\([^)]+\\)\\.unwrap\\s*\\(\\s*\\)\\.as_ptr\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-02"
+    "card_id": "rust-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_03",
-    "pattern": "packet\\[user_index\\]",
+    "pattern": "^(?!.*\\.get\\s*\\().*\\b\\w+\\s*=\\s*\\w+\\[\\s*[A-Za-z_]\\w*\\s*\\]\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-03"
+    "card_id": "rust-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_04",
-    "pattern": "user_size\\s+as\\s+u16",
+    "pattern": "\\b[A-Za-z_]\\w+\\s+as\\s+(?:u8|u16|i8|i16)\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-04"
+    "card_id": "rust-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_05",
-    "pattern": "unsafe\\s+impl\\s+Sync\\s+for",
+    "pattern": "\\bunsafe\\s+impl\\s+(?:Sync|Send)\\s+for\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-05"
+    "card_id": "rust-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_06",
-    "pattern": "Vec::with_capacity\\(remote_size\\)",
+    "pattern": "^(?!.*\\bif\\s+[^;{]*>).*\\bVec::with_capacity\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-06"
+    "card_id": "rust-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_07",
-    "pattern": "serde_json::from_reader\\(reader\\)",
+    "pattern": "^(?!.*\\.take\\s*\\().*\\bserde_json::from_reader\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-07"
+    "card_id": "rust-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_08",
-    "pattern": "Command::new\\(user_cmd\\)",
+    "pattern": "\\bCommand::new\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-08"
+    "card_id": "rust-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_09",
-    "pattern": "if\\s+sig\\s*==\\s*expected_sig",
+    "pattern": "\\bif\\s+[A-Za-z_]*(?:sig|mac|tag|hmac|digest)\\w*\\s*==\\s*[A-Za-z_]\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-09"
+    "card_id": "rust-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_rust_10",
-    "pattern": "std::ptr::read\\(src\\)",
+    "pattern": "\\bstd::ptr::read\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "rust-10"
+    "card_id": "rust-10",
+    "status": "active"
   }
 ]

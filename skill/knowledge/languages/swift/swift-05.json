@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_05",
-      "pattern": "webView\\.evaluateJavaScript\\(",
+      "pattern": "\\.evaluateJavaScript\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-05"
+      "card_id": "swift-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -95,6 +95,25 @@ class TestStrongSignalTriage(unittest.TestCase):
         self.assertEqual(len(result["records"]), 3)
         self.assertEqual(result["overflow"][0]["estimated_count"], 1)
 
+    def test_process_s2_signals_sparse_and_retries(self):
+        """SWR21-018: Triage.process_s2_signals drops cleared, <=1KB empty, skipped_ranges max 1 retry."""
+        import json
+        from auditkit.analysis.triage import Triage
+
+        triage = Triage()
+        empty = triage.process_s2_signals([], cleared=["a.py", "b.py"])
+        self.assertNotIn("cleared", empty)
+        self.assertLessEqual(len(json.dumps(empty)), 1024)
+
+        out = triage.process_s2_signals(
+            [],
+            skipped_ranges=[{"path": "x.py", "line_start": 1, "line_end": 10}],
+            unexamined_categories=["ssrf"],
+            prior_skipped_retries={"x.py:1-10": 1},
+        )
+        self.assertNotIn("retry_specs", out)
+        self.assertEqual({g["gap_kind"] for g in out["analysis_gaps"]}, {"skipped_range_exhausted", "unexamined_category"})
+
 
 if __name__ == "__main__":
     unittest.main()

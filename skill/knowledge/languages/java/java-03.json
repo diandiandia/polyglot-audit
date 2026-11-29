@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_03",
-      "pattern": "db\\.parse\\(stream\\)",
+      "pattern": "\\bDocumentBuilder\\b[^\\n]*\\.newDocumentBuilder\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-03"
+      "card_id": "java-03",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

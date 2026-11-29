@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_09",
-      "pattern": "system\\(user_command\\)",
+      "pattern": "\\b(?:system|popen)\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-09"
+      "card_id": "c-09",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

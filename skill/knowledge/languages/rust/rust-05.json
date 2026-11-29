@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_05",
-      "pattern": "unsafe\\s+impl\\s+Sync\\s+for",
+      "pattern": "\\bunsafe\\s+impl\\s+(?:Sync|Send)\\s+for\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-05"
+      "card_id": "rust-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

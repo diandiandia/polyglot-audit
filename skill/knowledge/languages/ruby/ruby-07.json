@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_ruby_07",
-      "pattern": "user_bio\\.html_safe",
+      "pattern": "\\.html_safe\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ruby-07"
+      "card_id": "ruby-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

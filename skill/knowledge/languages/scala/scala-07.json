@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_07",
-      "pattern": "scala\\.xml\\.XML\\.load\\(",
+      "pattern": "\\bscala\\.xml\\.XML\\.load(?:String|File)?\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-07"
+      "card_id": "scala-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

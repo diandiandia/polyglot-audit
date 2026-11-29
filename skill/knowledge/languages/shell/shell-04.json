@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_04",
-      "pattern": "tmpfile=\\\"/tmp/test\\.\\$\\$\\\"",
+      "pattern": "/tmp/[^\\\"\\s]*\\$\\$",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-04"
+      "card_id": "shell-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

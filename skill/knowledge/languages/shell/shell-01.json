@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_01",
-      "pattern": "rm\\s+-rf\\s+\\$UNQUOTED_DIR_PATH",
+      "pattern": "\\brm\\s+-rf\\s+\\$[A-Z_][A-Z0-9_]*\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-01"
+      "card_id": "shell-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

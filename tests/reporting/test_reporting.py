@@ -5,7 +5,6 @@ Requirements: SWR-010(凭据不外泄), SWR-012(报告集), SWR-016(导出白名
 
 import json
 import shutil
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +18,8 @@ from auditkit.reporting.coverage import CoverageCalculator, compute_interval_uni
 from auditkit.reporting.generator import (
     ReportGenerator,
     SKILL_REVIEW_EXPORT_ALLOWED_ROOT_KEYS,
-    SKILL_REVIEW_EXPORT_ALLOWED_RUN_SUMMARY_KEYS,
+    SKILL_REVIEW_EXPORT_INJECTION_ALERT_KEYS,
+    SKILL_REVIEW_EXPORT_LANGUAGE_STAT_KEYS,
 )
 from auditkit.reporting.secret_masker import mask_csv_text, mask_json_text, mask_secrets
 
@@ -199,8 +199,8 @@ class TestReporting(ReportingTestBase):
                 (Path(self.temp_dir) / fname).exists(),
                 f"Missing expected report file: {fname}",
             )
-        # §10.1: the local self-review exists in skill-review/; report/ holds
-        # only the report set; the portable export stays unwritten by default.
+        # V2.1 §3.1/§3.4: local self-review exists in skill-review/; Layer B2
+        # `skill-review/portable.json` is ALWAYS persisted with export_locked=True.
         for fname in SELF_REVIEW_MEDIA:
             self.assertTrue(
                 (Path(self.temp_dir) / fname).exists(),
@@ -208,18 +208,28 @@ class TestReporting(ReportingTestBase):
             )
         self.assertFalse((self.rep_dir / "SKILL-REVIEW.md").exists())
         review_dir = Path(self.temp_dir) / "skill-review"
-        self.assertFalse((review_dir / "portable.json").exists())
+        self.assertTrue((review_dir / "portable.json").is_file())
+        default_portable = json.loads(self.read("skill-review/portable.json"))
+        self.assertEqual(default_portable["schema_version"], "2.1")
+        self.assertTrue(default_portable["export_locked"])
 
     def test_skill_review_json_exported_when_explicitly_enabled(self):
-        self.generate(export_skill_review=True)
+        self.generate()
         exported = json.loads(self.read("skill-review/portable.json"))
 
         self.assertEqual(set(exported.keys()), set(SKILL_REVIEW_EXPORT_ALLOWED_ROOT_KEYS))
-        self.assertTrue(set(exported["run_summary"].keys()).issubset(SKILL_REVIEW_EXPORT_ALLOWED_RUN_SUMMARY_KEYS))
-        review_md = self.read("skill-review/SKILL-REVIEW.md")
-        gen_in_md = review_md.split("`gen-")[1][:8]
-        self.assertEqual(exported["generation_id"], f"gen-{gen_in_md}")
-        self.assertEqual(exported["schema_version"], "1.0")
+        # V2.1 portable_review: per-language stats and aggregate-only structures.
+        for lang_stat in exported["languages"]:
+            self.assertTrue(set(lang_stat.keys()).issubset(SKILL_REVIEW_EXPORT_LANGUAGE_STAT_KEYS))
+        for alert in exported["injection_alerts"]:
+            self.assertTrue(set(alert.keys()).issubset(SKILL_REVIEW_EXPORT_INJECTION_ALERT_KEYS))
+        # Generation identity is bound from run context: digest + monotonic id.
+        self.assertRegex(exported["run_id_digest"], r"^[0-9a-f]{64}$")
+        self.assertIsInstance(exported["report_generation_id"], int)
+        self.assertGreaterEqual(exported["report_generation_id"], 0)
+        self.assertEqual(exported["export_kind"], "portable_review")
+        self.assertEqual(exported["schema_version"], "2.1")
+        self.assertTrue(exported["export_locked"])
         # Whitelisted statistics only; no findings detail leaked.
         dumped = json.dumps(exported)
         self.assertNotIn("Unsafe Deserialization", dumped)
@@ -246,7 +256,7 @@ class TestReporting(ReportingTestBase):
 
     # ------------------------------------------------------- DSR-069 / SWR-010
     def test_all_media_mask_secrets(self):
-        self.generate(export_skill_review=True)
+        self.generate()
         media = REPORT_MEDIA + SELF_REVIEW_MEDIA + ["skill-review/portable.json"]
         for fname in media:
             content = self.read(fname)
@@ -377,7 +387,7 @@ class TestReporting(ReportingTestBase):
         generator = self.make_generator()
         payloads = generator._build_payloads(
             sample_findings(), sample_coverage_summary(), sample_cost_metrics(), [],
-            [], "gen-deadbeef", False,
+            [], "gen-deadbeef",
         )
         # Every markdown medium and the CSV must carry the marker.
         for kind, rel_path, has_marker, content in payloads:
@@ -436,8 +446,6 @@ class TestReporting(ReportingTestBase):
     def test_skill_review_write_failure_raises_storage_error_and_preserves_state(self):
         self.generate()  # establish a good generation first
         before = self.read("skill-review/SKILL-REVIEW.md")
-
-        real_fsync = __import__("os").fsync
 
         def failing_fsync(fd):
             raise OSError("simulated artifacts write failure")
@@ -498,9 +506,7 @@ class TestCostMetrics(unittest.TestCase):
         for _ in range(10):
             tracker.record_task("hunt")   # enqueued plan scope
         tracker.record_task("recon")
-        for _ in range(3):
-            tracker.record_executed_task("hunt")  # work actually processed
-        tracker.record_executed_task("recon")
+        tracker.set_executed_tasks({"hunt": 3, "recon": 1})  # work actually processed
         metrics = tracker.compute_metrics(2000, 1)
 
         self.assertEqual(metrics["total_enqueued"], 11)
@@ -597,6 +603,192 @@ class TestCoverageUnknown(unittest.TestCase):
         self.assertFalse(summary["unknown"])
         self.assertNotIn("unknown_reason", summary)
         self.assertEqual(summary["dimension_covered_lines"]["inventoried"], 10)
+
+
+class TestV21ReportingContracts(ReportingTestBase):
+    """SWR21-023 / SWR21-024: pure coverage(), dual-layer SecretMasker, cost 6.10, stage_and_publish."""
+
+    def test_pure_coverage_union_dual_denominators_gaps_unknown_and_components(self):
+        from auditkit.reporting.coverage import coverage
+
+        manifest = [
+            {"path": "svc-a/auth.py", "language": "python", "line_count": 120, "component": "svc-a"},
+            {"path": "svc-b/upload.py", "language": "python", "line_count": 80, "component": "svc-b", "in_plan_scope": False},
+        ]
+        intervals = [
+            {"path": "svc-a/auth.py", "dimension": "signal_scanned", "start_line": 1, "end_line": 120},
+            # Two overlapping chunks with 40-line overlap + duplicate read
+            {"path": "svc-a/auth.py", "dimension": "context_supplied", "start_line": 1, "end_line": 70},
+            {"path": "svc-a/auth.py", "dimension": "context_supplied", "start_line": 31, "end_line": 100},
+            {"path": "svc-a/auth.py", "dimension": "verified_anchor", "start_line": 10, "end_line": 25},
+        ]
+        rep = coverage(
+            manifest,
+            intervals,
+            plan_scoped_paths=["svc-a/auth.py"],
+            gaps=[{"path": "svc-a/auth.py", "start_line": 91, "end_line": 100}],
+        )
+        self.assertEqual(rep["denominators"], {"snapshot_total": 200, "plan_scoped_total": 120})
+        # 100 union lines minus 10 skipped lines = 90
+        self.assertEqual(rep["dimension_covered_lines"]["context_supplied"], 90)
+        # Missing observed_read stays unknown (None percentage / 'unknown' value), never inflated
+        self.assertTrue(rep["dimension_unknown"]["observed_read"])
+        self.assertEqual(rep["dimension_values"]["observed_read"], "unknown")
+        self.assertIsNone(rep["dimension_percentages"]["observed_read"])
+        self.assertEqual(rep["dimension_covered_lines"]["verified_anchor"], 16)
+        self.assertEqual(len(rep["component_breakdown"]), 2)
+
+    def test_dual_layer_secret_masker_b1_preserves_paths_and_b2_filters_private_tokens(self):
+        from auditkit.reporting.secret_masker import SecretMasker
+
+        masker = SecretMasker()
+        raw_b1 = "File: src/auth/token_service.py:12 Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.abcdef123456"
+        clean_b1 = masker.sanitize_layer_b1(raw_b1)
+        self.assertIn("src/auth/token_service.py:12", clean_b1)
+        self.assertNotIn("eyJhbGci", clean_b1)
+
+        b2 = masker.sanitize_layer_b2(
+            {
+                "run_id": "run-00000001",
+                "tags": ["auth", "token", "sql", "upload", "AcmeBillingHandler", "custom_private_module_name"],
+                "path_leak": "/home/user/targets/acme/service.py",
+                "url_leak": "https://internal.acme.example/api",
+                "email_leak": "ops@acme.example",
+                "free_text": "This is a long prose description explaining the proprietary deployment setup",
+            },
+            forbidden_identifiers=["SecretCorp"],
+        )
+        self.assertTrue(b2["export_locked"])
+        dumped = json.dumps(b2)
+        for keep in ("auth", "token", "sql", "upload"):
+            self.assertIn(keep, dumped)
+        for blocked in ("AcmeBillingHandler", "custom_private_module_name", "/home/user", "internal.acme.example", "ops@acme.example", "proprietary deployment"):
+            self.assertNotIn(blocked, dumped)
+
+    def test_cost_tracker_compute_metrics_exposes_six_ten_metrics_after_dead_return_fix(self):
+        tracker = CostTracker()
+        tracker.record_task("hunt")
+        tracker.set_executed_tasks({"hunt": 1})
+        metrics = tracker.compute_metrics(1000, 1)
+        self.assertIn("six_ten_metrics", metrics)
+        self.assertEqual(metrics["six_ten_metrics"]["hunt_share_of_executed"]["value"], 1.0)
+        self.assertEqual(metrics["six_ten_metrics"]["usage_task_coverage_ratio"]["status"], "unknown")
+        self.assertIsNone(metrics["six_ten_metrics"]["usage_task_coverage_ratio"]["value"])
+
+    def test_stage_and_publish_dashboard_offload_exports_and_salvaged_lock(self):
+        from auditkit.reporting.generator import Generator
+        from auditkit.contracts.gates import GateEngine
+
+        gen = Generator(self.run_id, "snp-01", "complete", self.art_mgr, report_language="zh")
+        findings = sample_findings()
+        findings[0]["parse_fidelity"] = "ast_exact"
+        findings[0]["steps"] = [
+            {"path": "upload.py", "line": i, "role": "hop", "note": f"step trace payload {'x' * 200}"}
+            for i in range(1, 150)
+        ]
+
+        gctx = {
+            "total_units": 2,
+            "completed_units": 2,
+            "all_tasks_settled": True,
+            "inflight_count": 0,
+            "snapshot_verified": True,
+            "snapshot_hash": "a" * 64,
+            "target_terminal": "complete",
+            "ledger_reconciled": True,
+            "analysis_gaps_count": 0,
+            "report_count": 1,
+            "db_count": 1,
+            "revision": 1,
+            "db_revision": 1,
+            "db_generation_id": "gen-00000001",
+            "generation_id": "gen-00000001",
+        }
+        res = gen.stage_and_publish(
+            1,
+            generation_id="gen-00000001",
+            findings=findings,
+            coverage_summary=sample_coverage_summary(),
+            cost_metrics=sample_cost_metrics(),
+            events=[],
+            gate_engine=GateEngine(),
+            gate_context=gctx,
+            inline_body_max_bytes=1024,
+        )
+        self.assertEqual(res["generation_id"], "gen-00000001")
+        portable_file = Path(self.temp_dir) / "skill-review" / "portable.json"
+        self.assertTrue(portable_file.is_file())
+        self.assertTrue(json.loads(portable_file.read_text(encoding="utf-8"))["export_locked"])
+        self.assertTrue((Path(self.temp_dir) / "report" / "details" / "F-001.md").is_file())
+
+        # G3 failure on next generation must abort WITHOUT overwriting existing generation
+        bad_gctx = dict(gctx)
+        bad_gctx["db_revision"] = 999
+        with self.assertRaises(StorageError):
+            gen.stage_and_publish(
+                2,
+                generation_id="gen-00000002",
+                findings=findings,
+                coverage_summary=sample_coverage_summary(),
+                cost_metrics=sample_cost_metrics(),
+                events=[],
+                gate_engine=GateEngine(),
+                gate_context=bad_gctx,
+            )
+        self.assertIn("gen-00000001", self.read("report/REPORT.md"))
+        self.assertNotIn("gen-00000002", self.read("report/REPORT.md"))
+
+        report_md = self.read("report/REPORT.md")
+        self.assertIn("ast_exact", report_md)
+        self.assertIn("P0=1", report_md)
+        self.assertIn("details/F-001.md", report_md)
+
+        # JSON keys and enums remain English even when report_language == 'zh'
+        findings_disk = json.loads(self.read("report/findings.json"))
+        self.assertEqual(findings_disk[0]["verdict"], "confirmed")
+        self.assertEqual(findings_disk[0]["evidence_level"], "E2")
+
+        # Salvaged run forbidden from complete; allowed as incomplete with warning banner
+        gen_salv_bad = Generator(self.run_id, "snp-01", "complete", self.art_mgr)
+        with self.assertRaises(InvalidInputError):
+            gen_salv_bad.stage_and_publish(2, findings=findings, salvaged_from_corrupt=True)
+
+        gen_salv_ok = Generator(self.run_id, "snp-01", "salvaged_from_corrupt", self.art_mgr)
+        gen_salv_ok.stage_and_publish(2, findings=findings, salvaged_from_corrupt=True)
+        self.assertIn("SALVAGED FROM CORRUPT LEDGER", self.read("report/REPORT.md"))
+
+
+
+class TestRetryQuarantineLossMetrics(unittest.TestCase):
+    """SDR21-038: redo rate + retry/quarantine loss accounting (computed/unknown-honest)."""
+
+    def test_redo_rate_computed_and_loss_line_present(self):
+        tracker = CostTracker()
+        tracker.set_loss_stats({
+            "executed_tasks": 100, "retried_tasks": 5,
+            "redo_tasks": 2, "quarantined_tasks": 1,
+        })
+        out = tracker.compute_metrics(1000, 3)
+        self.assertEqual(out["six_ten_metrics"]["redo_rate"]["value"], 0.02)
+        self.assertEqual(out["six_ten_metrics"]["redo_rate"]["status"], "computed")
+        loss = out["retry_quarantine_loss"]
+        self.assertEqual(loss["status"], "computed")
+        self.assertEqual(loss["retried_tasks"], 5)
+        self.assertEqual(loss["quarantined_tasks"], 1)
+
+    def test_redo_rate_unknown_without_ledger_stats(self):
+        tracker = CostTracker()
+        out = tracker.compute_metrics(1000, 3)
+        self.assertIsNone(out["six_ten_metrics"]["redo_rate"]["value"])
+        self.assertEqual(out["six_ten_metrics"]["redo_rate"]["status"], "unknown")
+        self.assertIn("reason", out["retry_quarantine_loss"])
+
+    def test_redo_rate_unknown_when_zero_executed(self):
+        tracker = CostTracker()
+        tracker.set_loss_stats({"executed_tasks": 0, "retried_tasks": 0, "redo_tasks": 0, "quarantined_tasks": 0})
+        out = tracker.compute_metrics(0, 0)
+        self.assertIsNone(out["six_ten_metrics"]["redo_rate"]["value"])
+
 
 
 if __name__ == "__main__":

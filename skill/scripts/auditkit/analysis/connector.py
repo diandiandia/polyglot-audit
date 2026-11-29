@@ -25,6 +25,7 @@ Implements DSR-026 / DSR-058 / DR-013 / SD-04 / SR-005:
 #
 
 from __future__ import annotations
+import json
 import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -200,7 +201,7 @@ class HypothesisConnector:
                 p_arity = _param_arity(p_sink)
                 if f_arity is not None and p_arity is not None and f_arity != p_arity:
                     incompatible.append({
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "frontier_id": f_id,
                         "probe_id": p_id,
                         "frontier_symbol": f_source.get("symbol", ""),
@@ -246,7 +247,7 @@ class HypothesisConnector:
                     status = "hypothesized"
 
                     conn = {
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "connection_id": conn_id,
                         "frontier_id": f_id,
                         "probe_id": p_id,
@@ -260,7 +261,7 @@ class HypothesisConnector:
                     combined_steps = list(f.get("steps", [])) + list(p.get("steps", []))
 
                     synth_candidate = {
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "candidate_id": cand_id,
                         "issue": f"cross_boundary:{f_boundary}",
                         "source": f_source,
@@ -286,7 +287,7 @@ class HypothesisConnector:
                 matched_frontier_ids.add(f_id)
             elif stopped_by_cap is None:
                 unresolved.append({
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "kind": "frontier",
                     "frontier_id": f_id,
                     "record": f,
@@ -303,7 +304,7 @@ class HypothesisConnector:
                 evaluated_probe_ids.add(p_id)
                 if p_id not in matched_probe_ids:
                     unresolved.append({
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "kind": "probe",
                         "probe_id": p_id,
                         "record": p,
@@ -343,7 +344,7 @@ class HypothesisConnector:
         }
 
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "connections": connections,
             "candidates": candidates,
             "unresolved": unresolved,
@@ -351,3 +352,143 @@ class HypothesisConnector:
             "gaps": gaps,
             "stats": stats,
         }
+
+    def stitch(
+        self,
+        frontiers: List[Dict[str, Any]],
+        probes: List[Dict[str, Any]],
+        graph: Optional[Any] = None,
+        *,
+        min_batch_tokens: int = 20000,
+        chars_per_token: int = 4,
+        max_connections: int = 50,
+        budget: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Batch-connect Frontiers and SinkProbes using S0 `CallGraph` (`SWR21-019`, `SD §4.7`).
+
+        Abandons sub-20k micro-connection tasks:
+        - Clusters unpaired frontiers/probes via `CallGraph` reachability and boundary affinity
+          until each cluster reaches `>= min_batch_tokens` (default 20,000 tokens).
+        - Leftover isolated items (< min_batch_tokens) are NEVER emitted as standalone tasks;
+          they are packaged into `attachments` keyed by target `probe_id` / `sink_path` to fold
+          into target Sink Verify packets as neighborhood context.
+        """
+        base = self.connect_ex(
+            frontiers,
+            probes,
+            max_connections=max_connections,
+            max_depth=1,
+            budget=budget,
+        )
+
+        # Gather unpaired items plus any graph-connected context estimates
+        unpaired_items: List[Dict[str, Any]] = list(base.get("unresolved") or [])
+
+        def _graph_neighbors(node_key: str) -> List[str]:
+            if graph is None or not node_key:
+                return []
+            if hasattr(graph, "neighbors") and callable(graph.neighbors):
+                return [str(n) for n in (graph.neighbors(node_key) or [])]
+            if isinstance(graph, dict):
+                raw = graph.get(node_key)
+                if isinstance(raw, (list, set, tuple)):
+                    return [str(n) for n in raw]
+            edges = getattr(graph, "edges", None)
+            if isinstance(edges, dict):
+                return [str(n) for n in (edges.get(node_key) or [])]
+            return []
+
+        def _estimate_tokens(item: Dict[str, Any]) -> int:
+            rec = item.get("record") if isinstance(item.get("record"), dict) else item
+            explicit = rec.get("estimated_tokens") or item.get("estimated_tokens")
+            if isinstance(explicit, int) and explicit > 0:
+                return explicit
+            body_chars = len(json.dumps(rec, ensure_ascii=False, sort_keys=True, default=str))
+            return max(250, (body_chars + max(1, chars_per_token) - 1) // max(1, chars_per_token))
+
+        # Group by connected affinity key (CallGraph root or boundary/path group)
+        buckets: Dict[str, List[Dict[str, Any]]] = {}
+        for item in unpaired_items:
+            rec = item.get("record") if isinstance(item.get("record"), dict) else item
+            ep = rec.get("source") or rec.get("sink") or {}
+            sym = str(ep.get("symbol") or ep.get("path") or "")
+            nbrs = _graph_neighbors(sym)
+            group_key = (
+                f"cg:{min([sym] + nbrs)}" if nbrs else f"b:{rec.get('boundary') or 'default'}"
+            )
+            buckets.setdefault(group_key, []).append(item)
+
+        clusters: List[Dict[str, Any]] = []
+        attachments: List[Dict[str, Any]] = []
+
+        # Greedily merge groups into >= min_batch_tokens clusters; sub-20k tail becomes Verify attachments
+        acc_items: List[Dict[str, Any]] = []
+        acc_tokens = 0
+        acc_frontiers: List[Dict[str, Any]] = []
+        acc_probes: List[Dict[str, Any]] = []
+
+        def _flush_cluster() -> None:
+            nonlocal acc_items, acc_tokens, acc_frontiers, acc_probes
+            clusters.append({
+                "schema_version": "2.1",
+                "cluster_id": f"conn-cluster-{len(clusters) + 1:03d}",
+                "task_kind": "connect",
+                "estimated_tokens": acc_tokens,
+                "frontiers": list(acc_frontiers),
+                "probes": list(acc_probes),
+                "items": list(acc_items),
+            })
+            acc_items = []
+            acc_tokens = 0
+            acc_frontiers = []
+            acc_probes = []
+
+        for gkey in sorted(buckets.keys()):
+            for item in buckets[gkey]:
+                toks = _estimate_tokens(item)
+                acc_items.append(item)
+                acc_tokens += toks
+                rec = item.get("record") if isinstance(item.get("record"), dict) else item
+                if item.get("kind") == "frontier" or rec.get("frontier_id"):
+                    acc_frontiers.append(rec)
+                else:
+                    acc_probes.append(rec)
+                if acc_tokens >= min_batch_tokens:
+                    _flush_cluster()
+
+        # Leftover tail (< min_batch_tokens): fold into Sink Verify neighborhood attachments cleanly
+        if acc_items:
+            target_probe_ids = [str(p.get("probe_id") or "") for p in probes if p.get("probe_id")]
+            for item in acc_items:
+                rec = item.get("record") if isinstance(item.get("record"), dict) else item
+                sink_ref = (rec.get("sink") or {}).get("path") or rec.get("probe_id") or (target_probe_ids[0] if target_probe_ids else "verify-neighborhood")
+                attachments.append({
+                    "schema_version": "2.1",
+                    "target_ref": str(sink_ref),
+                    "attachment_kind": "neighborhood_context",
+                    "item_kind": item.get("kind") or "unknown",
+                    "estimated_tokens": _estimate_tokens(item),
+                    "record": rec,
+                })
+
+        stats = dict(base.get("stats") or {})
+        stats.update({
+            "min_batch_tokens": min_batch_tokens,
+            "cluster_count": len(clusters),
+            "attachment_count": len(attachments),
+            "sub_20k_tasks_emitted": 0,
+        })
+        return {
+            "schema_version": "2.1",
+            "clusters": clusters,
+            "attachments": attachments,
+            "connections": base["connections"],
+            "candidates": base["candidates"],
+            "unresolved": base["unresolved"],
+            "incompatible": base["incompatible"],
+            "gaps": base["gaps"],
+            "stats": stats,
+        }
+
+
+Connector = HypothesisConnector

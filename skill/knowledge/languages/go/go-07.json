@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_07",
-      "pattern": "filepath\\.Join\\(baseDir,\\s*userInput\\)",
+      "pattern": "^(?!.*\\b(?:filepath\\.Clean|filepath\\.Base|HasPrefix)\\b).*\\bfilepath\\.Join\\s*\\([^,\\n]+,\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-07"
+      "card_id": "go-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

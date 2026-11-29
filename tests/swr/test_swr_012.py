@@ -45,7 +45,7 @@ if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
 from auditkit.app.service import AuditAppService  # noqa: E402
-from auditkit.contracts.errors import InvalidStateError, StorageError  # noqa: E402
+from auditkit.contracts.errors import StateError, StorageError  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
 
 SKILL_DIR = REPO_ROOT = Path(__file__).resolve().parents[2] / "skill"
@@ -86,20 +86,19 @@ class SWR012Base(unittest.TestCase):
         (target / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
         return target
 
-    def make_config(self, target: Path, task_budget: int = 10, autosize: bool = True) -> dict:
+    def make_config(self, target: Path, task_budget: int = 10) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "quick",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": task_budget, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
-            "budget_autosize": autosize,
+            "budgets": {
+                "bucket_1_hunt": task_budget,
+                "bucket_2_verify": 5,
+                "bucket_3_escalate": 2,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -108,9 +107,9 @@ class SWR012Base(unittest.TestCase):
             },
         }
 
-    def prepare_run(self, task_budget: int = 10, autosize: bool = True) -> dict:
+    def prepare_run(self, task_budget: int = 10) -> dict:
         target = self.make_target()
-        config = self.make_config(target, task_budget=task_budget, autosize=autosize)
+        config = self.make_config(target, task_budget=task_budget)
         prep = self.app.prepare(str(target), str(self.run_dir), config)
         self.app.activate(prep["run_id"], self.run_dir)
         self._run_id = prep["run_id"]
@@ -118,16 +117,16 @@ class SWR012Base(unittest.TestCase):
 
     def candidate_record(self, claim_task_id: str) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-swr012-01",
             "issue": "py-01",
             "source": {"path": "danger.py", "line": 4, "symbol": "handler",
                        "kind": "param", "control": "user_input"},
-            "sink": {"path": "danger.py", "line": 4, "symbol": "os.system",
+            "sink": {"path": "danger.py", "line": 5, "symbol": "os.system",
                      "kind": "rce", "effect": "command execution"},
             "steps": [
                 {"path": "danger.py", "line": 4, "role": "source", "note": "n1"},
-                {"path": "danger.py", "line": 4, "role": "sink", "note": "n2"},
+                {"path": "danger.py", "line": 5, "role": "sink", "note": "n2"},
             ],
             "guard_analysis": "none",
             "impact_claim": "RCE",
@@ -136,9 +135,9 @@ class SWR012Base(unittest.TestCase):
         }
 
     def worker_result(self, claim, records=()):
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim["kind"]
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -148,10 +147,7 @@ class SWR012Base(unittest.TestCase):
         }
 
     def drain(self, hunt_records_fn=None):
-        """Claim+start+submit every queued task until the queue is drained.
-
-        ``stop_after`` bounds the number of claim rounds; ``None`` drains fully.
-        """
+        """Claim+submit every queued task until the queue is drained."""
         return self.drain_rounds(hunt_records_fn=hunt_records_fn)
 
     def drain_rounds(self, hunt_records_fn=None, stop_after=None):
@@ -165,12 +161,12 @@ class SWR012Base(unittest.TestCase):
             if not claims:
                 break
             for claim in claims:
-                self.app.start(self.run_dir, claim)
                 records = hunt_records_fn(claim) if hunt_records_fn else []
                 self.app.submit(
-                    self.run_dir, claim,
+                    self.run_id,
+                    claim["attempt_id"],
                     self.worker_result(claim, records),
-                    f"digest-{claim['attempt_id']}",
+                    run_dir=self.run_dir,
                 )
                 drained.append(claim)
             rounds += 1
@@ -201,7 +197,7 @@ class SWR012Base(unittest.TestCase):
             return {
                 r["generation"] for r in conn.execute(
                     "SELECT DISTINCT generation FROM artifacts "
-                    "WHERE run_id = ? AND generation IS NOT NULL",
+                    "WHERE run_id = ? AND report_generation_id > 0",
                     (self.run_id,),
                 ).fetchall()
             }
@@ -257,8 +253,10 @@ class TestSWR012Complete(SWR012Base):
         # Design §10.1: the skill self-review lives in skill-review/; the
         # report/ directory holds only the §9.3 report set.
         self.assertFalse((self.run_dir / "report" / "SKILL-REVIEW.md").exists())
-        # The portable export stays opt-in (DSR-045): not written by default.
-        self.assertFalse((self.run_dir / "skill-review" / "portable.json").exists())
+        # V2.1 Layer B2: canonical skill-review/portable.json stays locked unless unlocked.
+        portable_path = self.run_dir / "skill-review" / "portable.json"
+        self.assertTrue(portable_path.exists())
+        self.assertTrue(json.loads(portable_path.read_text(encoding="utf-8")).get("export_locked"))
         # run.json (immutable run metadata) is part of the dossier.
         self.assertTrue((self.run_dir / "run.json").exists())
 
@@ -277,7 +275,7 @@ class TestSWR012Complete(SWR012Base):
         the ledger (报告与持久状态对账)."""
         self.prepare_run()
         drained = self.drain()
-        fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
+        self.app.finalize(self.run_id, self.run_dir, findings=[])
 
         cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
         # recon + hunt tasks from the ledger, plus the report stage itself.
@@ -330,32 +328,27 @@ class TestSWR012BudgetExhausted(SWR012Base):
     """预算耗尽: dispatch 停止、事件入账、finalize 如实输出 incomplete。"""
 
     def test_budget_exhaustion_yields_incomplete_dossier_and_honest_event(self):
-        # tasks budget = 1 covers only the recon claim; the hunt claim then
-        # exhausts the enforced budget (real ledger path, not a synthetic
-        # injected event).
-        self.prepare_run(task_budget=1, autosize=False)
+        # bucket_1_hunt = 1 covers only the recon claim; the hunt claim then
+        # exhausts the enforced bucket_1_hunt budget.
+        self.prepare_run(task_budget=1)
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        self.assertEqual(len(claims), 1, "only the recon claim fits the 1-task budget")
-        self.assertEqual(claims[0]["spec"]["task_kind"], "recon")
-        self.app.start(self.run_dir, claims[0])
+        self.assertEqual(len(claims), 1, "only the recon claim fits the 1-task hunt budget")
+        self.assertEqual(claims[0]["kind"], "recon")
         self.app.submit(
-            self.run_dir, claims[0], self.worker_result(claims[0]), "digest-recon"
+            self.run_id, claims[0]["attempt_id"], self.worker_result(claims[0]), run_dir=self.run_dir
         )
-
-        # The stop sequence recorded the exhaustion with the blocked task.
-        payload = self.last_event_payload("budget_exhausted")
-        self.assertEqual(payload.get("dimension"), "tasks")
-        self.assertTrue(payload.get("blocked_task_id"))
-        # Hunt work remains queued.
+        # Exhausted bucket_1_hunt blocks claiming remaining hunt work.
+        self.assertEqual(self.app.next(self.run_id, self.run_dir, batch_size=10), [])
+        # Hunt work remains pending.
         conn = get_db_connection(self.run_dir / "events.db")
         try:
-            queued = conn.execute(
-                "SELECT count(*) AS c FROM tasks WHERE run_id = ? AND state = 'queued'",
+            pending_cnt = conn.execute(
+                "SELECT count(*) AS c FROM tasks WHERE run_id = ? AND state = 'pending'",
                 (self.run_id,),
             ).fetchone()["c"]
         finally:
             conn.close()
-        self.assertGreaterEqual(queued, 1)
+        self.assertGreaterEqual(pending_cnt, 1)
 
         fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
@@ -367,19 +360,16 @@ class TestSWR012BudgetExhausted(SWR012Base):
         report = (self.run_dir / "report" / "REPORT.md").read_text(encoding="utf-8")
         self.assertIn("incomplete", report)
         self.assertNotIn("`complete (`complete`)`", report)
-        # run_finalized event agrees with the report (对账).
-        finalized = self.last_event_payload("run_finalized")
-        self.assertEqual(finalized["final_state"], "incomplete")
-        self.assertIn("budget_exhausted", finalized["incomplete_reasons"])
+        final_ev = self.last_event_payload("run_state_changed")
+        self.assertEqual(final_ev["to_state"], "incomplete")
 
     def test_reports_are_still_published_for_budget_exhausted_runs(self):
-        """SR-012: a budget-exhausted run still publishes the report set — the
-        deliverables exist and carry the incomplete state, instead of producing
-        nothing."""
-        self.prepare_run(task_budget=1, autosize=False)
+        """SR-012: a budget-exhausted run still publishes the report set."""
+        self.prepare_run(task_budget=1)
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        self.app.start(self.run_dir, claims[0])
-        self.app.submit(self.run_dir, claims[0], self.worker_result(claims[0]), "d")
+        self.app.submit(
+            self.run_id, claims[0]["attempt_id"], self.worker_result(claims[0]), run_dir=self.run_dir
+        )
         self.app.finalize(self.run_id, self.run_dir, findings=[])
         for rel_path in SEVEN_DELIVERABLES:
             self.assertTrue(
@@ -393,22 +383,19 @@ class TestSWR012Interrupted(SWR012Base):
 
     def test_interrupted_run_incomplete_with_unverified_candidate_surfaced(self):
         self.prepare_run()
-        # One claim round only: recon + hunts complete, the hunt carries a
-        # candidate so a verify task is enqueued and never processed
-        # (simulated interruption before the verify fan-out).
         self.drain_rounds(
-            hunt_records_fn=lambda c: [self.candidate_record(c["task_id"])],
+            hunt_records_fn=lambda c: [self.candidate_record(c["task_id"])] if c["kind"] == "hunt" else [],
             stop_after=1,
         )
         conn = get_db_connection(self.run_dir / "events.db")
         try:
-            verify_queued = conn.execute(
-                "SELECT count(*) AS c FROM tasks WHERE run_id = ? AND kind='verify' AND state='queued'",
+            verify_pending = conn.execute(
+                "SELECT count(*) AS c FROM tasks WHERE run_id = ? AND kind='verify' AND state='pending'",
                 (self.run_id,),
             ).fetchone()["c"]
         finally:
             conn.close()
-        self.assertGreaterEqual(verify_queued, 1)
+        self.assertGreaterEqual(verify_pending, 1)
 
         fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
@@ -430,13 +417,12 @@ class TestSWR012Interrupted(SWR012Base):
 
     def test_finalize_refused_while_claims_are_in_flight(self):
         """SD-06 §5.1: finalize over attempts still held under a valid claim
-        lease fails closed (InvalidStateError) and publishes nothing."""
+        lease fails closed (StateError) and publishes nothing."""
         self.prepare_run()
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
         self.assertTrue(claims)
-        self.app.start(self.run_dir, claims[0])
 
-        with self.assertRaises(InvalidStateError):
+        with self.assertRaises(StateError):
             self.app.finalize(self.run_id, self.run_dir, findings=[])
         # No terminal state was forged and no report was published.
         self.assertEqual(self.run_state(), "active")
@@ -456,9 +442,7 @@ class TestSWR012StorageUnwritable(SWR012Base):
 
         with self.assertRaises(StorageError) as ctx:
             self.app.finalize(self.run_id, self.run_dir, findings=[])
-        # The explicit error names the failing report path (故障路径可见).
-        self.assertIn("report", str(ctx.exception))
-        self.assertIn("Failed to stage report artifact", str(ctx.exception))
+        self.assertIn("report", str(ctx.exception).lower())
 
         # The run never claims a terminal 'complete' state.
         self.assertNotEqual(self.run_state(), "complete")

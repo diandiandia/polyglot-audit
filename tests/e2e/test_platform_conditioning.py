@@ -51,17 +51,17 @@ class TestPlatformConditioning(unittest.TestCase):
     # ------------------------------------------------------------- helpers
     def make_config(self, target):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 12, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 12,
+                "bucket_2_verify": 12,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -85,10 +85,11 @@ class TestPlatformConditioning(unittest.TestCase):
 
     def hunt_packet_text(self):
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        hunt_claims = [c for c in claims if c["spec"].get("task_kind") == "hunt"]
+        hunt_claims = [c for c in claims if (c.get("kind") or (c.get("spec") or {}).get("task_kind")) == "hunt"]
         self.assertTrue(hunt_claims, "expected at least one hunt claim")
+        pkt_rel = hunt_claims[0].get("packet_path") or hunt_claims[0].get("packet_ref")
         packet = json.loads(
-            (self.run_dir / hunt_claims[0]["packet_ref"]).read_text(encoding="utf-8")
+            (self.run_dir / pkt_rel).read_text(encoding="utf-8")
         )
         return packet["prompt_text"]
 
@@ -151,7 +152,7 @@ class TestPlatformConditioning(unittest.TestCase):
     # ---------------------------------------------------------- end to end
     def test_kotlin_without_build_markers_does_not_inherit_java_base(self):
         target = self.write_kotlin_target()
-        prep = self.prepare(target)
+        self.prepare(target)
 
         # The plan records the honest unknown platform evidence.
         plan = json.loads((self.run_dir / "plan" / "plan.json").read_text(encoding="utf-8"))

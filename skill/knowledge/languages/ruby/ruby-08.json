@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ruby_08",
-      "pattern": "Pathname\\.new\\('/safe/dir'\\)\\.join",
+      "pattern": "\\bPathname\\.new\\s*\\([^\\n]*\\)\\.join\\s*\\(\\s*params\\[",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ruby-08"
+      "card_id": "ruby-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

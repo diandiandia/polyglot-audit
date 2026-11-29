@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_01",
-      "pattern": "pickle\\.loads\\(untrusted_payload\\)",
+      "pattern": "\\b(?:pickle|marshal)\\.(?:loads?|Unpickler)\\s*\\(|\\bshelve\\.open\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-01"
+      "card_id": "py-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

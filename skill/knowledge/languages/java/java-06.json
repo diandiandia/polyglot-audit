@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_06",
-      "pattern": "Runtime\\.getRuntime\\(\\)\\.exec\\(",
+      "pattern": "\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\.exec\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-06"
+      "card_id": "java-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

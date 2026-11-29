@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://polyglot-audit.internal/schemas/snapshot_manifest.schema.json",
-  "description": "SWR-017 版本化数据契约；绑定 DSR-006/007/012/014。snapshot_manifest 记录：内容寻址只读快照的文件清单与 root_hash。",
+  "title": "SnapshotManifest (v2.1)",
+  "description": "SWR21-001 / SD §4.3 authoritative contract for frozen content-addressed read-only source snapshot manifests, shared mounts, exclusions, gaps, and dual denominators.",
   "type": "object",
   "required": [
     "schema_version",
@@ -10,12 +11,13 @@
     "root_hash",
     "files",
     "excluded",
+    "denominators",
     "collection_assumptions"
   ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "1.0"
+      "const": "2.1"
     },
     "snapshot_id": {
       "type": "string",
@@ -31,69 +33,224 @@
     "files": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": [
-          "path",
-          "sha256",
-          "bytes",
-          "line_count",
-          "encoding",
-          "component",
-          "language"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "type": "string",
-            "minLength": 1
-          },
-          "sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "bytes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "line_count": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "encoding": {
-            "type": "string"
-          },
-          "component": {
-            "type": "string"
-          },
-          "language": {
-            "type": "string"
-          }
-        }
+        "$ref": "#/$defs/snapshot_file"
       }
     },
     "excluded": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": [
-          "path",
-          "reason"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        }
+        "$ref": "#/$defs/excluded_entry"
       }
+    },
+    "denominators": {
+      "$ref": "#/$defs/denominators"
     },
     "collection_assumptions": {
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "mount_info": {
+      "$ref": "#/$defs/mount_info"
+    },
+    "source_control": {
+      "$ref": "#/$defs/source_control"
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/snapshot_gap"
+      }
+    },
+    "drift_detected": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "snapshot_file": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "bytes",
+        "line_count",
+        "encoding",
+        "component",
+        "language"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "line_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "is_binary": {
+          "type": "boolean"
+        },
+        "surface_class": {
+          "enum": [
+            "remote",
+            "local",
+            "internal",
+            "unknown"
+          ]
+        },
+        "framework_role": {
+          "type": "string"
+        }
+      }
+    },
+    "excluded_entry": {
+      "type": "object",
+      "required": [
+        "path",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        }
+      }
+    },
+    "denominators": {
+      "type": "object",
+      "required": [
+        "snapshot_total",
+        "plan_scoped_total"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plan_scoped_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plan_scoped_lines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "mount_info": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "fresh",
+            "reflink",
+            "hardlink",
+            "copy"
+          ]
+        },
+        "source_run_dir": {
+          "type": "string"
+        },
+        "euid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "readonly_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "source_control": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "clean",
+            "dirty",
+            "non_git",
+            "unknown"
+          ]
+        },
+        "vcs": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "snapshot_gap": {
+      "type": "object",
+      "required": [
+        "kind",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
       }
     }
   }

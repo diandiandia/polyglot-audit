@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_java_01",
-    "pattern": "ois\\.readObject\\(",
+    "pattern": "\\bObjectInputStream\\b[^\\n]*\\.readObject\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-01"
+    "card_id": "java-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_02",
-    "pattern": "ctx\\.lookup\\(userInput\\)",
+    "pattern": "^(?!.*\\b(?:isAllowed|allowlist|validate|whitelist)\\w*\\s*\\().*\\.\\s*lookup\\s*\\(\\s*(?![\\\"']java:comp/)[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-02"
+    "card_id": "java-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_03",
-    "pattern": "db\\.parse\\(stream\\)",
+    "pattern": "\\bDocumentBuilder\\b[^\\n]*\\.newDocumentBuilder\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-03"
+    "card_id": "java-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_04",
-    "pattern": "stmt\\.executeQuery\\(.*SELECT",
+    "pattern": "\\.\\s*execute(?:Query|Update)\\s*\\(\\s*\\\"[^\\\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\\"]*\\\"\\s*\\+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-04"
+    "card_id": "java-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_05",
-    "pattern": "new\\s+File\\(baseDir,\\s*entry\\.getName\\(\\)\\)",
+    "pattern": "\\bnew\\s+File\\s*\\(\\s*[^,\\n]+,\\s*\\w+\\.getName\\s*\\(\\s*\\)\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-05"
+    "card_id": "java-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_06",
-    "pattern": "Runtime\\.getRuntime\\(\\)\\.exec\\(",
+    "pattern": "\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\.exec\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-06"
+    "card_id": "java-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_07",
-    "pattern": "public\\s+class\\s+UserServlet.*private\\s+String\\s+currentUser",
+    "pattern": "\\bclass\\s+\\w+\\s+extends\\s+(?:HttpServlet|GenericServlet)\\s*\\{[^}\\n]*\\bprivate\\s+(?!static\\s+final\\b)\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-07"
+    "card_id": "java-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_08",
-    "pattern": "if\\s*\\(roleId1\\s*==\\s*roleId2\\)",
+    "pattern": "\\bif\\s*\\([^;\\n]*\\b\\w*Id\\w*\\s*[!=]=\\s*\\w*Id\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-08"
+    "card_id": "java-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_09",
-    "pattern": "Random\\s+r\\s*=\\s*new\\s+Random\\(\\);",
+    "pattern": "\\bnew\\s+Random\\s*\\(\\s*\\)\\s*;[^\\n]*\\.nextInt\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-09"
+    "card_id": "java-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_java_10",
-    "pattern": "request\\.getRequestURI\\(\\)\\.startsWith",
+    "pattern": "\\.\\s*getRequestURI\\s*\\(\\s*\\)\\.startsWith\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "java-10"
+    "card_id": "java-10",
+    "status": "active"
   }
 ]

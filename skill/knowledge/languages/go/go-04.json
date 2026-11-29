@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_04",
-      "pattern": "shortIdx\\s*:=\\s*int16\\(idx\\)",
+      "pattern": "^(?!.*(?:if\\s+[\\w.]+\\s*[<>]|math\\.)).*\\b(?:int8|int16|uint8|uint16)\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-04"
+      "card_id": "go-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

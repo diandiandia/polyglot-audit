@@ -39,17 +39,17 @@ def _long_line_target(root: Path) -> Path:
 
 def _base_config(target: Path, run_dir: Path, **extra) -> dict:
     cfg = {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "target": str(target),
         "run_dir": str(run_dir),
         "report_language": "en",
-        "profile": "standard",
+        "coverage_strategy": "exhaustive",
         "scope": {"include": ["*.py"], "exclude": []},
-        "budgets": [{
-            "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-            "limit": 500, "settled": 0, "reserved": 0, "unit": "tasks",
-            "availability": "exact",
-        }],
+        "budgets": {
+            "bucket_1_hunt": 500,
+            "bucket_2_verify": 500,
+            "bucket_3_escalate": 0,
+        },
         "safety_acceptance": {
             "allow_unverified_execution": False,
             "allow_unverified_network": False,
@@ -79,21 +79,28 @@ class TestContinuationBatching(unittest.TestCase):
         self.app.activate(prep["run_id"], run_dir)
 
         # Drive one overflow-producing packet publish through the service:
-        # claim the unit and let the packet builder overflow, then let the
-        # continuation enqueue path run (real pipeline, not mocks).
+        # drain recon first if queued, then claim hunt and let the packet builder
+        # overflow and enqueue batched continuations (real pipeline, not mocks).
         conn = get_db_connection(run_dir / "events.db")
         claim = self.app.next(prep["run_id"], run_dir, batch_size=1)[0]
-        self.app.start(run_dir, claim)
-        # The submit path publishes the packet, records overflow and
-        # enqueues batched continuations before the result lands.
-        from auditkit.contracts.errors import InvalidInputError
+        while claim.get("kind") == "recon":
+            self.app.submit(
+                prep["run_id"],
+                claim["attempt_id"],
+                {"schema_version": "2.1", "task_id": claim["task_id"],
+                 "attempt_id": claim["attempt_id"], "kind": "recon",
+                 "coverage": [], "records": [], "overflow": []},
+                run_dir=run_dir,
+            )
+            claim = self.app.next(prep["run_id"], run_dir, batch_size=1)[0]
         try:
             self.app.submit(
-                run_dir, claim,
-                {"schema_version": "1.0", "task_id": claim["task_id"],
+                prep["run_id"],
+                claim["attempt_id"],
+                {"schema_version": "2.1", "task_id": claim["task_id"],
                  "attempt_id": claim["attempt_id"], "kind": "hunt",
                  "coverage": [], "records": [], "overflow": []},
-                "digest-cont",
+                run_dir=run_dir,
             )
         except InvalidInputError:
             pass  # a packet_overflow result may bounce once; the point is the enqueues
@@ -129,8 +136,8 @@ class TestContinuationBatching(unittest.TestCase):
         # No honest-drop event fired: the cap never engaged.
         conn = get_db_connection(run_dir / "events.db")
         drops = conn.execute(
-            "SELECT count(*) AS c FROM events WHERE event_type='packet_overflow' "
-            "AND payload_json LIKE '%depth cap%'"
+            "SELECT count(*) AS c FROM events WHERE event_type='analysis_gap_recorded' "
+            "AND payload_json LIKE '%packet_overflow%' AND payload_json LIKE '%depth cap%'"
         ).fetchone()["c"]
         conn.close()
         self.assertEqual(drops, 0)
@@ -146,12 +153,12 @@ class TestContinuationBatching(unittest.TestCase):
         init_database(run_dir / "events.db")
         # Operator pins the cap to 1 via run config (fault-injection shape).
         (run_dir / "config.json").write_text(json.dumps({
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "packet_continuation_max_depth": 1,
         }), encoding="utf-8")
         (run_dir / "snapshot").mkdir()
         (run_dir / "snapshot" / "manifest.json").write_text(json.dumps({
-            "schema_version": "1.0", "snapshot_id": "snp-t", "hash_algorithm": "sha256",
+            "schema_version": "2.1", "snapshot_id": "snp-t", "hash_algorithm": "sha256",
             "root_hash": "x", "files": [
                 {"path": "a.py", "sha256": "y", "bytes": 10, "line_count": 1},
             ],
@@ -162,7 +169,7 @@ class TestContinuationBatching(unittest.TestCase):
         conn.execute(
             "INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, "
             "knowledge_version, config_ref, revision, created_at, updated_at) "
-            "VALUES ('run-t', 'snp-t', 'active', '1.0', ?, '1.0', 'config.json', 1, "
+            "VALUES ('run-t', 'snp-t', 'active', '2.1', ?, '2.1', 'config.json', 1, "
             "datetime('now'), datetime('now'))",
             (self.app._read_skill_version(),),
         )
@@ -175,8 +182,8 @@ class TestContinuationBatching(unittest.TestCase):
             [{"path": "a.py", "line_start": 1, "line_end": 5}],
         )
         dropped = conn.execute(
-            "SELECT count(*) AS c FROM events WHERE event_type='packet_overflow' "
-            "AND payload_json LIKE '%depth cap%'"
+            "SELECT count(*) AS c FROM events WHERE event_type='analysis_gap_recorded' "
+            "AND payload_json LIKE '%packet_overflow%' AND payload_json LIKE '%depth cap%'"
         ).fetchone()["c"]
         enqueued = conn.execute(
             "SELECT count(*) AS c FROM tasks WHERE task_key LIKE 'cont:%'"

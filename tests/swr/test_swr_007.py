@@ -221,7 +221,6 @@ class TestSWR007(unittest.TestCase):
         self.assertIn("budget", budget_gaps[0]["reason"])
 
     def test_overflow_per_kind_records_lower_bound(self):
-        parser = HuntResultParser(max_records_per_kind=2)
         records = [
             _candidate_record(f"cand-{i}", f"s{i}.py", f"k{i}.py") for i in range(4)
         ]
@@ -233,9 +232,6 @@ class TestSWR007(unittest.TestCase):
         candidates, frontiers, probes, overflows = HuntResultParser(
             max_records_per_kind=2
         ).parse_worker_payload({"records": records}, "task-ov")
-        candidates, frontiers, probes, overflows = (
-            candidates, frontiers, probes, overflows
-        )
         self.assertEqual(len(candidates), 2)
         self.assertEqual(len(frontiers), 1)
         cand_overflow = [o for o in overflows if o["dimension"] == "candidate"]

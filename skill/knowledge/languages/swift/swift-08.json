@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_08",
-      "pattern": "try\\?\\s+JSONDecoder\\(\\)\\.decode\\(",
+      "pattern": "\\btry\\?\\s+JSONDecoder\\s*\\(\\s*\\)\\.decode\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-08"
+      "card_id": "swift-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_10",
-      "pattern": "request\\.getRequestURI\\(\\)\\.startsWith",
+      "pattern": "\\.\\s*getRequestURI\\s*\\(\\s*\\)\\.startsWith\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-10"
+      "card_id": "java-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

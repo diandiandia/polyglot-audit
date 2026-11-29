@@ -7,7 +7,7 @@ Covers:
 - DSR-055: tightened boundary matching (exact basename or stem + extension
   family), os.system/popen script-call patterns, unmatched declarations left
   as explicit gaps.
-- DSR-056: profile strategies quick/standard/deep with tier + disposition
+- V2.1: exhaustive/tiered coverage strategies with tier + disposition
   fields and deterministic output.
 - DSR-057: per-language signals.json loading, hit-cap counting and scan
   error (read failure) counting.
@@ -133,7 +133,7 @@ class TestSlicer(unittest.TestCase):
             "a.py": [{"kind": "sink", "strength": 3, "line": 1}],
             "b.py": [],
         }
-        planner = UnitPlanner("snp-x", profile="deep")
+        planner = UnitPlanner("snp-x")
         u1 = planner.create_units(files, signals, [])
         u2 = planner.create_units(list(reversed(files)), signals, [])
         self.assertEqual([u["unit_id"] for u in u1], [u["unit_id"] for u in u2])
@@ -141,7 +141,7 @@ class TestSlicer(unittest.TestCase):
 
 
 class TestProfiles(unittest.TestCase):
-    """DSR-056: quick/standard/deep planning strategies with dispositions."""
+    """V2.1 coverage strategies (exhaustive / tiered) with dispositions."""
 
     def setUp(self):
         self.files = [
@@ -172,35 +172,37 @@ class TestProfiles(unittest.TestCase):
         out = {}
         for u in units:
             self.assertIn(u["tier"], ("T1", "T2", "T3", "T4"))
-            self.assertIn(u["disposition"], ("analyze", "triage_only", "inventory_only"))
-            out.setdefault(u["disposition"], set()).add(u["ranges"][0]["path"])
+            self.assertIn(u["disposition"], ("deep_audit", "triage_batch", "inventory_only"))
+            for r in u["ranges"]:
+                out.setdefault(u["disposition"], set()).add(r["path"])
         return out
 
     def _all_paths_by_disposition(self, units):
         buckets = self._paths_by_disposition(units)
         return buckets
 
-    def test_full_coverage_all_profiles_analyze_every_tier(self):
-        """DA-10: audit is full coverage -- every profile plans EVERY tier
-        as analyze (the old quick/standard/deep disposition gating is
-        retired); the tier only orders dispatch priority."""
-        for profile in ("quick", "standard", "deep"):
-            units = UnitPlanner("snp-x", profile=profile).create_units(
-                self.files, self.signals, []
-            )
-            buckets = self._paths_by_disposition(units)
-            self.assertEqual(
-                buckets.get("analyze"),
-                {"t1.py", "t2.py", "t3.py", "t4.py"},
-                f"profile {profile} must plan all tiers as analyze",
-            )
-            self.assertNotIn("triage_only", buckets)
-            self.assertNotIn("inventory_only", buckets)
+    def test_exhaustive_analyzes_every_tier(self):
+        """V2.1 exhaustive plans all T1..T4 tiers as deep_audit; tiered separates T3/T4."""
+        units = UnitPlanner("snp-x").create_units(self.files, self.signals, [])
+        buckets = self._paths_by_disposition(units)
+        self.assertEqual(
+            buckets.get("deep_audit"),
+            {"t1.py", "t2.py", "t3.py", "t4.py"},
+            "exhaustive must plan all tiers as deep_audit",
+        )
+        self.assertNotIn("triage_batch", buckets)
+        self.assertNotIn("inventory_only", buckets)
+
+        tiered_units = UnitPlanner("snp-x", strategy="tiered").create_units(
+            self.files, self.signals, []
+        )
+        tiered_buckets = self._paths_by_disposition(tiered_units)
+        self.assertEqual(tiered_buckets.get("deep_audit"), {"t1.py", "t2.py"})
+        self.assertEqual(tiered_buckets.get("triage_batch"), {"t3.py"})
+        self.assertEqual(tiered_buckets.get("inventory_only"), {"t4.py"})
 
     def test_surface_class_derived_from_entry_signals(self):
-        """DA-11: surface_class follows the unit's entry-signal ids --
-        src_http* -> remote, other src_* -> local, none -> internal. It is
-        an ordering/labeling dimension, never a coverage filter."""
+        """DA-11: surface_class follows the unit's entry-signal ids (src_http* -> remote, cli/env -> local)."""
         signals = {
             "t1.py": [{"kind": "source", "strength": 3, "line": 1,
                        "signal_id": "src_http_input"},
@@ -210,11 +212,11 @@ class TestProfiles(unittest.TestCase):
             # t3.py: no signals at all (internal)
         }
         files = [
-            {"path": p, "sha256": i * "0" + str(i), "line_count": 5,
+            {"path": p, "sha256": i * "0" + str(i), "line_count": 5, "bytes": 120,
              "language": "python", "component": "app"}
             for i, p in enumerate(("t1.py", "t2.py", "t3.py"), start=1)
         ]
-        units = UnitPlanner("snp-x").create_units(files, signals, [])
+        units = UnitPlanner("snp-x").create_units(files, signals, [], coalesce=False)
         surface = {}
         for u in units:
             path = u["ranges"][0]["path"]
@@ -223,15 +225,15 @@ class TestProfiles(unittest.TestCase):
         self.assertEqual(surface.get("local"), {"t2.py"})
         self.assertEqual(surface.get("internal"), {"t3.py"})
 
-    def test_profile_output_deterministic(self):
-        planner = UnitPlanner("snp-x", profile="deep")
+    def test_output_deterministic(self):
+        planner = UnitPlanner("snp-x")
         u1 = planner.create_units(self.files, self.signals, [])
         u2 = planner.create_units(self.files, self.signals, [])
         self.assertEqual(u1, u2)
 
-    def test_unknown_profile_rejected(self):
+    def test_unknown_strategy_rejected(self):
         with self.assertRaises(ValueError):
-            UnitPlanner("snp-x", profile="yolo")
+            UnitPlanner("snp-x", strategy="yolo")
 
 
 class TestBoundaryMatching(unittest.TestCase):

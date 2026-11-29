@@ -57,7 +57,7 @@ CONTENTS = {
 }
 
 
-def _envelope(coverage, schema_version="1.0", kind="hunt"):
+def _envelope(coverage, schema_version="2.1", kind="hunt"):
     """Build a minimal worker_result envelope for schema validation."""
     envelope = {
         "task_id": "task-example-0001",
@@ -288,7 +288,7 @@ class TestCoverageSchemaRejections(unittest.TestCase):
         self.assertIn("coverage", joined)
         self.assertIn("ranges", joined)
         self.assertIn("path", joined)
-        self.assertIn("#/coverage/0", joined)
+        self.assertIn("$.coverage[0]", joined)
 
     def test_envelope_missing_schema_version_rejected_with_field_path(self):
         errors = self.validator.validate(_envelope(self._coverage([]), schema_version=None))
@@ -302,7 +302,7 @@ class TestCoverageSchemaRejections(unittest.TestCase):
         )
         self.assertTrue(errors, "coverage entry without unit_id must be rejected (L-06)")
         joined = " | ".join(f"{e.path}: {e.message}" for e in errors)
-        self.assertIn("#/coverage/0", joined)
+        self.assertIn("$.coverage[0]", joined)
         self.assertIn("unit_id", joined)
 
     def test_range_with_non_integer_line_bounds_rejected_with_field_path(self):
@@ -362,10 +362,10 @@ class TestOversizedAndOddUnitPackets(unittest.TestCase):
         self.assertEqual(overflow["dimension"], "packet_capacity")
         self.assertGreaterEqual(overflow["estimated_count"], 1)
         self.assertTrue(overflow["reason"])
-        # Existing gap semantics: the oversized block is excluded and the gap
-        # is explicit — the packet is still published (no silent truncation,
-        # no fabricated partial block). Pagination is RUN-LESSONS O-05.
-        self.assertNotIn("<untrusted_code", packet["prompt_text"])
+        # V2.1 (SWR21-018): huge single block never sends an empty packet — emits chunk 1 + parallel continuations.
+        self.assertIn("<untrusted_code", packet["prompt_text"])
+        self.assertIn("[partial chunk 1/", packet["prompt_text"])
+        self.assertTrue(overflow.get("continuations"))
         self.assertIsInstance(packet["packet_digest"], str)
 
     def test_ranges_as_bare_string_is_rendered_verbatim(self):

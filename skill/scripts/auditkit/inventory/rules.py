@@ -141,73 +141,52 @@ class ExclusionRules:
         )
 
     def evaluate(self, relpath: str) -> Tuple[bool, str]:
-        """Determine if a file should be excluded and provide the reason.
+        """Determine whether a file is excluded (`(True, reason)` or `(False, '')`).
 
-        Returns: (is_excluded, reason)
-
-        Include scope semantics (SR-004 / SD-03, L-13 / O-10):
-
-        - ``user_includes`` empty: no narrowing — every file walks the default
-          exclusion chain (historical behavior, unchanged).
-        - ``user_includes`` == ``["*"]``: the legacy universal include — every
-          file is short-circuited straight to "included", ahead of all other
-          rules (historical behavior, unchanged; not a narrowing filter).
-        - ``user_includes`` otherwise non-empty: a POSITIVE filter. A regular
-          file matching none of the patterns is excluded immediately with
-          "Outside user include scope" and never reaches the directory /
-          binary / test rules (after an explicit narrowing those rules are
-          irrelevant to the rest of the tree). A file matching an include
-          still walks the exclusion chain below — matching an include never
-          exempts a file from explicit user excludes or default rules.
-
-        Requirements: SWR-004(纳入/排除带原因) / DSR-054(默认排除规则).
+        V2.1 rule (SWR21-007): hygiene exclusions (VCS metadata, build/dependency
+        directories, binary/archive/minified assets) ALWAYS take priority over
+        `user_includes` so `.git/` or compiled binaries never slip into snapshots
+        or units even when explicitly listed in `include`.
         """
-        include_active = bool(self.user_includes) and self.user_includes != self.UNIVERSAL_INCLUDE
+        excluded, _rule, reason = self.evaluate_with_rule(relpath)
+        return excluded, reason
 
-        # 1. Positive include scope (narrowing filter)
-        if include_active:
-            if not self._matches_include(relpath):
-                return True, "Outside user include scope"
-            # Matched an include: fall through — the exclusion chain below
-            # still applies (an include is not an exemption).
-        # ``user_includes == ["*"]`` is the explicit "everything is in scope"
-        # spelling: it narrows nothing and the file walks the exclusion chain
-        # below like any other file. (RUN-LESSONS: two real-target run series
-        # ran with the universal include while it still short-circuited past
-        # this chain -- VCS internals and compiled binaries shipped into the
-        # inventory (~200 decode-failure gaps per run), poisoned signal caps,
-        # and spawned junk units. Hygiene exclusions are not content
-        # preferences; include scope never overrides them.)
+    def evaluate_with_rule(self, relpath: str) -> Tuple[bool, str, str]:
+        """Return `(is_excluded, rule_id, reason)` satisfying G0 explicit exclusion accounting."""
+        parts = relpath.replace("\\", "/").split("/")
+        basename = parts[-1] if parts else ""
+        _, ext = os.path.splitext(basename)
+        ext_lower = ext.lower()
+
+        # 1. Non-overridable hygiene rules (VCS / build artifacts / binaries / minified)
+        for part in parts[:-1]:
+            if part in (".git", ".hg", ".svn"):
+                return True, "hygiene_vcs", f"Inside excluded directory: {part}"
+            if part in DEFAULT_EXCLUDED_DIRS:
+                return True, "hygiene_build", f"Inside excluded directory: {part}"
+
+        if ext_lower in ARCHIVE_EXTENSIONS:
+            return True, "hygiene_archive", f"Excluded archive extension: {ext}"
+        if ext_lower in DEFAULT_EXCLUDED_EXTENSIONS:
+            return True, "hygiene_binary", f"Excluded binary/media extension: {ext}"
+        if basename.endswith(".min.js") or basename.endswith(".min.css"):
+            return True, "hygiene_minified", "Excluded minified bundle"
 
         # 2. User exclude rule
         for pattern in self.user_excludes:
-            if fnmatch.fnmatch(relpath, pattern) or fnmatch.fnmatch(os.path.basename(relpath), pattern):
-                return True, f"Matched user exclude pattern: {pattern}"
+            if fnmatch.fnmatch(relpath, pattern) or fnmatch.fnmatch(basename, pattern):
+                return True, "user_exclude", f"Matched user exclude pattern: {pattern}"
 
-        # 3. Directory check
-        parts = relpath.split("/")
-        for part in parts[:-1]:
-            if part in DEFAULT_EXCLUDED_DIRS:
-                return True, f"Inside excluded directory: {part}"
+        # 3. Positive include scope (narrowing filter)
+        include_active = bool(self.user_includes) and self.user_includes != self.UNIVERSAL_INCLUDE
+        if include_active and not self._matches_include(relpath):
+            return True, "outside_include_scope", "Outside user include scope"
 
-        # 4. Extension check (archives classified separately, DSR-054)
-        basename = parts[-1]
-        _, ext = os.path.splitext(basename)
-        ext_lower = ext.lower()
-        if ext_lower in ARCHIVE_EXTENSIONS:
-            return True, f"Excluded archive extension: {ext}"
-        if ext_lower in DEFAULT_EXCLUDED_EXTENSIONS:
-            return True, f"Excluded binary/media extension: {ext}"
-
-        # 5. Minified file check
-        if basename.endswith(".min.js") or basename.endswith(".min.css"):
-            return True, "Excluded minified bundle"
-
-        # 6. Test directory/file check (if tests not explicitly included)
+        # 4. Test directory/file check (unless explicitly included)
         if not self.include_tests:
             for part in parts[:-1]:
                 if part.lower() in ("test", "tests", "spec", "specs"):
-                    return True, f"Default excluded test directory: {part}"
+                    return True, "hygiene_test", f"Default excluded test directory: {part}"
             if (
                 basename.startswith("test_")
                 or basename.endswith("_test.go")
@@ -216,9 +195,9 @@ class ExclusionRules:
                 or basename.endswith(".spec.js")
                 or basename.endswith(".spec.ts")
             ):
-                return True, f"Default excluded test file: {basename}"
+                return True, "hygiene_test", f"Default excluded test file: {basename}"
 
-        return False, ""
+        return False, "", ""
 
 
 def classify_exclusion_reason(reason: str) -> str:

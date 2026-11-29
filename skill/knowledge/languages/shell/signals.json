@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_shell_01",
-    "pattern": "rm\\s+-rf\\s+\\$UNQUOTED_DIR_PATH",
+    "pattern": "\\brm\\s+-rf\\s+\\$[A-Z_][A-Z0-9_]*\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-01"
+    "card_id": "shell-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_02",
-    "pattern": "eval\\s+\\\"\\$user_cmd_input\\\"",
+    "pattern": "\\beval\\s+\\\"\\$[A-Za-z_]\\w*\\\"",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-02"
+    "card_id": "shell-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_03",
-    "pattern": "cat\\s+\\$user_file_param",
+    "pattern": "\\bcat\\s+\\$[A-Za-z_]\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-03"
+    "card_id": "shell-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_04",
-    "pattern": "tmpfile=\\\"/tmp/test\\.\\$\\$\\\"",
+    "pattern": "/tmp/[^\\\"\\s]*\\$\\$",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-04"
+    "card_id": "shell-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_05",
-    "pattern": "cleanup_script_unqualified",
+    "pattern": "^(?!.*\\bPATH=)\\s*sudo\\s+[a-z][a-z0-9_-]*(?:\\s|$)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-05"
+    "card_id": "shell-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_06",
-    "pattern": "sha256sum\\s+-c\\s+hash\\.txt;\\s*install_package\\.sh",
+    "pattern": "^(?!.*\\bset\\s+-[A-Za-z]*e).*\\bsha(?:256|512)sum\\s+-c\\s+[^;\\n]+;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-06"
+    "card_id": "shell-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_07",
-    "pattern": "declare\\s+-n\\s+ref=\\\"\\$user_input\\\"",
+    "pattern": "\\bdeclare\\s+-n\\s+\\w+=\\\"\\$\\w+\\\"",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-07"
+    "card_id": "shell-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_08",
-    "pattern": "curl\\s+-H\\s+\\\"Authorization:\\s+\\$TOKEN\\\"",
+    "pattern": "\\bcurl\\s+-H\\s+\\\"Authorization:\\s+\\$\\w+\\\"",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-08"
+    "card_id": "shell-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_09",
-    "pattern": "rm\\s+-rf\\s+\\\"\\$UNCHECKED_DEST/\\\"\\*",
+    "pattern": "\\brm\\s+-rf\\s+\\\"\\$\\w+/\\\"\\s*\\*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-09"
+    "card_id": "shell-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_shell_10",
-    "pattern": "ssh\\s+remote\\s+\\\"rm\\s+-f\\s+\\$filename\\\"",
+    "pattern": "\\bssh\\s+\\w+\\s+\\\"rm\\s+-f\\s+\\$\\w+\\\"",
     "kind": "sink",
     "strength": 3,
-    "card_id": "shell-10"
+    "card_id": "shell-10",
+    "status": "active"
   }
 ]

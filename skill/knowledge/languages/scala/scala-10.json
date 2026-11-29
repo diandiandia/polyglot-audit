@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_10",
-      "pattern": "case\\s+class\\s+UserCredentials\\(",
+      "pattern": "^(?!.*\\boverride\\s+def\\s+toString\\b).*\\bcase\\s+class\\s+\\w+\\s*\\([^)]*\\b(?:pass(?:word)?|secret|token|key)\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-10"
+      "card_id": "scala-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

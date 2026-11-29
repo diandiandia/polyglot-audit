@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_06",
-      "pattern": "Vec::with_capacity\\(remote_size\\)",
+      "pattern": "^(?!.*\\bif\\s+[^;{]*>).*\\bVec::with_capacity\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-06"
+      "card_id": "rust-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

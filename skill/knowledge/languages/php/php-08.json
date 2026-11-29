@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_php_08",
-      "pattern": "md5\\(\\$password\\)",
+      "pattern": "\\bmd5\\s*\\(\\s*\\$\\w*(?:pass|pwd|secret|token)\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "php-08"
+      "card_id": "php-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

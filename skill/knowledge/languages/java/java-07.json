@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_07",
-      "pattern": "public\\s+class\\s+UserServlet.*private\\s+String\\s+currentUser",
+      "pattern": "\\bclass\\s+\\w+\\s+extends\\s+(?:HttpServlet|GenericServlet)\\s*\\{[^}\\n]*\\bprivate\\s+(?!static\\s+final\\b)\\w+",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-07"
+      "card_id": "java-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

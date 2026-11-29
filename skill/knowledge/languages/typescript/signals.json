@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_ts_01",
-    "pattern": "req\\.body\\s+as\\s+UserProfile",
+    "pattern": "\\breq\\.(?:body|query|params)\\s+as\\s+[A-Z]\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-01"
+    "card_id": "ts-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_02",
-    "pattern": "const\\s+user:\\s*any\\s*=",
+    "pattern": ":\\s*any\\s*=\\s*JSON\\.parse\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-02"
+    "card_id": "ts-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_03",
-    "pattern": "function\\s+isAdmin.*x\\s+is\\s+Admin\\s*\\{\\s*return\\s+true;",
+    "pattern": "\\bfunction\\s+\\w+\\s*\\([^)]*\\)\\s*:\\s*\\w+\\s+is\\s+\\w+\\s*\\{\\s*return\\s+true;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-03"
+    "card_id": "ts-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_04",
-    "pattern": "map\\[userKey\\]\\s*=\\s*value",
+    "pattern": "\\bRecord<\\s*string\\s*,\\s*any\\s*>[^\\n]*\\[\\w+\\]\\s*=",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-04"
+    "card_id": "ts-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_05",
-    "pattern": "enum\\s+Role\\s*\\{.*User\\s*=\\s*1",
+    "pattern": "\\benum\\s+\\w+\\s*\\{[^}]*=\\s*1\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-05"
+    "card_id": "ts-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_06",
-    "pattern": "@ValidateRole\\s+userRole",
+    "pattern": "^(?!.*(?:reflect-metadata|ValidationPipe)).*@(?:Validate|Auth|Role|Guard)\\w*\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-06"
+    "card_id": "ts-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_07",
-    "pattern": "verifyPermissions\\(req\\);\\s*next\\(\\);",
+    "pattern": "(?<!await\\s)\\b(?:verify|check|auth)\\w*\\s*\\([^)]*\\)\\s*;\\s*next\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-07"
+    "card_id": "ts-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_08",
-    "pattern": "function\\s+get\\(id:\\s*string\\):\\s*User",
+    "pattern": "\\bfunction\\s+\\w+\\s*\\([^)]*\\)\\s*:\\s*(?!.*\\bundefined\\b)\\w+\\s*\\{[^}\\n]*\\[\\w+\\]\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-08"
+    "card_id": "ts-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_09",
-    "pattern": "class\\s+Secret\\s*\\{\\s*private\\s+key",
+    "pattern": "\\bclass\\s+\\w+\\s*\\{\\s*private\\s+\\w+\\s*:",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-09"
+    "card_id": "ts-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_ts_10",
-    "pattern": "JSON\\.parse\\(jsonPayload\\)\\.id",
+    "pattern": "^(?!.*\\bJSONBig\\.parse\\b).*\\bJSON\\.parse\\s*\\([^)\\n]+\\)\\.\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "ts-10"
+    "card_id": "ts-10",
+    "status": "active"
   }
 ]

@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_02",
-      "pattern": "NSKeyedUnarchiver\\.unarchiveObject\\(",
+      "pattern": "\\bNSKeyedUnarchiver\\.unarchiveObject\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-02"
+      "card_id": "swift-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_04",
-      "pattern": "Process\\.Start\\(.*UseShellExecute",
+      "pattern": "\\bProcess\\.Start\\s*\\([^\\n]*UseShellExecute\\s*=\\s*true",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-04"
+      "card_id": "csharp-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

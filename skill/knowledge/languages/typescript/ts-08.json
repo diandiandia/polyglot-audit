@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_08",
-      "pattern": "function\\s+get\\(id:\\s*string\\):\\s*User",
+      "pattern": "\\bfunction\\s+\\w+\\s*\\([^)]*\\)\\s*:\\s*(?!.*\\bundefined\\b)\\w+\\s*\\{[^}\\n]*\\[\\w+\\]\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-08"
+      "card_id": "ts-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

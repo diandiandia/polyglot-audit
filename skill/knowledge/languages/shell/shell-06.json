@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_06",
-      "pattern": "sha256sum\\s+-c\\s+hash\\.txt;\\s*install_package\\.sh",
+      "pattern": "^(?!.*\\bset\\s+-[A-Za-z]*e).*\\bsha(?:256|512)sum\\s+-c\\s+[^;\\n]+;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-06"
+      "card_id": "shell-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

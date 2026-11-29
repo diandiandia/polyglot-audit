@@ -1,68 +1,55 @@
-"""Gate checking framework (G0 through G4) for polyglot-audit.
+"""Uniform programmatic G0-G4 gate framework for polyglot-audit v2.1.
 
-Implements DSR-022 / DSR-026 / DSR-036 / DSR-051 / DSR-073 / DSR-076:
-- G0: Snapshot, Inventory, Plan completeness
-- G1: Units, Overflow, and Incomplete accounting
-- G2: Dispatch reconciliation (submitted vs dispatched tasks) and finding semantic integrity
-- G3: Findings semantic validation pass accounting and report/ledger reconciliation
-- G4: Revision/artifact consistency and export sanitization
-- Every gate and check can be pass / fail / not_applicable; a not_applicable
-  result always requires an explicit reason (DSR-022).
-- Typed dataclass interface (DSR-073) serialized via to_dict().
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.2, §5.3 and SWR21-005:
+- `GateEngine.evaluate(run_id, gate, ctx) -> GateVerdict` evaluates G0..G4 uniformly.
+- Every gate and check returns `pass | fail | not_applicable`; `not_applicable`
+  must always carry an explicit non-empty reason.
+- G0 checks three-root isolation, snapshot root hash/mount, exclusion rules/reasons,
+  explicit coverage strategy, dual denominators, and three-bucket budget consistency.
+- G1 reconciles `plan_scoped_total` original units (excluding `cont:` continuations)
+  and blocks `complete` when unexamined gaps/overflows remain.
+- G2 enforces Verify conservation (`verified_done + quarantined + unverified_on_halt == total`),
+  finding semantic integrity, E2 strong anchors, E3 ProveRecord requirement, and
+  High/Critical second-opinion completion.
+- G3 enforces same-generation report/DB reconciliation and forbids `complete` after `salvaging`.
+- G4 enforces Layer B1 secret-literal sanitization and mandatory Layer B2 `portable.json`
+  zero-free-text / zero-private-id / nullable-metric compliance.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-026  G0~G4 可程序化检查：记录完整性而非证明安全；not_applicable 必须有理由
-#   绑定实现: DSR-022
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.semantic_validator import semantic_check
 from auditkit.contracts.types import GateCheckData, GateResultData
 
 GATE_STATUSES = ("pass", "fail", "not_applicable")
+VALID_GATES = ("G0", "G1", "G2", "G3", "G4")
 
 
 @dataclass
 class GateCheck:
-    """Single check inside a gate result.
-
-    Requirements: SWR-026(检查三态可定位) / DSR-022(N/A须有理由)
-    """
+    """Single programmatic check within a gate evaluation."""
 
     check_id: str
     name: str
-    status: str  # "pass", "fail", "not_applicable"
+    status: str
     message: str
     evidence_ref: Optional[str] = None
 
     def __post_init__(self) -> None:
-        """Enforce the status enum and the N/A-requires-reason rule.
-
-        Requirements: SWR-026(support) / DSR-022(N/A必带理由)
-        """
         if self.status not in GATE_STATUSES:
             raise InvalidInputError(
-                f"Gate check '{self.check_id}' has invalid status '{self.status}'; "
-                f"must be one of {list(GATE_STATUSES)}"
+                f"Gate check '{self.check_id}' has invalid status '{self.status}'; must be one of {list(GATE_STATUSES)}"
             )
         if self.status == "not_applicable" and not (self.message or "").strip():
             raise InvalidInputError(
-                f"Gate check '{self.check_id}' is not_applicable: a reason (message) is required (DSR-022)"
+                f"Gate check '{self.check_id}' is not_applicable and must provide a reason in message"
             )
 
     def to_dict(self) -> GateCheckData:
-        """Serialize the check to the gate_result contract shape.
-
-        Requirements: SWR-025(类型化序列化,support) / DSR-073(support)
-        """
         d: GateCheckData = {
             "check_id": self.check_id,
             "name": self.name,
@@ -75,41 +62,32 @@ class GateCheck:
 
 
 @dataclass
-class GateResult:
-    """Aggregated gate result.
+class GateVerdict:
+    """Aggregated result of evaluating one gate (G0..G4)."""
 
-    Requirements: SWR-026(门禁结果完整性) / DSR-022(可定位,N/A理由)
-    """
-
-    gate_id: str  # G0, G1, G2, G3, G4
-    status: str   # pass, fail, not_applicable
+    gate_id: str
+    status: str
     checks: List[GateCheck] = field(default_factory=list)
     revision: int = 0
     reason: Optional[str] = None
+    evidence_refs: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        """Enforce the status enum and the N/A-requires-reason rule.
-
-        Requirements: SWR-026(support) / DSR-022(N/A必带理由)
-        """
+        if self.gate_id not in VALID_GATES:
+            raise InvalidInputError(f"Unknown gate '{self.gate_id}'; must be one of {list(VALID_GATES)}")
         if self.status not in GATE_STATUSES:
             raise InvalidInputError(
-                f"Gate '{self.gate_id}' has invalid status '{self.status}'; "
-                f"must be one of {list(GATE_STATUSES)}"
+                f"Gate '{self.gate_id}' has invalid status '{self.status}'; must be one of {list(GATE_STATUSES)}"
             )
-        # DSR-022: N/A must always carry an explicit reason.
         if self.status == "not_applicable" and not (self.reason or "").strip():
             raise InvalidInputError(
-                f"Gate '{self.gate_id}' is not_applicable: an explicit reason is required (DSR-022)"
+                f"Gate '{self.gate_id}' is not_applicable and must carry an explicit non-empty reason"
             )
+        if not self.evidence_refs:
+            self.evidence_refs = [c.evidence_ref for c in self.checks if c.evidence_ref]
 
     def to_dict(self) -> GateResultData:
-        """Serialize the gate result with all child checks.
-
-        Requirements: SWR-025(类型化序列化,support) / DSR-073(support)
-        """
         d: GateResultData = {
-            "schema_version": "1.0",
             "gate_id": self.gate_id,
             "status": self.status,
             "checks": [c.to_dict() for c in self.checks],
@@ -117,45 +95,432 @@ class GateResult:
         }
         if self.reason:
             d["reason"] = self.reason
+        if self.evidence_refs:
+            d["evidence_refs"] = list(self.evidence_refs)
         return d
 
 
-class GateEvaluator:
-    """Evaluates gates G0 through G4 against run state.
+GateResult = GateVerdict
 
-    Requirements: SWR-026(G0~G4可程序化检查) / DSR-022(可复用检查框架)
-    """
+
+def _is_continuation_unit(unit: Dict[str, Any]) -> bool:
+    uid = str(unit.get("unit_id") or "")
+    return (
+        uid.startswith("cont:")
+        or unit.get("batch_kind") == "continuation"
+        or bool(unit.get("parent_unit_id"))
+    )
+
+
+class GateEngine:
+    """Programmatic G0-G4 gate evaluator returning uniform `GateVerdict` instances."""
+
+    def evaluate(self, run_id: str, gate: str, ctx: Dict[str, Any]) -> GateVerdict:
+        """Evaluate gate `G0..G4` for `run_id` using structured context `ctx`."""
+        if gate not in VALID_GATES:
+            raise InvalidInputError(f"Invalid gate '{gate}'; expected one of {list(VALID_GATES)}")
+        revision = int(ctx.get("revision", 0))
+        if gate == "G0":
+            return self._eval_g0(run_id, ctx, revision)
+        if gate == "G1":
+            return self._eval_g1(run_id, ctx, revision)
+        if gate == "G2":
+            return self._eval_g2(run_id, ctx, revision)
+        if gate == "G3":
+            return self._eval_g3(run_id, ctx, revision)
+        return self._eval_g4(run_id, ctx, revision)
+
+    def _eval_g0(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
+        checks: List[GateCheck] = []
+        manifest = ctx.get("manifest")
+        plan = ctx.get("plan")
+        three_roots_ok = ctx.get("three_roots_verified", True)
+
+        if three_roots_ok:
+            checks.append(GateCheck("G0-0", "Three-Root Isolation", "pass", "Run dir isolated from target and skill", run_id))
+        else:
+            checks.append(GateCheck("G0-0", "Three-Root Isolation", "fail", "Run dir violates three-root separation"))
+
+        if not isinstance(manifest, dict):
+            checks.append(GateCheck("G0-1", "Snapshot Manifest", "fail", "Missing snapshot manifest"))
+            return GateVerdict("G0", "fail", checks, revision, "Missing snapshot manifest")
+
+        root_hash = str(manifest.get("root_hash") or "")
+        if len(root_hash) == 64:
+            checks.append(GateCheck("G0-1", "Snapshot Root Hash", "pass", f"Valid sha256 root_hash {root_hash[:8]}...", root_hash))
+        else:
+            checks.append(GateCheck("G0-1", "Snapshot Root Hash", "fail", f"Invalid snapshot root_hash '{root_hash}'"))
+
+        mount_info = manifest.get("mount_info")
+        if isinstance(mount_info, dict) and mount_info.get("mode") in ("reflink", "hardlink", "copy"):
+            if mount_info.get("readonly_verified", False) or mount_info.get("mode") in ("reflink", "copy"):
+                checks.append(
+                    GateCheck(
+                        "G0-1b",
+                        "Shared Mount Integrity",
+                        "pass",
+                        f"Shared mount verified via {mount_info.get('mode')}",
+                        manifest.get("snapshot_id"),
+                    )
+                )
+            else:
+                checks.append(
+                    GateCheck("G0-1b", "Shared Mount Integrity", "fail", "Shared hardlink mount failed read-only check")
+                )
+
+        excluded = manifest.get("excluded") or []
+        bad_exclusions = [
+            e.get("path", "?")
+            for e in excluded
+            if isinstance(e, dict) and (not e.get("reason") or ("rule" in e and not e.get("rule")))
+        ]
+        # In v2.1 G0 requires explicit rule + reason when exclusion entries exist
+        missing_rule = [e.get("path", "?") for e in excluded if isinstance(e, dict) and not e.get("rule")]
+        if bad_exclusions or missing_rule:
+            checks.append(
+                GateCheck(
+                    "G0-2",
+                    "Exclusion Rules",
+                    "fail",
+                    f"Exclusions missing rule/reason: {(bad_exclusions or missing_rule)[:5]}",
+                )
+            )
+        else:
+            checks.append(GateCheck("G0-2", "Exclusion Rules", "pass", f"All {len(excluded)} exclusions record rule and reason"))
+
+        strategy = ctx.get("coverage_strategy") or (plan.get("coverage_strategy") if isinstance(plan, dict) else None)
+        if strategy in ("exhaustive", "tiered"):
+            checks.append(GateCheck("G0-3", "Coverage Strategy", "pass", f"Explicit coverage strategy: {strategy}"))
+        else:
+            checks.append(GateCheck("G0-3", "Coverage Strategy", "fail", f"Invalid or missing coverage_strategy '{strategy}'"))
+
+        files = manifest.get("files") or []
+        denoms = manifest.get("denominators") or {}
+        snap_total = denoms.get("snapshot_total", len(files))
+        scoped_total = denoms.get("plan_scoped_total", ctx.get("plan_scoped_files", len(files)))
+        if files and isinstance(plan, dict) and "units" in plan and scoped_total <= snap_total:
+            checks.append(
+                GateCheck(
+                    "G0-4",
+                    "Plan & Dual Denominators",
+                    "pass",
+                    f"plan_scoped_total={scoped_total} <= snapshot_total={snap_total}; units={len(plan['units'])}",
+                )
+            )
+        else:
+            checks.append(
+                GateCheck(
+                    "G0-4",
+                    "Plan & Dual Denominators",
+                    "fail",
+                    f"Invalid files/plan/denominators (files={len(files)}, scoped={scoped_total}, snap={snap_total})",
+                )
+            )
+
+        buckets = ctx.get("buckets")
+        if isinstance(buckets, dict):
+            b1 = buckets.get("bucket_1_hunt", {})
+            b2 = buckets.get("bucket_2_verify", {})
+            b3 = buckets.get("bucket_3_escalate", {})
+            if min(int(b1.get("limit", -1)), int(b2.get("limit", -1)), int(b3.get("limit", -1))) >= 0:
+                checks.append(
+                    GateCheck(
+                        "G0-5",
+                        "Three-Bucket Budget",
+                        "pass",
+                        f"Buckets consistent (B1={b1.get('limit')}, B2={b2.get('limit')}, B3={b3.get('limit')})",
+                    )
+                )
+            else:
+                checks.append(GateCheck("G0-5", "Three-Bucket Budget", "fail", "Invalid negative/missing bucket limit"))
+
+        status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
+        reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
+        return GateVerdict("G0", status, checks, revision, reason)
+
+    def _eval_g1(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
+        checks: List[GateCheck] = []
+        plan_units = ctx.get("plan_units")
+        if isinstance(plan_units, list):
+            original_units = [u for u in plan_units if isinstance(u, dict) and not _is_continuation_unit(u)]
+            raw_completed_ids = ctx.get("completed_unit_ids")
+            completed_ids = set(raw_completed_ids or [])
+            total_units = len(original_units)
+            if raw_completed_ids is not None:
+                completed_units = sum(1 for u in original_units if u.get("unit_id") in completed_ids)
+            else:
+                completed_units = int(ctx.get("completed_units", 0))
+        else:
+            total_units = int(ctx.get("total_units", 0))
+            completed_units = int(ctx.get("completed_units", 0))
+
+        if total_units > 0 and completed_units >= total_units:
+            checks.append(
+                GateCheck(
+                    "G1-1",
+                    "Original Unit Completeness",
+                    "pass",
+                    f"All {total_units} plan_scoped original units processed (excluding continuations)",
+                )
+            )
+        else:
+            checks.append(
+                GateCheck(
+                    "G1-1",
+                    "Original Unit Completeness",
+                    "fail",
+                    f"Incomplete original planned units: {completed_units}/{total_units}",
+                )
+            )
+
+        skipped = ctx.get("unresolved_skipped_ranges") or ctx.get("skipped_ranges") or []
+        unexamined = ctx.get("unexamined_categories") or []
+        overflows = ctx.get("overflow_records") or []
+        has_packet_overflow = bool(ctx.get("packet_overflow")) or any(
+            isinstance(o, dict) and (o.get("estimated_count", 0) > 0 or o.get("dimension") == "packet_overflow")
+            for o in overflows
+        )
+
+        if skipped or unexamined or has_packet_overflow:
+            checks.append(
+                GateCheck(
+                    "G1-2",
+                    "Analysis Gaps & Overflow",
+                    "fail",
+                    (
+                        f"Undigested analysis gaps block complete: "
+                        f"skipped_ranges={len(skipped)}, unexamined={len(unexamined)}, packet_overflow={has_packet_overflow}"
+                    ),
+                )
+            )
+        else:
+            checks.append(GateCheck("G1-2", "Analysis Gaps & Overflow", "pass", "No unresolved analysis gaps or packet overflows"))
+
+        status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
+        reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
+        return GateVerdict("G1", status, checks, revision, reason)
+
+    def _eval_g2(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
+        checks: List[GateCheck] = []
+        total_verify = ctx.get("total_verify_tasks")
+        verified_done = ctx.get("verified_done")
+        quarantined = ctx.get("quarantined_verify", ctx.get("quarantined", 0))
+        unverified_halt = ctx.get("unverified_on_halt", 0)
+        in_flight = ctx.get("in_flight_tasks", 0)
+
+        if total_verify is not None and verified_done is not None:
+            lhs = int(verified_done) + int(quarantined) + int(unverified_halt)
+            if lhs == int(total_verify) and int(in_flight) == 0 and int(unverified_halt) == 0:
+                checks.append(
+                    GateCheck(
+                        "G2-0",
+                        "Verify Task Conservation",
+                        "pass",
+                        f"Verify conserved: {verified_done} done + {quarantined} quarantined == {total_verify}, in_flight=0",
+                    )
+                )
+            else:
+                checks.append(
+                    GateCheck(
+                        "G2-0",
+                        "Verify Task Conservation",
+                        "fail",
+                        (
+                            f"Verify conservation/halt check failed: done={verified_done}, quarantined={quarantined}, "
+                            f"unverified_on_halt={unverified_halt}, in_flight={in_flight}, total={total_verify}"
+                        ),
+                    )
+                )
+        elif ctx.get("submitted_tasks") is not None and ctx.get("dispatched_tasks") is not None:
+            submitted = int(ctx["submitted_tasks"])
+            dispatched = int(ctx["dispatched_tasks"])
+            lost = dispatched - submitted - int(in_flight)
+            if lost <= 0:
+                checks.append(
+                    GateCheck("G2-0", "Task Result Reconciliation", "pass", f"{submitted}/{dispatched} accounted for")
+                )
+            else:
+                checks.append(
+                    GateCheck("G2-0", "Task Result Reconciliation", "fail", f"{lost} dispatched task(s) lost")
+                )
+
+        findings = ctx.get("findings") or []
+        sem_ctx = {
+            "manifest": ctx.get("manifest"),
+            "current_run_id": run_id or ctx.get("current_run_id"),
+            "snapshot_root": ctx.get("snapshot_root"),
+            "file_reader": ctx.get("file_reader"),
+            "run_dir": ctx.get("run_dir"),
+            "prove_exists_fn": ctx.get("prove_exists_fn"),
+        }
+        semantic_failures = 0
+        second_opinion_failures = 0
+        require_second_opinion = ctx.get("require_second_opinion", True)
+
+        for f in findings:
+            fid = f.get("finding_id", "?") if isinstance(f, dict) else "?"
+            violations = semantic_check("finding", f, sem_ctx)
+            if violations:
+                semantic_failures += 1
+                checks.append(GateCheck("G2-1", f"Finding {fid}", "fail", str(violations[0]), str(fid)))
+            if isinstance(f, dict) and require_second_opinion and f.get("verdict") == "confirmed":
+                sev = ((f.get("rating") or {}).get("final_severity")) or ((f.get("rating") or {}).get("calculated_severity"))
+                if sev in ("High", "Critical"):
+                    so = f.get("second_opinion") or {}
+                    so_ok = isinstance(so, dict) and (
+                        so.get("status") in ("completed", "verified", "done")
+                        or so.get("resolution") in ("corroborated", "reverse_challenge_reviewed")
+                    )
+                    if not so_ok:
+                        second_opinion_failures += 1
+                        checks.append(
+                            GateCheck(
+                                "G2-2",
+                                f"Second Opinion {fid}",
+                                "fail",
+                                f"Confirmed {sev} finding '{fid}' missing completed second_opinion adjudication",
+                                str(fid),
+                            )
+                        )
+
+        if semantic_failures == 0:
+            checks.append(GateCheck("G2-1", "Finding Semantic Integrity", "pass", f"All {len(findings)} findings valid"))
+        if second_opinion_failures == 0:
+            checks.append(GateCheck("G2-2", "High/Critical Second Opinion", "pass", "Second opinion requirements satisfied"))
+
+        status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
+        reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
+        return GateVerdict("G2", status, checks, revision, reason)
+
+    def _eval_g3(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
+        checks: List[GateCheck] = []
+        report_count = int(ctx.get("report_findings_count", 0))
+        db_count = int(ctx.get("db_findings_count", 0))
+        generation_id = ctx.get("generation_id")
+        db_generation_id = ctx.get("db_generation_id", generation_id)
+        db_revision = ctx.get("db_revision", revision)
+
+        if report_count == db_count and generation_id == db_generation_id and int(db_revision) == revision:
+            checks.append(
+                GateCheck(
+                    "G3-1",
+                    "Report/Ledger Same-Gen Reconciliation",
+                    "pass",
+                    f"Reconciled {db_count} findings at generation={generation_id}, revision={revision}",
+                    str(generation_id),
+                )
+            )
+        else:
+            checks.append(
+                GateCheck(
+                    "G3-1",
+                    "Report/Ledger Same-Gen Reconciliation",
+                    "fail",
+                    (
+                        f"Mismatch: report_count={report_count}/db={db_count}, "
+                        f"gen={generation_id}/{db_generation_id}, rev={revision}/{db_revision}"
+                    ),
+                )
+            )
+
+        if generation_id is not None and str(generation_id) != "":
+            checks.append(GateCheck("G3-2", "Generation Identifier", "pass", f"Generation id={generation_id}", str(generation_id)))
+        else:
+            checks.append(GateCheck("G3-2", "Generation Identifier", "fail", "Missing report_generation_id"))
+
+        salvaged = bool(ctx.get("salvaged_from_corrupt", False))
+        target_terminal = ctx.get("target_terminal")
+        if salvaged and target_terminal == "complete":
+            checks.append(
+                GateCheck(
+                    "G3-3",
+                    "Salvaged Integrity Restriction",
+                    "fail",
+                    "Run recovered via salvaging (salvaged_from_corrupt=true) is forbidden from terminal 'complete'",
+                )
+            )
+        else:
+            checks.append(
+                GateCheck(
+                    "G3-3",
+                    "Salvaged Integrity Restriction",
+                    "pass",
+                    "Salvage/complete constraint respected",
+                )
+            )
+
+        status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
+        reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
+        return GateVerdict("G3", status, checks, revision, reason)
+
+    def _eval_g4(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
+        checks: List[GateCheck] = []
+        revision_consistent = bool(ctx.get("revision_consistent", False))
+        export_sanitized_b1 = bool(ctx.get("export_sanitized_b1", ctx.get("export_sanitized", False)))
+        export_sanitized_b2 = bool(ctx.get("export_sanitized_b2", ctx.get("export_sanitized", False)))
+        portable_present = bool(ctx.get("portable_present", True))
+        skill_review_present = bool(ctx.get("skill_review_present", True))
+
+        if revision_consistent:
+            checks.append(GateCheck("G4-1", "Revision & Artifacts Consistency", "pass", f"Revision {revision} reconciled"))
+        else:
+            checks.append(GateCheck("G4-1", "Revision & Artifacts Consistency", "fail", "Revision/artifact mismatch"))
+
+        if skill_review_present and portable_present:
+            checks.append(GateCheck("G4-2", "Layer B1/B2 Skill Review Presence", "pass", "SKILL-REVIEW.md and portable.json staged"))
+        else:
+            checks.append(
+                GateCheck(
+                    "G4-2",
+                    "Layer B1/B2 Skill Review Presence",
+                    "fail",
+                    f"Missing mandatory self-review artifacts (skill_review={skill_review_present}, portable={portable_present})",
+                )
+            )
+
+        if export_sanitized_b1:
+            checks.append(GateCheck("G4-3", "Layer B1 Secret-Literal Masking", "pass", "Layer B1 free of raw secret literals"))
+        else:
+            checks.append(GateCheck("G4-3", "Layer B1 Secret-Literal Masking", "fail", "Raw secret literal leaked in Layer B1"))
+
+        portable_doc = ctx.get("portable_doc")
+        portable_locked_ok = True
+        if isinstance(portable_doc, dict) and portable_doc.get("export_locked") is not True:
+            portable_locked_ok = False
+        if export_sanitized_b2 and portable_locked_ok:
+            checks.append(
+                GateCheck("G4-4", "Layer B2 Portable Anonymous Boundary", "pass", "portable.json sanitized and export_locked=true")
+            )
+        else:
+            checks.append(
+                GateCheck(
+                    "G4-4",
+                    "Layer B2 Portable Anonymous Boundary",
+                    "fail",
+                    f"Layer B2 portable boundary failed (sanitized={export_sanitized_b2}, locked={portable_locked_ok})",
+                )
+            )
+
+        status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
+        reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
+        return GateVerdict("G4", status, checks, revision, reason)
+
+
+class GateEvaluator(GateEngine):
+    """Static compatibility wrapper delegating G0-G4 evaluations to `GateEngine`."""
 
     @staticmethod
-    def evaluate_g0(manifest: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]], revision: int) -> GateResult:
-        """Check snapshot manifest, inventory and planning-unit completeness.
-
-        Requirements: SWR-026(G0快照/清点/计划) / DSR-022(失败可定位)
-        """
-        checks: List[GateCheck] = []
-        if not manifest:
-            checks.append(GateCheck("G0-1", "Snapshot Manifest", "fail", "Missing snapshot manifest"))
-            return GateResult("G0", "fail", checks, revision, "Missing snapshot manifest")
-
-        root_hash = manifest.get("root_hash", "")
-        if len(root_hash) == 64:
-            checks.append(GateCheck("G0-1", "Snapshot Root Hash", "pass", f"Valid root hash: {root_hash[:8]}...", root_hash))
-        else:
-            checks.append(GateCheck("G0-1", "Snapshot Root Hash", "fail", f"Invalid root hash: {root_hash}"))
-
-        files = manifest.get("files", [])
-        if files:
-            checks.append(GateCheck("G0-2", "Inventory Files", "pass", f"Inventory contains {len(files)} files"))
-        else:
-            checks.append(GateCheck("G0-2", "Inventory Files", "fail", "Inventory is empty"))
-
-        if plan and "units" in plan:
-            checks.append(GateCheck("G0-3", "Planning Units", "pass", f"Plan contains {len(plan['units'])} units"))
-        else:
-            checks.append(GateCheck("G0-3", "Planning Units", "fail", "Planning units missing"))
-
-        status = "pass" if all(c.status == "pass" for c in checks) else "fail"
-        return GateResult("G0", status, checks, revision)
+    def evaluate_g0(manifest: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]], revision: int) -> GateVerdict:
+        return GateEngine().evaluate(
+            "",
+            "G0",
+            {
+                "manifest": manifest,
+                "plan": plan,
+                "revision": revision,
+                "coverage_strategy": (plan or {}).get("coverage_strategy", "exhaustive") if isinstance(plan, dict) else None,
+            },
+        )
 
     @staticmethod
     def evaluate_g1(
@@ -163,24 +528,17 @@ class GateEvaluator:
         completed_units: int,
         overflow_records: List[Dict[str, Any]],
         revision: int,
-    ) -> GateResult:
-        """Check unit dispatch completeness and overflow accounting.
-
-        Requirements: SWR-026(G1单元/溢出记账) / DSR-022(失败可定位)
-        """
-        checks: List[GateCheck] = []
-        if total_units > 0 and completed_units >= total_units:
-            checks.append(GateCheck("G1-1", "Unit Dispatch", "pass", f"All {total_units} units dispatched and processed"))
-        else:
-            checks.append(GateCheck("G1-1", "Unit Dispatch", "fail", f"Incomplete unit dispatch: {completed_units}/{total_units}"))
-
-        if overflow_records:
-            checks.append(GateCheck("G1-2", "Overflow Tracking", "pass", f"{len(overflow_records)} overflow events tracked"))
-        else:
-            checks.append(GateCheck("G1-2", "Overflow Tracking", "pass", "No overflow events recorded"))
-
-        status = "pass" if all(c.status == "pass" for c in checks) else "fail"
-        return GateResult("G1", status, checks, revision)
+    ) -> GateVerdict:
+        return GateEngine().evaluate(
+            "",
+            "G1",
+            {
+                "total_units": total_units,
+                "completed_units": completed_units,
+                "overflow_records": overflow_records,
+                "revision": revision,
+            },
+        )
 
     @staticmethod
     def evaluate_g2(
@@ -189,114 +547,46 @@ class GateEvaluator:
         submitted_tasks: Optional[int] = None,
         dispatched_tasks: Optional[int] = None,
         in_flight_tasks: Optional[int] = None,
-    ) -> GateResult:
-        """Dispatch reconciliation plus finding semantic integrity (DSR-076).
-
-        When task counts are supplied, every dispatched task must have either a
-        submitted result or an outcome (quarantined/failed/expired attempts);
-        only tasks held by a currently valid (unexpired) claim lease are treated
-        as in-flight without a lost result. Any dispatched task without a
-        submitted result and without a valid lease fails the gate. Findings are
-        checked against the semantic validator.
-
-        Requirements: SWR-026(G2调度对账+语义完整) / DSR-022(失败可定位), DSR-076(不伪终态)
-        """
-        from auditkit.contracts.semantic_validator import SemanticValidator
-
-        checks: List[GateCheck] = []
-
-        if submitted_tasks is not None and dispatched_tasks is not None:
-            in_flight = in_flight_tasks or 0
-            lost = dispatched_tasks - submitted_tasks - in_flight
-            if lost <= 0:
-                checks.append(
-                    GateCheck(
-                        "G2-0",
-                        "Task Result Reconciliation",
-                        "pass",
-                        f"No lost results: {submitted_tasks} submitted, {in_flight} in valid lease, "
-                        f"{dispatched_tasks} dispatched",
-                    )
-                )
-            else:
-                checks.append(
-                    GateCheck(
-                        "G2-0",
-                        "Task Result Reconciliation",
-                        "fail",
-                        f"Dispatched tasks without submitted results or valid lease: {lost} "
-                        f"(submitted {submitted_tasks}, in-flight {in_flight}, dispatched {dispatched_tasks})",
-                    )
-                )
-
-        validator = SemanticValidator()
-        validation_failures = 0
-
-        for f in findings:
-            try:
-                validator.validate_finding(f)
-            except Exception as e:
-                validation_failures += 1
-                checks.append(GateCheck("G2-1", f"Finding {f.get('finding_id', '?')}", "fail", str(e)))
-
-        if validation_failures == 0:
-            checks.append(GateCheck("G2-1", "Finding Semantic Integrity", "pass", f"All {len(findings)} findings semantically valid"))
-
-        status = "pass" if all(c.status == "pass" for c in checks) else "fail"
-        return GateResult("G2", status, checks, revision)
+    ) -> GateVerdict:
+        return GateEngine().evaluate(
+            "",
+            "G2",
+            {
+                "findings": findings,
+                "revision": revision,
+                "submitted_tasks": submitted_tasks,
+                "dispatched_tasks": dispatched_tasks,
+                "in_flight_tasks": in_flight_tasks,
+                "require_second_opinion": False,
+            },
+        )
 
     @staticmethod
     def evaluate_g3(
         report_findings_count: int,
         db_findings_count: int,
-        generation_id: str,
+        generation_id: Any,
         revision: int,
-    ) -> GateResult:
-        """Check report/ledger findings-count reconciliation and generation id.
-
-        Requirements: SWR-026(G3报告对账) / DSR-022(失败可定位)
-        """
-        checks: List[GateCheck] = []
-        if report_findings_count == db_findings_count:
-            checks.append(GateCheck("G3-1", "Findings Count Reconciliation", "pass", f"Reconciled {db_findings_count} findings"))
-        else:
-            checks.append(
-                GateCheck(
-                    "G3-1",
-                    "Findings Count Reconciliation",
-                    "fail",
-                    f"Mismatch: report has {report_findings_count}, db has {db_findings_count}",
-                )
-            )
-
-        if generation_id:
-            checks.append(GateCheck("G3-2", "Generation Identifier", "pass", f"Single generation id: {generation_id}"))
-        else:
-            checks.append(GateCheck("G3-2", "Generation Identifier", "fail", "Missing generation id"))
-
-        status = "pass" if all(c.status == "pass" for c in checks) else "fail"
-        return GateResult("G3", status, checks, revision)
+    ) -> GateVerdict:
+        return GateEngine().evaluate(
+            "",
+            "G3",
+            {
+                "report_findings_count": report_findings_count,
+                "db_findings_count": db_findings_count,
+                "generation_id": generation_id,
+                "revision": revision,
+            },
+        )
 
     @staticmethod
-    def evaluate_g4(revision_consistent: bool, export_sanitized: bool, revision: int) -> GateResult:
-        """Revision/artifact consistency and export sanitization (DSR-076).
-
-        revision_consistent: the persisted run revision matches the replayed
-        event ledger and artifact generations are consistent.
-        export_sanitized: published export content passed leakage sanitization.
-
-        Requirements: SWR-026(G4修订/导出一致) / DSR-022(失败可定位)
-        """
-        checks: List[GateCheck] = []
-        if revision_consistent:
-            checks.append(GateCheck("G4-1", "Revision and Artifact Consistency", "pass", f"Revision {revision} reconciles with event ledger and artifacts"))
-        else:
-            checks.append(GateCheck("G4-1", "Revision and Artifact Consistency", "fail", "Run revision does not reconcile with event ledger or artifact generations"))
-
-        if export_sanitized:
-            checks.append(GateCheck("G4-2", "Export Leakage Sanitization", "pass", "Sanitization checks passed"))
-        else:
-            checks.append(GateCheck("G4-2", "Export Leakage Sanitization", "fail", "Sanitization checks failed"))
-
-        status = "pass" if all(c.status == "pass" for c in checks) else "fail"
-        return GateResult("G4", status, checks, revision)
+    def evaluate_g4(revision_consistent: bool, export_sanitized: bool, revision: int) -> GateVerdict:
+        return GateEngine().evaluate(
+            "",
+            "G4",
+            {
+                "revision_consistent": revision_consistent,
+                "export_sanitized": export_sanitized,
+                "revision": revision,
+            },
+        )

@@ -6,7 +6,6 @@ terminal state), DSR-066 (stop sequence / budget exhaustion), and DSR-065
 """
 
 import contextlib
-import json
 import shutil
 import tempfile
 import unittest
@@ -14,9 +13,10 @@ from pathlib import Path
 
 from auditkit.analysis.verifier import Verifier
 from auditkit.app.service import AuditAppService
-from auditkit.contracts.errors import CorruptRunError, HostFailureError, InvalidStateError
+from auditkit.contracts.errors import CorruptRunError, InvalidStateError
 from auditkit.ledger.artifacts import ArtifactManager
 from auditkit.ledger.db import get_db_connection
+from auditkit.ledger.task_queue import TaskQueue
 
 FIXTURES_DIR = Path("/root/polyglot-audit/tests/fixtures")
 SKILL_DIR = Path("/root/polyglot-audit/skill")
@@ -34,15 +34,17 @@ class TestServiceFinalize(unittest.TestCase):
     def _make_config(self, fixture: str, limit: int = 20) -> dict:
         run_dir = Path(self.temp_dir) / f"run_{fixture}_{limit}"
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(FIXTURES_DIR / fixture),
             "run_dir": str(run_dir),
             "report_language": "zh",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                         "limit": limit, "settled": 0, "reserved": 0, "unit": "tasks",
-                         "availability": "exact"}],
+            "budgets": {
+                "bucket_1_hunt": limit,
+                "bucket_2_verify": limit,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {"allow_unverified_execution": False,
                                   "allow_unverified_network": False,
                                   "allow_unverified_write": False,
@@ -51,7 +53,6 @@ class TestServiceFinalize(unittest.TestCase):
 
     def _prepared_run(self, fixture: str = "pyapp", limit: int = 20, autosize: bool = True):
         config = self._make_config(fixture, limit)
-        config["budget_autosize"] = autosize
         prep = self.app.prepare(config["target"], config["run_dir"], config)
         self.app.activate(prep["run_id"], config["run_dir"])
         self._active_run_id = prep["run_id"]
@@ -60,7 +61,7 @@ class TestServiceFinalize(unittest.TestCase):
 
     def _recon_result(self, claim: dict) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "recon",
@@ -71,7 +72,7 @@ class TestServiceFinalize(unittest.TestCase):
 
     def _empty_hunt_result(self, claim: dict) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "hunt",
@@ -95,15 +96,14 @@ class TestServiceFinalize(unittest.TestCase):
             if not claims:
                 break
             for claim in claims:
-                self.app.start(self._active_run_dir, claim)
-                if (claim.get("spec") or {}).get("task_kind") == "recon":
+                if claim.get("kind") == "recon":
                     result = self._recon_result(claim)
                 else:
                     result = self._empty_hunt_result(claim)
                 usage = None
                 if usage_value:
                     usage = {
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "attempt_id": claim["attempt_id"],
                         "dimension": "tasks",
                         "availability": "exact",
@@ -112,7 +112,10 @@ class TestServiceFinalize(unittest.TestCase):
                         "source": "host_cli_report",
                     }
                 self.app.submit(
-                    self._active_run_dir, claim, result, f"digest-{claim['attempt_id']}",
+                    self._active_run_id,
+                    claim["attempt_id"],
+                    result,
+                    run_dir=self._active_run_dir,
                     usage=usage,
                 )
                 submitted.append(claim)
@@ -120,13 +123,13 @@ class TestServiceFinalize(unittest.TestCase):
 
     def _hunt_result(self, claim: dict, snapshot_id: str) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
-            "kind": "hunt",
+            "kind": claim.get("kind") or "hunt",
             "coverage": [],
             "records": [{
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "candidate_id": "cand-01",
                 "issue": "py-01",
                 "source": {"path": "caller.py", "line": 8, "symbol": "s", "kind": "param", "control": "c"},
@@ -176,8 +179,7 @@ class TestServiceFinalize(unittest.TestCase):
         """A dispatched task whose lease expired without submission is a lost result."""
         prep, config = self._prepared_run()
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
-        claims = self.app.next(run_id, run_dir, batch_size=5)
-        self.app.start(run_dir, claims[0])
+        self.app.next(run_id, run_dir, batch_size=5)
 
         # Expire the held lease without submitting, so the result is lost
         with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
@@ -192,14 +194,18 @@ class TestServiceFinalize(unittest.TestCase):
 
     def test_finalize_incomplete_on_budget_exhaustion(self):
         """Budget exhaustion is recorded and forces an incomplete run (DSR-066)."""
-        # boundary fixture has 2 units; a limit of 1 exhausts the budget
+        # boundary fixture has 2 units; a limit of 1 exhausts bucket_1_hunt
         prep, config = self._prepared_run(fixture="boundary", limit=1, autosize=False)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
 
         claims = self.app.next(run_id, run_dir, batch_size=1)
         self.assertEqual(len(claims), 1)
-        self.app.start(run_dir, claims[0])
-        self.app.submit(run_dir, claims[0], self._hunt_result(claims[0], prep["snapshot_id"]), "d1")
+        self.app.submit(
+            run_id,
+            claims[0]["attempt_id"],
+            self._hunt_result(claims[0], prep["snapshot_id"]),
+            run_dir=run_dir,
+        )
 
         # Second dispatch attempt hits the exhausted budget: nothing granted
         claims2 = self.app.next(run_id, run_dir, batch_size=1)
@@ -214,12 +220,15 @@ class TestServiceFinalize(unittest.TestCase):
         prep, config = self._prepared_run()
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
         claim = self.app.next(run_id, run_dir, batch_size=1)[0]
-        self.app.start(run_dir, claim)
 
-        res = self.app.report_host_failure(
-            run_dir, claim, HostFailureError("host blew up", retryable=True), max_retries=0
-        )
-        self.assertEqual(res["action"], "quarantined")
+        with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
+            TaskQueue(conn).fail_attempt(
+                claim["attempt_id"],
+                "HOST_FAILURE",
+                "host blew up",
+                retryable=True,
+                quarantine=True,
+            )
 
         fin = self.app.finalize(run_id, run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
@@ -240,14 +249,14 @@ class TestServiceFinalize(unittest.TestCase):
 
         finding = Verifier().create_finding_from_candidate(
             {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "candidate_id": "cand-01",
                 "issue": "py-01",
-                "source": {"path": "caller.py", "line": 8, "symbol": "s", "kind": "param", "control": "c"},
-                "sink": {"path": "callee.c", "line": 10, "symbol": "t", "kind": "deserialization", "effect": "e"},
+                "source": {"path": "app/handlers/upload.py", "line": 6, "symbol": "handle_upload", "kind": "param", "control": "c"},
+                "sink": {"path": "app/storage/state.py", "line": 6, "symbol": "restore_state", "kind": "deserialization", "effect": "e"},
                 "steps": [
-                    {"path": "caller.py", "line": 8, "role": "source", "note": "n1"},
-                    {"path": "callee.c", "line": 10, "role": "sink", "note": "n2"},
+                    {"path": "app/handlers/upload.py", "line": 6, "role": "source", "note": "n1"},
+                    {"path": "app/storage/state.py", "line": 6, "role": "sink", "note": "n2"},
                 ],
                 "guard_analysis": "none",
                 "impact_claim": "RCE",
@@ -257,7 +266,14 @@ class TestServiceFinalize(unittest.TestCase):
             "confirmed", "t-verify-1",
             impact=4, exploitability=4,
             impact_why="RCE", exploitability_why="unauthenticated",
+            verify_attempt_id="att-verify-1",
         )
+        finding["second_opinion"] = {
+            "schema_version": "2.1",
+            "resolution": "corroborated",
+            "primary": {"verdict": "confirmed"},
+            "secondary": {"verdict": "confirmed"},
+        }
         fin = self.app.finalize(run_id, run_dir, findings=[finding])
         self.assertEqual(fin["final_state"], "complete")
         self.assertEqual(set(fin["gates"].values()), {"pass"})
@@ -265,11 +281,17 @@ class TestServiceFinalize(unittest.TestCase):
         self.assertNotIn("unprocessed_units", fin["incomplete_reasons"])
         self.assertTrue((run_dir / "report" / "REPORT.md").exists())
 
-        # Usage is reflected in budget status
+        # Usage and three-bucket budget status are recorded
         status = self.app.status(run_id, run_dir)
-        tasks_budget = [b for b in status["budgets"] if b["dimension"] == "tasks"][0]
-        self.assertEqual(tasks_budget["availability"], "exact")
-        self.assertEqual(tasks_budget["source"], "host_cli_report")
+        hunt_budget = [b for b in status["budgets"] if b["dimension"] == "bucket_1_hunt"][0]
+        self.assertGreaterEqual(hunt_budget["settled"], 1)
+        with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
+            urow = conn.execute(
+                "SELECT availability, source FROM usage_records WHERE run_id = ? LIMIT 1",
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(urow["availability"], "exact")
+        self.assertEqual(urow["source"], "host_cli_report")
 
     # ------------------------------------------------------------------
     # DSR-066: stop sequence — no dispatch after pause/finalize
@@ -292,19 +314,17 @@ class TestServiceFinalize(unittest.TestCase):
             self.app.next(run_id, run_dir, batch_size=1)
 
     # ------------------------------------------------------------------
-    # DSR-065: retryable host failures are consumed by the service
+    # DSR-065: retryable host failures requeue with new generation; permanent quarantines
     # ------------------------------------------------------------------
     def test_report_host_failure_retries_with_new_generation(self):
         prep, config = self._prepared_run()
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
 
         claim = self.app.next(run_id, run_dir, batch_size=1)[0]
-        self.app.start(run_dir, claim)
-
-        res = self.app.report_host_failure(
-            run_dir, claim, HostFailureError("transient host error", retryable=True), max_retries=2
-        )
-        self.assertEqual(res["action"], "requeued")
+        with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
+            TaskQueue(conn).fail_attempt(
+                claim["attempt_id"], "HOST_FAILURE", "transient host error", retryable=True
+            )
 
         # Next dispatch creates a new attempt with incremented generation
         claim2 = self.app.next(run_id, run_dir, batch_size=1)[0]
@@ -312,32 +332,56 @@ class TestServiceFinalize(unittest.TestCase):
         self.assertEqual(claim2["task_id"], claim["task_id"])
 
         # A non-retryable failure quarantines immediately
-        res2 = self.app.report_host_failure(
-            run_dir, claim2, HostFailureError("permanent host error", retryable=False), max_retries=2
-        )
-        self.assertEqual(res2["action"], "quarantined")
+        with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
+            TaskQueue(conn).fail_attempt(
+                claim2["attempt_id"], "HOST_FAILURE", "permanent host error", retryable=False
+            )
+            state2 = conn.execute(
+                "SELECT state FROM tasks WHERE task_id = ?", (claim["task_id"],)
+            ).fetchone()["state"]
+        self.assertEqual(state2, "quarantined")
 
     def test_finalize_after_retries_then_success_is_complete(self):
         prep, config = self._prepared_run()
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
 
         claim = self.app.next(run_id, run_dir, batch_size=1)[0]
-        self.app.report_host_failure(
-            run_dir, claim, HostFailureError("transient", retryable=True), max_retries=2
-        )
+        with contextlib.closing(get_db_connection(run_dir / "events.db")) as conn:
+            TaskQueue(conn).fail_attempt(
+                claim["attempt_id"], "HOST_FAILURE", "transient", retryable=True
+            )
         claim2 = self.app.next(run_id, run_dir, batch_size=1)[0]
         self.assertEqual(claim2["task_id"], claim["task_id"])
-        self.app.start(run_dir, claim2)
-        self.app.submit(run_dir, claim2, self._recon_result(claim2), "digest-retry-ok")
+        self.app.submit(
+            run_id,
+            claim2["attempt_id"],
+            self._recon_result(claim2) if claim2.get("kind") == "recon" else self._empty_hunt_result(claim2),
+            run_dir=run_dir,
+        )
 
         # Drain the remaining plan scope so finalize can reach 'complete'.
         self._drain_all()
 
         finding = Verifier().create_finding_from_candidate(
-            self._hunt_result(claim2, prep["snapshot_id"])["records"][0],
+            {
+                "schema_version": "2.1",
+                "candidate_id": "cand-02",
+                "issue": "py-01",
+                "source": {"path": "app/handlers/upload.py", "line": 6, "symbol": "handle_upload", "kind": "param", "control": "c"},
+                "sink": {"path": "app/storage/state.py", "line": 6, "symbol": "restore_state", "kind": "deserialization", "effect": "e"},
+                "steps": [
+                    {"path": "app/handlers/upload.py", "line": 6, "role": "source", "note": "n1"},
+                    {"path": "app/storage/state.py", "line": 6, "role": "sink", "note": "n2"},
+                ],
+                "guard_analysis": "none",
+                "impact_claim": "RCE",
+                "open_questions": [],
+                "provenance": {"hunt_tasks": [claim2["task_id"]]},
+            },
             "confirmed", "t-verify-2",
             impact=2, exploitability=3,
             impact_why="x", exploitability_why="y",
+            verify_attempt_id="att-verify-2",
         )
         fin = self.app.finalize(run_id, run_dir, findings=[finding])
         self.assertEqual(fin["final_state"], "complete")

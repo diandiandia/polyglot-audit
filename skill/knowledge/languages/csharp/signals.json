@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_csharp_01",
-    "pattern": "BinaryFormatter.*Deserialize\\(",
+    "pattern": "\\bBinaryFormatter\\b[^\\n]*\\.Deserialize\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-01"
+    "card_id": "csharp-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_02",
-    "pattern": "SqlCommand.*SELECT.*\\{name\\}",
+    "pattern": "\\bSqlCommand\\s*\\(\\s*\\$?\\\"[^\\n]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\n]*\\{",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-02"
+    "card_id": "csharp-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_03",
-    "pattern": "doc\\.Load\\(xmlStream\\)",
+    "pattern": "\\bXmlDocument\\b[^\\n]*\\.\\s*Load(?:Xml)?\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-03"
+    "card_id": "csharp-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_04",
-    "pattern": "Process\\.Start\\(.*UseShellExecute",
+    "pattern": "\\bProcess\\.Start\\s*\\([^\\n]*UseShellExecute\\s*=\\s*true",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-04"
+    "card_id": "csharp-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_05",
-    "pattern": "Path\\.Combine\\(\\\"/base/dir\\\"",
+    "pattern": "^(?!.*\\b(?:Path\\.GetFileName|Path\\.GetFullPath|IsPathRooted)\\b).*\\bPath\\.Combine\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-05"
+    "card_id": "csharp-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_06",
-    "pattern": "\\[FromForm\\]\\s*User\\s+entity",
+    "pattern": "\\[From(?:Form|Body|Query)\\]\\s*(?!\\w+Dto\\b)\\w+\\s+\\w+\\s*\\)[^{\\n]*\\{[^\\n]*\\.(?:Update|Add|Attach)\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-06"
+    "card_id": "csharp-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_07",
-    "pattern": "Html\\.Raw\\(Model\\.UserBio\\)",
+    "pattern": "@?Html\\.Raw\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-07"
+    "card_id": "csharp-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_08",
-    "pattern": "new\\s+Random\\(\\);.*rnd\\.Next\\(",
+    "pattern": "\\bnew\\s+Random\\s*\\([^)]*\\)[^\\n]*\\.\\s*Next(?:Bytes|Double)?\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-08"
+    "card_id": "csharp-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_09",
-    "pattern": "stackalloc\\s+byte\\[userLength\\]",
+    "pattern": "\\bstackalloc\\s+\\w+\\s*\\[\\s*[A-Za-z_]\\w*\\s*\\]",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-09"
+    "card_id": "csharp-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_csharp_10",
-    "pattern": "new\\s+Regex\\(pattern\\);",
+    "pattern": "\\bnew\\s+Regex\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "csharp-10"
+    "card_id": "csharp-10",
+    "status": "active"
   }
 ]

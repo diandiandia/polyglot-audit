@@ -295,5 +295,74 @@ class TestMcpHandshakeProbe(unittest.TestCase):
         self.assertIn("reason", feature)
 
 
+class TestProbeRegistryCanaryTraps(unittest.TestCase):
+    """SWR21-014: 4 canary traps enforcing exclusive argv/env and probes.json invariants."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="probe-reg-trap-")
+        self.registry = probes.ProbeRegistry()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_canary_1_rejects_unregistered_tool(self):
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        with self.assertRaises(ProbeRefusedError):
+            self.registry.build_probe("clang", ["a.c"], tmpdir=self.tmpdir, binary_override="/usr/bin/true")
+
+    def test_canary_2_rejects_option_injection_or_denied_flags_in_files(self):
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        for bad_file in ("--options=/tmp/evil.ctags", "-J-javaagent:evil.jar", "@argfile.txt", "--regex-c=/.*/foo/"):
+            with self.subTest(bad_file=bad_file):
+                with self.assertRaises(ProbeRefusedError):
+                    self.registry.build_probe(
+                        "universal-ctags",
+                        [bad_file],
+                        tmpdir=self.tmpdir,
+                        binary_override="/usr/bin/true",
+                    )
+
+    def test_canary_3_rejects_extra_arg_passthrough(self):
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        with self.assertRaises(ProbeRefusedError):
+            self.registry.build_probe(
+                "javac",
+                ["Main.java"],
+                tmpdir=self.tmpdir,
+                extra_args=["-processor", "EvilProcessor"],
+                binary_override="/usr/bin/true",
+            )
+
+    def test_canary_4_rejects_forbidden_env_override_and_builds_safe_profiles(self):
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        with self.assertRaises(ProbeRefusedError):
+            self.registry.build_probe(
+                "go_list",
+                ["./..."],
+                tmpdir=self.tmpdir,
+                extra_env={"GOPROXY": "https://attacker.invalid"},
+                binary_override="/usr/bin/true",
+            )
+
+        ctags_cmd = self.registry.build_probe(
+            "universal-ctags", ["src/app.py"], tmpdir=self.tmpdir, binary_override="/usr/bin/ctags"
+        )
+        self.assertIn("--options=NONE", ctags_cmd.argv)
+        self.assertEqual(ctags_cmd.argv[-2:], ["--", "src/app.py"])
+        self.assertEqual(ctags_cmd.env.get("CTAGS"), "")
+
+        go_cmd = self.registry.build_probe(
+            "go_list", ["main.go"], tmpdir=self.tmpdir, binary_override="/usr/bin/go"
+        )
+        self.assertEqual(go_cmd.env.get("GOPROXY"), "off")
+        self.assertEqual(go_cmd.env.get("GOSUMDB"), "off")
+        self.assertEqual(go_cmd.env.get("GOTOOLCHAIN"), "local")
+        self.assertIn("-mod=readonly", go_cmd.argv)
+
+
 if __name__ == "__main__":
     unittest.main()

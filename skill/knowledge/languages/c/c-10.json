@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_10",
-      "pattern": "printf\\(\\\"Signal",
+      "pattern": "\\bhandler\\s*\\([^)]*\\)[^{\\n]*\\{[^}\\n]*\\b(?:printf|malloc|free|syslog)\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-10"
+      "card_id": "c-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

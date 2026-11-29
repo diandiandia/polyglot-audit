@@ -1,32 +1,25 @@
-"""Pure Python Standard Library JSON Schema Subset Validator.
+"""Minimal stdlib Draft 2020-12 JSON Schema subset validator, loader, and x-* stripper.
 
-Implements IFC-08 / DSR-009 / DSR-073 requirements:
-- Supported keywords: $schema, $id, $defs, local $ref, type, properties,
-  required, additionalProperties, items, minItems, maxItems, uniqueItems,
-  minLength, maxLength, minimum, maximum, enum, const, oneOf, pattern.
-- Annotations: title, description.
-- Rejects unsupported keywords immediately (fail-closed, not ignored).
-- Rejects booleans disguised as integers/numbers.
-- Rejects NaN, Infinity.
-- Provides exact field path on errors.
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.2 and SWR21-002:
+- `load_schema(name)` loads one of the 8 authoritative schemas and allows read-only `x-*` keys.
+- Non-`x-*` unknown keywords fail immediately with `SchemaLoadError`.
+- `strip_x_keys(schema)` deterministically removes all `x-*` annotation keys prior to host dispatch.
+- `validate(instance, schema)` returns structured `list[Violation]`.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-025  版本化 JSON Schema 与标准库子集校验器：类型、条件字段、额外属性、超限、未知关键字反例失败
-#   绑定实现: DSR-006, DSR-007, DSR-009, DSR-073
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
+import copy
+import datetime
+import hashlib
+import json
 import math
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from auditkit.contracts.errors import UnsupportedSchemaError, InvalidInputError
-
+from auditkit.contracts.errors import SchemaLoadError, ValidationRejected
+from auditkit.contracts.types import Violation
 
 SUPPORTED_KEYWORDS: Set[str] = {
     "$schema",
@@ -53,373 +46,457 @@ SUPPORTED_KEYWORDS: Set[str] = {
     "description",
 }
 
+AUTHORITATIVE_SCHEMA_NAMES: Tuple[str, ...] = (
+    "run_config",
+    "run_state",
+    "snapshot_manifest",
+    "unit",
+    "task_spec",
+    "worker_result",
+    "finding",
+    "dossier_export",
+)
 
-class SchemaValidationError:
-    """Represents a schema validation failure at a specific path.
+DEFAULT_SCHEMAS_DIR: Path = Path(__file__).resolve().parents[3] / "schemas"
 
-    Requirements: SWR-025(错误带字段路径) / DSR-009(定位到字段)
-    """
 
-    def __init__(self, path: str, message: str, keyword: Optional[str] = None) -> None:
-        """Record the failing instance path, message and keyword.
+def is_extension_keyword(key: str) -> bool:
+    """Return True if a JSON Schema key is an allowed `x-*` extension annotation."""
+    return isinstance(key, str) and key.startswith("x-")
 
-        Requirements: SWR-025(support) / DSR-009(support)
-        """
-        self.path = path or "#"
-        self.message = message
-        self.keyword = keyword
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Serialize the failure with its path and keyword.
+def canonical_json_sha256(payload: Any) -> str:
+    """Compute canonical deterministic UTF-8 SHA-256 over a JSON-serializable object."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
-        Requirements: SWR-025(support) / DSR-009(support)
-        """
-        return {
-            "path": self.path,
-            "message": self.message,
-            "keyword": self.keyword,
-        }
 
-    def __str__(self) -> str:
-        """Render "path: message" for logs and CLI error output.
+def strip_x_keys(schema: Any) -> Any:
+    """Pure function deterministically stripping all `x-*` annotation keys from a JSON schema."""
+    return _strip_schema_node(schema)
 
-        Requirements: SWR-025(support) / DSR-009(support)
-        """
-        return f"{self.path}: {self.message}"
+
+def _strip_schema_node(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_strip_schema_node(item) for item in node]
+    if not isinstance(node, dict):
+        return copy.deepcopy(node)
+
+    cleaned: Dict[str, Any] = {}
+    for key, val in node.items():
+        if is_extension_keyword(key):
+            continue
+        if key in ("properties", "$defs") and isinstance(val, dict):
+            # Keys inside properties/$defs are field/definition identifiers, values are subschemas.
+            cleaned[key] = {prop_name: _strip_schema_node(prop_schema) for prop_name, prop_schema in val.items()}
+        elif key in ("enum", "const"):
+            cleaned[key] = copy.deepcopy(val)
+        elif key == "oneOf" and isinstance(val, list):
+            cleaned[key] = [_strip_schema_node(branch) for branch in val]
+        elif key in ("items", "additionalProperties"):
+            cleaned[key] = _strip_schema_node(val) if isinstance(val, dict) else copy.deepcopy(val)
+        else:
+            cleaned[key] = copy.deepcopy(val)
+    return cleaned
+
+
+def collect_x_untrusted_derived_paths(schema: Dict[str, Any]) -> List[str]:
+    """Discover all property paths annotated with `x-untrusted-derived: true` in a schema."""
+    discovered: List[str] = []
+
+    def _walk(node: Any, path_prefix: str, visited_refs: Tuple[str, ...]) -> None:
+        if not isinstance(node, dict):
+            return
+        if "$ref" in node and isinstance(node["$ref"], str):
+            ref = node["$ref"]
+            if ref in visited_refs:
+                return
+            resolved = _resolve_pointer(schema, ref)
+            if isinstance(resolved, dict):
+                _walk(resolved, path_prefix, visited_refs + (ref,))
+            return
+        if node.get("x-untrusted-derived") is True and path_prefix:
+            discovered.append(path_prefix)
+        props = node.get("properties")
+        if isinstance(props, dict):
+            for prop_name, prop_schema in props.items():
+                next_prefix = f"{path_prefix}.{prop_name}" if path_prefix else prop_name
+                _walk(prop_schema, next_prefix, visited_refs)
+        items = node.get("items")
+        if isinstance(items, dict):
+            arr_prefix = f"{path_prefix}[]" if path_prefix else "[]"
+            if items.get("x-untrusted-derived") is True:
+                discovered.append(arr_prefix)
+            _walk(items, arr_prefix, visited_refs)
+        one_of = node.get("oneOf")
+        if isinstance(one_of, list):
+            for branch in one_of:
+                _walk(branch, path_prefix, visited_refs)
+
+    _walk(schema, "", ())
+    return sorted(set(discovered))
+
+
+def _resolve_pointer(root_schema: Dict[str, Any], ref: str) -> Any:
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        raise SchemaLoadError(f"Unsupported or external JSON pointer '$ref': {ref!r}")
+    parts = ref[2:].split("/")
+    curr: Any = root_schema
+    for part in parts:
+        token = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(curr, dict) or token not in curr:
+            raise SchemaLoadError(f"Unresolvable JSON pointer '$ref': {ref!r}")
+        curr = curr[token]
+    return curr
+
+
+def validate_schema_syntax(schema: Any, path: str = "#", root_schema: Optional[Dict[str, Any]] = None) -> None:
+    """Validate that a JSON Schema stays strictly within the supported Draft 2020-12 subset plus `x-*`."""
+    if not isinstance(schema, dict):
+        raise SchemaLoadError(f"Schema at '{path}' must be an object, got {type(schema).__name__}")
+    root = schema if root_schema is None else root_schema
+
+    for key, val in schema.items():
+        if is_extension_keyword(key):
+            continue
+        if key not in SUPPORTED_KEYWORDS:
+            raise SchemaLoadError(
+                f"Unsupported non-extension schema keyword '{key}' at '{path}'",
+                details={"keyword": key, "path": path},
+            )
+
+        if key == "$ref":
+            _resolve_pointer(root, val)
+        elif key == "pattern":
+            if not isinstance(val, str):
+                raise SchemaLoadError(f"'pattern' at '{path}' must be a string")
+            try:
+                re.compile(val)
+            except re.error as exc:
+                raise SchemaLoadError(f"Invalid regex pattern at '{path}': {exc}") from exc
+        elif key in ("properties", "$defs"):
+            if not isinstance(val, dict):
+                raise SchemaLoadError(f"'{key}' at '{path}' must be an object")
+            for sub_name, sub_schema in val.items():
+                validate_schema_syntax(sub_schema, f"{path}/{key}/{sub_name}", root)
+        elif key == "items":
+            validate_schema_syntax(val, f"{path}/items", root)
+        elif key == "additionalProperties":
+            if isinstance(val, bool):
+                if val is True:
+                    raise SchemaLoadError(
+                        f"'additionalProperties: true' is unsupported at '{path}'; use false or a schema object"
+                    )
+            elif isinstance(val, dict):
+                validate_schema_syntax(val, f"{path}/additionalProperties", root)
+            else:
+                raise SchemaLoadError(f"Invalid 'additionalProperties' value at '{path}'")
+        elif key == "oneOf":
+            if not isinstance(val, list) or not val:
+                raise SchemaLoadError(f"'oneOf' at '{path}' must be a non-empty array")
+            for idx, branch in enumerate(val):
+                validate_schema_syntax(branch, f"{path}/oneOf/{idx}", root)
+        elif key == "required":
+            if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                raise SchemaLoadError(f"'required' at '{path}' must be an array of strings")
+
+
+def load_schema(name: str, schemas_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Load and syntax-check one of the 8 authoritative JSON Schemas (allowing read-only `x-*`)."""
+    base_dir = Path(schemas_dir) if schemas_dir is not None else DEFAULT_SCHEMAS_DIR
+    clean = name.strip()
+    if clean.endswith(".schema.json"):
+        short_name = clean[: -len(".schema.json")]
+        file_name = clean
+    else:
+        short_name = clean
+        file_name = f"{clean}.schema.json"
+
+    if "/" in short_name or "\\" in short_name or ".." in short_name:
+        raise SchemaLoadError(f"Invalid schema name '{name}'")
+    if short_name not in AUTHORITATIVE_SCHEMA_NAMES and schemas_dir is None:
+        raise SchemaLoadError(
+            f"Unknown schema '{name}'; must be one of {list(AUTHORITATIVE_SCHEMA_NAMES)}",
+            details={"schema_name": name},
+        )
+
+    target = base_dir / file_name
+    if not target.is_file():
+        raise SchemaLoadError(f"Schema file not found: {target}", details={"path": str(target)})
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SchemaLoadError(f"Failed to load JSON schema '{target}': {exc}") from exc
+
+    validate_schema_syntax(loaded)
+    return loaded
 
 
 class SchemaValidator:
-    """Subset JSON Schema validator.
+    """Minimal pure-stdlib JSON Schema validator returning structured `list[Violation]`."""
 
-    Requirements: SWR-025(标准库子集校验) / DSR-007(子集设计), DSR-009(实现), DSR-073(嵌套上限)
-    """
-
-    def __init__(self, schema: Dict[str, Any], root_schema: Optional[Dict[str, Any]] = None) -> None:
-        """Compile the schema and fail closed on unsupported keywords.
-
-        Requirements: SWR-025(编译期拒绝未知关键字) / DSR-007(support)
-        """
-        if not isinstance(schema, dict):
-            raise UnsupportedSchemaError("Schema must be a JSON object")
+    def __init__(self, schema: Dict[str, Any]) -> None:
+        validate_schema_syntax(schema)
         self.schema = schema
-        self.root_schema = root_schema or schema
-        self._validate_schema_syntax(self.schema, "#")
-
-    def _validate_schema_syntax(self, sub_schema: Any, path: str) -> None:
-        """Reject any keyword outside the supported subset, recursively.
-
-        Requirements: SWR-025(未知关键字报错,support) / DSR-007(support)
-        """
-        if not isinstance(sub_schema, dict):
-            return
-        for key, val in sub_schema.items():
-            if key not in SUPPORTED_KEYWORDS:
-                raise UnsupportedSchemaError(
-                    f"Unsupported schema keyword '{key}' at {path}",
-                    details={"path": path, "keyword": key},
-                )
-            if key == "properties" and isinstance(val, dict):
-                for prop_name, prop_schema in val.items():
-                    self._validate_schema_syntax(prop_schema, f"{path}/properties/{prop_name}")
-            elif key == "items":
-                self._validate_schema_syntax(val, f"{path}/items")
-            elif key == "oneOf" and isinstance(val, list):
-                for idx, branch in enumerate(val):
-                    self._validate_schema_syntax(branch, f"{path}/oneOf/{idx}")
-            elif key == "$defs" and isinstance(val, dict):
-                for def_name, def_schema in val.items():
-                    self._validate_schema_syntax(def_schema, f"{path}/$defs/{def_name}")
-            elif key == "additionalProperties" and isinstance(val, dict):
-                # DSR-007 fail-closed: a dict-form additionalProperties is a
-                # schema of its own — unknown keywords inside it are neither
-                # effective nor ignorable, so they must be rejected at
-                # construction time just like any other subschema. (The
-                # boolean form is not a schema and needs no recursion.)
-                self._validate_schema_syntax(val, f"{path}/additionalProperties")
 
     def _resolve_ref(self, ref: str) -> Dict[str, Any]:
-        """Resolve local '#/...' references only; remote refs are rejected.
+        target = _resolve_pointer(self.schema, ref)
+        if not isinstance(target, dict):
+            raise SchemaLoadError(f"Resolved '$ref' {ref!r} is not a schema object")
+        return target
 
-        Requirements: SWR-025(仅本地引用,support) / DSR-009(support)
-        """
-        if not ref.startswith("#/"):
-            raise UnsupportedSchemaError(f"Only local references starting with '#/' are supported, got: {ref}")
-        parts = ref[2:].split("/")
-        curr = self.root_schema
-        for part in parts:
-            if not isinstance(curr, dict) or part not in curr:
-                raise UnsupportedSchemaError(f"Unresolvable local reference: {ref}")
-            curr = curr[part]
-        if not isinstance(curr, dict):
-            raise UnsupportedSchemaError(f"Reference does not resolve to an object schema: {ref}")
-        return curr
+    @staticmethod
+    def _matches_type(instance: Any, expected: str) -> bool:
+        if expected == "object":
+            return isinstance(instance, dict)
+        if expected == "array":
+            return isinstance(instance, list)
+        if expected == "string":
+            return isinstance(instance, str)
+        if expected == "boolean":
+            return isinstance(instance, bool)
+        if expected == "integer":
+            return isinstance(instance, int) and not isinstance(instance, bool)
+        if expected == "number":
+            return (
+                isinstance(instance, (int, float))
+                and not isinstance(instance, bool)
+                and math.isfinite(float(instance))
+            )
+        if expected == "null":
+            return instance is None
+        return False
 
-    def validate(self, instance: Any) -> List[SchemaValidationError]:
-        """Validate instance and return list of validation errors (empty if valid).
+    def validate(self, instance: Any) -> List[Violation]:
+        """Validate `instance` against this validator's schema and return all violations."""
+        violations: List[Violation] = []
+        self._validate_node(instance, self.schema, "$", violations)
+        return violations
 
-        Requirements: SWR-025(类型/边界/额外属性反例) / DSR-009(正反例校验), DSR-073(条件字段)
-        """
-        errors: List[SchemaValidationError] = []
-        self._validate_node(instance, self.schema, "#", errors, depth=0)
-        return errors
-
-    def validate_or_raise(self, instance: Any) -> None:
-        """Validate instance and raise InvalidInputError if invalid.
-
-        Requirements: SWR-025(失败可定位不静默) / DSR-009(support)
-        """
-        errors = self.validate(instance)
-        if errors:
-            first = errors[0]
-            raise InvalidInputError(
-                f"Schema validation failed at {first.path}: {first.message}",
-                details={"errors": [e.to_dict() for e in errors]},
+    def validate_or_raise(self, instance: Any, validation_path: Optional[Path] = None) -> None:
+        """Validate `instance`, raising `ValidationRejected` when violations exist."""
+        violations = self.validate(instance)
+        if violations:
+            if validation_path is not None:
+                write_validation_log(
+                    validation_path,
+                    task_id=str(instance.get("task_id", "")) if isinstance(instance, dict) else "",
+                    attempt_id=str(instance.get("attempt_id", "")) if isinstance(instance, dict) else "",
+                    raw_payload=instance,
+                    violations=violations,
+                )
+            raise ValidationRejected(
+                f"Schema validation rejected with {len(violations)} violation(s)",
+                violations=violations,
+                validation_path=str(validation_path) if validation_path else None,
             )
 
     def _validate_node(
         self,
         instance: Any,
-        sub_schema: Dict[str, Any],
+        schema: Dict[str, Any],
         path: str,
-        errors: List[SchemaValidationError],
-        depth: int,
+        violations: List[Violation],
     ) -> None:
-        """Apply keyword checks to one node, recording errors at exact paths.
-
-        Requirements: SWR-025(逐节点校验记录,support) / DSR-009(support)
-        """
-        if depth > 100:
-            errors.append(SchemaValidationError(path, "Maximum schema evaluation depth exceeded", "depth"))
+        if "$ref" in schema:
+            target = self._resolve_ref(schema["$ref"])
+            merged = {k: v for k, v in schema.items() if k != "$ref"}
+            self._validate_node(instance, target, path, violations)
+            if merged:
+                self._validate_node(instance, merged, path, violations)
             return
 
-        # Check for NaN / Infinity in float values
-        if isinstance(instance, float) and (math.isnan(instance) or math.isinf(instance)):
-            errors.append(SchemaValidationError(path, "NaN and Infinity values are prohibited", "type"))
-            return
-
-        # Handle $ref
-        if "$ref" in sub_schema:
-            resolved = self._resolve_ref(sub_schema["$ref"])
-            self._validate_node(instance, resolved, path, errors, depth + 1)
-            return
-
-        # Type checking
-        if "type" in sub_schema:
-            expected_type = sub_schema["type"]
-            if not self._check_type(instance, expected_type):
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Expected type '{expected_type}', got '{self._type_name(instance)}'",
-                        "type",
-                    )
-                )
-                return  # If base type fails, stop further type-specific checks
-
-        # Const check
-        if "const" in sub_schema:
-            if instance != sub_schema["const"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Expected constant value {sub_schema['const']!r}, got {instance!r}",
-                        "const",
-                    )
-                )
-
-        # Enum check
-        if "enum" in sub_schema:
-            if instance not in sub_schema["enum"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Value {instance!r} is not in enum {sub_schema['enum']}",
-                        "enum",
-                    )
-                )
-
-        # String constraints
-        if isinstance(instance, str):
-            if "minLength" in sub_schema and len(instance) < sub_schema["minLength"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"String length {len(instance)} is less than minLength {sub_schema['minLength']}",
-                        "minLength",
-                    )
-                )
-            if "maxLength" in sub_schema and len(instance) > sub_schema["maxLength"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"String length {len(instance)} is greater than maxLength {sub_schema['maxLength']}",
-                        "maxLength",
-                    )
-                )
-            if "pattern" in sub_schema:
-                try:
-                    if not re.search(sub_schema["pattern"], instance):
-                        errors.append(
-                            SchemaValidationError(
-                                path,
-                                f"String does not match pattern {sub_schema['pattern']!r}",
-                                "pattern",
-                            )
-                        )
-                except re.error as e:
-                    raise UnsupportedSchemaError(f"Invalid regex pattern {sub_schema['pattern']!r}: {e}")
-
-        # Number / Integer constraints (strictly exclude bool)
-        if isinstance(instance, (int, float)) and not isinstance(instance, bool):
-            if "minimum" in sub_schema and instance < sub_schema["minimum"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Value {instance} is less than minimum {sub_schema['minimum']}",
-                        "minimum",
-                    )
-                )
-            if "maximum" in sub_schema and instance > sub_schema["maximum"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Value {instance} is greater than maximum {sub_schema['maximum']}",
-                        "maximum",
-                    )
-                )
-
-        # Array constraints
-        if isinstance(instance, list):
-            if "minItems" in sub_schema and len(instance) < sub_schema["minItems"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Array length {len(instance)} is less than minItems {sub_schema['minItems']}",
-                        "minItems",
-                    )
-                )
-            if "maxItems" in sub_schema and len(instance) > sub_schema["maxItems"]:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Array length {len(instance)} is greater than maxItems {sub_schema['maxItems']}",
-                        "maxItems",
-                    )
-                )
-            if sub_schema.get("uniqueItems") is True:
-                # Check uniqueness by serialization
-                seen: Set[str] = set()
-                import json
-                for item in instance:
-                    dumped = json.dumps(item, sort_keys=True)
-                    if dumped in seen:
-                        errors.append(SchemaValidationError(path, "Array items must be unique", "uniqueItems"))
-                        break
-                    seen.add(dumped)
-            if "items" in sub_schema and isinstance(sub_schema["items"], dict):
-                item_schema = sub_schema["items"]
-                for idx, item in enumerate(instance):
-                    self._validate_node(item, item_schema, f"{path}/{idx}", errors, depth + 1)
-
-        # Object constraints
-        if isinstance(instance, dict):
-            # Required fields
-            if "required" in sub_schema:
-                for req in sub_schema["required"]:
-                    if req not in instance:
-                        errors.append(
-                            SchemaValidationError(
-                                path,
-                                f"Missing required property '{req}'",
-                                "required",
-                            )
-                        )
-            properties = sub_schema.get("properties", {})
-            additional_props = sub_schema.get("additionalProperties", True)
-
-            for prop_name, prop_val in instance.items():
-                if prop_name in properties:
-                    self._validate_node(
-                        prop_val,
-                        properties[prop_name],
-                        f"{path}/{prop_name}",
-                        errors,
-                        depth + 1,
-                    )
+        if "oneOf" in schema:
+            branch_matches = 0
+            branch_errors: List[List[Violation]] = []
+            for branch in schema["oneOf"]:
+                sub_v: List[Violation] = []
+                self._validate_node(instance, branch, path, sub_v)
+                if not sub_v:
+                    branch_matches += 1
                 else:
-                    if additional_props is False:
-                        errors.append(
-                            SchemaValidationError(
-                                f"{path}/{prop_name}",
-                                f"Additional property '{prop_name}' is not allowed",
-                                "additionalProperties",
-                            )
-                        )
-                    elif isinstance(additional_props, dict):
-                        self._validate_node(
-                            prop_val,
-                            additional_props,
-                            f"{path}/{prop_name}",
-                            errors,
-                            depth + 1,
-                        )
-
-        # oneOf constraint
-        if "oneOf" in sub_schema and isinstance(sub_schema["oneOf"], list):
-            matched = 0
-            for branch in sub_schema["oneOf"]:
-                branch_errors: List[SchemaValidationError] = []
-                self._validate_node(instance, branch, path, branch_errors, depth + 1)
-                if not branch_errors:
-                    matched += 1
-            if matched != 1:
-                errors.append(
-                    SchemaValidationError(
-                        path,
-                        f"Instance must match exactly one oneOf branch, matched: {matched}",
-                        "oneOf",
+                    branch_errors.append(sub_v)
+            if branch_matches == 0:
+                sample = "; ".join(str(v) for v in (branch_errors[0][:2] if branch_errors else []))
+                violations.append(
+                    Violation(path=path, message=f"does not match any allowed oneOf schema ({sample})", rule_id="oneOf")
+                )
+            elif branch_matches > 1:
+                violations.append(
+                    Violation(
+                        path=path,
+                        message=f"matched {branch_matches} oneOf branches; must match exactly one",
+                        rule_id="oneOf",
                     )
                 )
 
-    def _check_type(self, instance: Any, expected: str) -> bool:
-        """Strict type check: booleans never count as integers or numbers.
+        if isinstance(instance, float) and not math.isfinite(instance):
+            violations.append(
+                Violation(
+                    path=path,
+                    message=f"non-finite numeric value {instance!r} (NaN and Infinity are not allowed in JSON)",
+                    rule_id="type",
+                )
+            )
+            return
 
-        Requirements: SWR-025(布尔非整数) / DSR-009(严格类型)
-        """
-        if expected == "string":
-            return isinstance(instance, str)
-        elif expected == "integer":
-            # In Python, bool is a subclass of int! Reject booleans as integers.
-            return isinstance(instance, int) and not isinstance(instance, bool)
-        elif expected == "number":
-            return isinstance(instance, (int, float)) and not isinstance(instance, bool)
-        elif expected == "boolean":
-            return isinstance(instance, bool)
-        elif expected == "array":
-            return isinstance(instance, list)
-        elif expected == "object":
-            return isinstance(instance, dict)
-        elif expected == "null":
-            return instance is None
-        return False
+        if "type" in schema:
+            expected_type = schema["type"]
+            if isinstance(expected_type, str) and not self._matches_type(instance, expected_type):
+                violations.append(
+                    Violation(
+                        path=path,
+                        message=f"expected type '{expected_type}', got '{type(instance).__name__}'",
+                        rule_id="type",
+                    )
+                )
+                return
 
-    def _type_name(self, instance: Any) -> str:
-        """Return the JSON type name used in error messages (bool before int).
+        if "const" in schema and instance != schema["const"]:
+            violations.append(
+                Violation(path=path, message=f"must equal const {schema['const']!r}", rule_id="const")
+            )
 
-        Requirements: SWR-025(support) / DSR-009(support)
-        """
-        if instance is None:
-            return "null"
-        if isinstance(instance, bool):
-            return "boolean"
-        if isinstance(instance, int):
-            return "integer"
-        if isinstance(instance, float):
-            return "number"
+        if "enum" in schema and instance not in schema["enum"]:
+            violations.append(
+                Violation(path=path, message=f"value {instance!r} is not in enum {schema['enum']!r}", rule_id="enum")
+            )
+
         if isinstance(instance, str):
-            return "string"
+            min_len = schema.get("minLength")
+            max_len = schema.get("maxLength")
+            pattern = schema.get("pattern")
+            if min_len is not None and len(instance) < min_len:
+                violations.append(
+                    Violation(path=path, message=f"length {len(instance)} < minLength {min_len}", rule_id="minLength")
+                )
+            if max_len is not None and len(instance) > max_len:
+                violations.append(
+                    Violation(path=path, message=f"length {len(instance)} > maxLength {max_len}", rule_id="maxLength")
+                )
+            if pattern is not None and re.search(pattern, instance) is None:
+                violations.append(
+                    Violation(path=path, message=f"does not match pattern {pattern!r}", rule_id="pattern")
+                )
+
+        if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+            minimum = schema.get("minimum")
+            maximum = schema.get("maximum")
+            if minimum is not None and instance < minimum:
+                violations.append(
+                    Violation(path=path, message=f"value {instance} < minimum {minimum}", rule_id="minimum")
+                )
+            if maximum is not None and instance > maximum:
+                violations.append(
+                    Violation(path=path, message=f"value {instance} > maximum {maximum}", rule_id="maximum")
+                )
+
         if isinstance(instance, list):
-            return "array"
+            min_items = schema.get("minItems")
+            max_items = schema.get("maxItems")
+            if min_items is not None and len(instance) < min_items:
+                violations.append(
+                    Violation(path=path, message=f"array has {len(instance)} items < minItems {min_items}", rule_id="minItems")
+                )
+            if max_items is not None and len(instance) > max_items:
+                violations.append(
+                    Violation(path=path, message=f"array has {len(instance)} items > maxItems {max_items}", rule_id="maxItems")
+                )
+            if schema.get("uniqueItems"):
+                seen = set()
+                for idx, item in enumerate(instance):
+                    key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else repr(item)
+                    if key in seen:
+                        violations.append(
+                            Violation(path=f"{path}[{idx}]", message="duplicate item violates uniqueItems", rule_id="uniqueItems")
+                        )
+                        break
+                    seen.add(key)
+            item_schema = schema.get("items")
+            if isinstance(item_schema, dict):
+                for idx, item in enumerate(instance):
+                    self._validate_node(item, item_schema, f"{path}[{idx}]", violations)
+
         if isinstance(instance, dict):
-            return "object"
-        return type(instance).__name__
+            req_fields = schema.get("required") or []
+            for req in req_fields:
+                if req not in instance:
+                    violations.append(
+                        Violation(path=f"{path}.{req}", message=f"missing required property '{req}'", rule_id="required")
+                    )
+            props = schema.get("properties") or {}
+            for prop_name, prop_val in instance.items():
+                prop_path = f"{path}.{prop_name}"
+                if prop_name in props:
+                    self._validate_node(prop_val, props[prop_name], prop_path, violations)
+                elif "additionalProperties" in schema:
+                    add_prop = schema["additionalProperties"]
+                    if add_prop is False:
+                        violations.append(
+                            Violation(
+                                path=prop_path,
+                                message=f"unexpected additional property '{prop_name}'",
+                                rule_id="additionalProperties",
+                            )
+                        )
+                    elif isinstance(add_prop, dict):
+                        self._validate_node(prop_val, add_prop, prop_path, violations)
+
+
+def validate(instance: Any, schema: Dict[str, Any]) -> List[Violation]:
+    """Validate `instance` against `schema` and return structured `list[Violation]`."""
+    return SchemaValidator(schema).validate(instance)
+
+
+def write_validation_log(
+    validation_path: Path,
+    *,
+    task_id: str,
+    attempt_id: str,
+    raw_payload: Any,
+    violations: List[Violation],
+) -> Path:
+    """Persist rejected raw payload and violations list to `tasks/<id>/validation.json`."""
+    validation_path.parent.mkdir(parents=True, exist_ok=True)
+    log_obj = {
+        "task_id": task_id or "unknown",
+        "attempt_id": attempt_id or "unknown",
+        "raw_hash": canonical_json_sha256(raw_payload),
+        "violations": [v.to_dict() for v in violations],
+        "raw_payload": raw_payload,
+        "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    validation_path.write_text(json.dumps(log_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    return validation_path
+
+
+def validate_or_reject(
+    instance: Any,
+    schema: Dict[str, Any],
+    *,
+    semantic_fn: Optional[Callable[[Any, Optional[Dict[str, Any]]], List[Violation]]] = None,
+    semantic_ctx: Optional[Dict[str, Any]] = None,
+    validation_path: Optional[Path] = None,
+    task_id: str = "",
+    attempt_id: str = "",
+) -> None:
+    """Run schema + optional semantic validation, logging `validation.json` before raising `ValidationRejected`."""
+    violations = validate(instance, schema)
+    if not violations and semantic_fn is not None:
+        violations.extend(semantic_fn(instance, semantic_ctx))
+    if violations:
+        if validation_path is not None:
+            resolved_task_id = task_id or (str(instance.get("task_id", "")) if isinstance(instance, dict) else "")
+            resolved_attempt_id = attempt_id or (str(instance.get("attempt_id", "")) if isinstance(instance, dict) else "")
+            write_validation_log(
+                validation_path,
+                task_id=resolved_task_id or "unknown",
+                attempt_id=resolved_attempt_id or "unknown",
+                raw_payload=instance,
+                violations=violations,
+            )
+        raise ValidationRejected(
+            f"Validation rejected with {len(violations)} violation(s)",
+            violations=violations,
+            validation_path=str(validation_path) if validation_path else None,
+        )

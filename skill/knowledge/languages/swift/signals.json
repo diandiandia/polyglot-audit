@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_swift_01",
-    "pattern": "withUnsafeBytes\\s*\\{\\s*ptr\\s*=",
+    "pattern": "\\bwithUnsafeBytes\\s*\\{\\s*\\w+\\s*=\\s*\\$0\\.baseAddress",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-01"
+    "card_id": "swift-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_02",
-    "pattern": "NSKeyedUnarchiver\\.unarchiveObject\\(",
+    "pattern": "\\bNSKeyedUnarchiver\\.unarchiveObject\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-02"
+    "card_id": "swift-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_03",
-    "pattern": "json\\[\\\"token\\\"\\]\\s+as!\\s+String",
+    "pattern": "\\[[^\\]]+\\]\\s*as!\\s*\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-03"
+    "card_id": "swift-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_04",
-    "pattern": "if\\s+balance\\s*>=\\s*amount\\s*\\{\\s*await\\s+deduct\\(\\)",
+    "pattern": "\\bif\\s+\\w+\\s*>=\\s*\\w+\\s*\\{\\s*await\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-04"
+    "card_id": "swift-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_05",
-    "pattern": "webView\\.evaluateJavaScript\\(",
+    "pattern": "\\.evaluateJavaScript\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-05"
+    "card_id": "swift-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_06",
-    "pattern": "UserDefaults\\.standard\\.set\\(secretToken",
+    "pattern": "\\bUserDefaults\\.standard\\.set\\s*\\([^,\\n]+,\\s*forKey:",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-06"
+    "card_id": "swift-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_07",
-    "pattern": "baseDir\\.appendingPathComponent\\(userInput\\)",
+    "pattern": "^(?!.*lastPathComponent).*\\.\\s*appendingPathComponent\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-07"
+    "card_id": "swift-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_08",
-    "pattern": "try\\?\\s+JSONDecoder\\(\\)\\.decode\\(",
+    "pattern": "\\btry\\?\\s+JSONDecoder\\s*\\(\\s*\\)\\.decode\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-08"
+    "card_id": "swift-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_09",
-    "pattern": "NSRange\\(location:\\s*0,\\s*length:\\s*10\\)",
+    "pattern": "\\bNSRange\\s*\\(\\s*location:\\s*[^,)]+,\\s*length:\\s*[^)]+\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-09"
+    "card_id": "swift-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_swift_10",
-    "pattern": "Data\\(capacity:\\s*remoteSize\\)",
+    "pattern": "^(?!.*\\bguard\\s+).*\\bData\\s*\\(\\s*capacity:\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "swift-10"
+    "card_id": "swift-10",
+    "status": "active"
   }
 ]

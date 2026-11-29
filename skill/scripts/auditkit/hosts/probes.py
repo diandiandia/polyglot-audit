@@ -38,14 +38,21 @@ window still stays honestly UNKNOWN with the timed-out reason.
 #
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from auditkit.contracts.errors import ProbeRefusedError, RegistryUnregisteredError
+from auditkit.contracts.registry import REQUIRED_PROBE_INVARIANTS, load_probe_registry
 from auditkit.hosts.capabilities import FeatureState
 
 PROBE_LEVEL_CONSERVATIVE = "conservative"
@@ -266,6 +273,119 @@ def probe_headless_invocation(
         FeatureState.ENFORCED,
         method=method,
         evidence=f"headless call returned {len(out)} chars; first 80: {out[:80]!r}",
+    )
+
+
+_AUTH_FAILURE_SIGNATURES = (
+    "not logged in", "login", "api key", "api_key", "credentials",
+    "unauthorized", "authentication", "auth",
+)
+_PERMISSION_REFUSAL_SIGNATURES = (
+    "permission", "approval", "allowlist", "trust dialog", "sandbox mode",
+    "requires approval", "denied",
+)
+
+
+def probe_user_settings_auth_dependency(
+    binary_path: str,
+    host: str = "claude",
+    timeout: int = 20,
+) -> Dict[str, Any]:
+    """2026-11 counterexample #1, real probe (STR21-024): bare headless call.
+
+    Runs the bare headless shape WITHOUT any user-settings flag. A host that
+    drops authentication proves the dependency (mitigated: the adapter MUST
+    pass `--setting-sources user` / equivalent); a host that answers cleanly
+    has no dependency (enforced); anything inconclusive stays unknown.
+    """
+    args = _headless_args(host, "reply with OK")
+    cmd = [binary_path] + args
+    try:
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+        )
+    except subprocess.TimeoutExpired:
+        return make_feature(
+            FeatureState.UNKNOWN,
+            method="2026-11 regression probe (--setting-sources user auth dependency)",
+            reason="bare headless probe timed out; auth dependency inconclusive",
+        )
+    except OSError as exc:
+        return make_feature(
+            FeatureState.UNKNOWN,
+            method="2026-11 regression probe (--setting-sources user auth dependency)",
+            reason=f"probe failed to execute: {exc}",
+        )
+    combined = f"{res.stderr}\n{res.stdout}".lower()
+    if res.returncode == 0 and res.stdout.strip():
+        return make_feature(
+            FeatureState.ENFORCED,
+            method="2026-11 regression probe (--setting-sources user auth dependency)",
+            evidence="bare headless invocation answered without user settings",
+        )
+    if any(sig in combined for sig in _AUTH_FAILURE_SIGNATURES):
+        return make_feature(
+            FeatureState.MITIGATED,
+            method="2026-11 regression probe (--setting-sources user auth dependency)",
+            reason="bare headless invocation fails with an auth signature; "
+            "adapter must pass the user-settings flag",
+        )
+    return make_feature(
+        FeatureState.UNKNOWN,
+        method="2026-11 regression probe (--setting-sources user auth dependency)",
+        reason=f"bare headless probe exited {res.returncode} without an auth signature",
+    )
+
+
+def probe_headless_default_permission(
+    binary_path: str,
+    host: str = "claude",
+    timeout: int = 20,
+) -> Dict[str, Any]:
+    """2026-11 counterexample #2, real probe (STR21-024): default permission mode.
+
+    Runs the bare headless shape WITHOUT an explicit permission/sandbox flag.
+    A refusal signature or a stall (timeout -- the classic interactive-approval
+    hang) proves default mode is unsafe headless (mitigated: the adapter MUST
+    pass an explicit mode); a clean answer means default mode works (enforced).
+    """
+    args = _headless_args(host, "reply with OK")
+    cmd = [binary_path] + args
+    try:
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+        )
+    except subprocess.TimeoutExpired:
+        return make_feature(
+            FeatureState.MITIGATED,
+            method="2026-11 regression probe (headless default permission mode)",
+            reason="bare headless invocation stalled as if awaiting interactive approval; "
+            "an explicit permission/sandbox mode is required",
+        )
+    except OSError as exc:
+        return make_feature(
+            FeatureState.UNKNOWN,
+            method="2026-11 regression probe (headless default permission mode)",
+            reason=f"probe failed to execute: {exc}",
+        )
+    combined = f"{res.stderr}\n{res.stdout}".lower()
+    if res.returncode == 0 and res.stdout.strip():
+        return make_feature(
+            FeatureState.ENFORCED,
+            method="2026-11 regression probe (headless default permission mode)",
+            evidence="bare headless invocation answered under default permission mode",
+        )
+    if any(sig in combined for sig in _PERMISSION_REFUSAL_SIGNATURES):
+        return make_feature(
+            FeatureState.MITIGATED,
+            method="2026-11 regression probe (headless default permission mode)",
+            reason="bare headless invocation refused with a permission signature; "
+            "explicit permission/sandbox mode is required",
+        )
+    return make_feature(
+        FeatureState.UNKNOWN,
+        method="2026-11 regression probe (headless default permission mode)",
+        reason=f"bare headless probe exited {res.returncode} without a permission signature",
     )
 
 
@@ -550,7 +670,7 @@ def probe_timeout_cancellation(
             ),
         )
     try:
-        result = call_fn()
+        call_fn()
     except Exception as exc:  # noqa: BLE001 - the point is observing failure shape
         return make_feature(
             FeatureState.ENFORCED if "timed out" in str(exc).lower() else FeatureState.UNKNOWN,
@@ -727,3 +847,335 @@ def probe_host_capabilities(
                 pass
 
     return {"binary": binary_path, "probe_level": probe_level, "features": features}
+
+
+def _parse_version_tuple(text: str) -> Tuple[int, ...]:
+    match = re.search(r"(\d+(?:\.\d+)+)", text or "")
+    if not match:
+        return (0,)
+    return tuple(int(p) for p in match.group(1).split("."))
+
+
+@dataclass(frozen=True)
+class ProbeCommand:
+    """Validated, sandbox-profiled command and environment for an external syntax probe."""
+
+    tool: str
+    binary_path: str
+    argv: List[str]
+    env: Dict[str, str]
+    resource_caps: Dict[str, int]
+    invariants: Dict[str, Any]
+
+
+FORBIDDEN_PROBE_ENV_KEYS = frozenset(
+    {
+        "CTAGS",
+        "GOPROXY",
+        "GOSUMDB",
+        "GOTOOLCHAIN",
+        "CGO_ENABLED",
+        "GOCACHE",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "CLASSPATH",
+        "PYTHONPATH",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+    }
+)
+
+
+class ProbeRegistry:
+    """Enforces `skill/registry/probes.json` security profiles for external syntax tools."""
+
+    def __init__(self, registry_dir: Optional[Path] = None) -> None:
+        self.registry_dir = registry_dir
+        try:
+            self._registry = load_probe_registry(registry_dir)
+        except RegistryUnregisteredError as exc:
+            raise ProbeRefusedError(f"Invalid probe registry: {exc}", details=exc.details) from exc
+        self._probes: Dict[str, Dict[str, Any]] = dict(self._registry.get("probes") or {})
+
+    def list_tools(self) -> List[str]:
+        return sorted(self._probes.keys())
+
+    def get_profile(self, tool: str) -> Dict[str, Any]:
+        cfg = self._probes.get(tool)
+        if cfg is None:
+            raise ProbeRefusedError(
+                f"External syntax tool '{tool}' is not registered in probes.json; degrading to heuristic_regex",
+                details={"tool": tool},
+            )
+        invariants = cfg.get("invariants") or {}
+        for req in REQUIRED_PROBE_INVARIANTS:
+            if not invariants.get(req):
+                raise ProbeRefusedError(f"Probe '{tool}' violates invariant '{req}'")
+        return cfg
+
+    def build_probe(
+        self,
+        tool: str,
+        files: Sequence[str],
+        *,
+        tmpdir: str,
+        extra_args: Sequence[str] = (),
+        extra_env: Optional[Dict[str, str]] = None,
+        binary_override: Optional[str] = None,
+    ) -> ProbeCommand:
+        """Build exclusive argv/env for `tool`; rejects arbitrary flags, denied args, and env overrides."""
+        cfg = self.get_profile(tool)
+
+        if not isinstance(tmpdir, str) or not tmpdir.strip():
+            raise ProbeRefusedError(f"Probe '{tool}' requires an explicit tmpdir for readonly_plus_tmpdir")
+        if extra_args:
+            raise ProbeRefusedError(
+                f"Flag passthrough forbidden for probe '{tool}': rejected extra_args={list(extra_args)}",
+                details={"tool": tool, "rejected_args": list(extra_args)},
+            )
+        if not files:
+            raise ProbeRefusedError(f"Probe '{tool}' requires at least one target file")
+
+        deny_prefixes = tuple(cfg.get("argv_deny") or ())
+        clean_files: List[str] = []
+        for fpath in files:
+            s = str(fpath)
+            if not s or s.startswith("-") or s.startswith("@"):
+                raise ProbeRefusedError(
+                    f"Rejected unsafe file argument '{s}' (option/argfile injection blocked)",
+                    details={"tool": tool, "arg": s},
+                )
+            for denied in deny_prefixes:
+                if s == denied or s.startswith(denied):
+                    raise ProbeRefusedError(
+                        f"Rejected denied token '{s}' for probe '{tool}'",
+                        details={"tool": tool, "arg": s},
+                    )
+            clean_files.append(s)
+
+        env_profile = cfg.get("env_profile") or {}
+        allow_keys = set(env_profile.get("allow") or [])
+        forced_set = {str(k): str(v).format(tmpdir=tmpdir) for k, v in (env_profile.get("set") or {}).items()}
+
+        if extra_env:
+            for k in extra_env:
+                if k in FORBIDDEN_PROBE_ENV_KEYS or k in forced_set or k not in allow_keys:
+                    raise ProbeRefusedError(
+                        f"Forbidden environment variable '{k}' passed to probe '{tool}'",
+                        details={"tool": tool, "env_key": k},
+                    )
+
+        sanitized_env: Dict[str, str] = {}
+        for k in allow_keys:
+            if k in os.environ and k not in FORBIDDEN_PROBE_ENV_KEYS:
+                sanitized_env[k] = os.environ[k]
+        if extra_env:
+            for k, v in extra_env.items():
+                sanitized_env[k] = str(v)
+        sanitized_env["TMPDIR"] = tmpdir
+        sanitized_env.update(forced_set)
+
+        binary_path = binary_override
+        if binary_path is None:
+            for bname in cfg.get("binary_names") or [tool]:
+                found = shutil.which(bname)
+                if found:
+                    binary_path = found
+                    break
+        if not binary_path:
+            raise ProbeRefusedError(f"Binary for registered probe '{tool}' not installed in PATH")
+
+        profile_args = [str(arg).format(tmpdir=tmpdir) for arg in (cfg.get("argv_profile") or [])]
+        argv = [binary_path] + profile_args
+        if tool == "universal-ctags":
+            argv.append("--")
+        argv.extend(clean_files)
+
+        invariants = cfg["invariants"]
+        caps = dict(invariants["resource_caps"])
+        return ProbeCommand(
+            tool=tool,
+            binary_path=binary_path,
+            argv=argv,
+            env=sanitized_env,
+            resource_caps=caps,
+            invariants=dict(invariants),
+        )
+
+
+def probe_sqlite_runtime(timeout: int = 5) -> Dict[str, Any]:
+    """Probe SQLite runtime version out-of-process so `hosts` never imports `sqlite3`."""
+    method = "python subprocess probe of sqlite3 runtime"
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", "import sqlite3; print(sqlite3.sqlite_version)"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            ver = res.stdout.strip()
+            return make_feature(
+                FeatureState.ENFORCED,
+                method=method,
+                evidence=f"SQLite {ver} with WAL and BEGIN IMMEDIATE support",
+            )
+        return make_feature(
+            FeatureState.UNKNOWN,
+            method=method,
+            reason=f"sqlite probe exited {res.returncode}: {res.stderr.strip()[:120]}",
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return make_feature(FeatureState.UNKNOWN, method=method, reason=f"sqlite probe error: {exc}")
+
+
+def probe_syntax_tools(registry_dir: Optional[Path] = None, timeout: int = 5) -> Dict[str, Dict[str, Any]]:
+    """Non-destructively inspect registered syntax frontends (ctags/javac/go_list) vs min_version."""
+    reg = ProbeRegistry(registry_dir=registry_dir)
+    results: Dict[str, Dict[str, Any]] = {}
+    for tool in reg.list_tools():
+        cfg = reg.get_profile(tool)
+        min_ver_str = str(cfg.get("min_version") or "0.0.0")
+        bnames = list(cfg.get("binary_names") or [tool])
+        found = next((shutil.which(b) for b in bnames if shutil.which(b)), None)
+        if not found:
+            results[tool] = make_feature(
+                FeatureState.UNKNOWN,
+                method=f"shutil.which({bnames!r}) + version >= {min_ver_str}",
+                reason=f"{tool} not found in PATH; languages degrade to heuristic_regex",
+            )
+            continue
+        ver_flag = "version" if tool == "go_list" else "--version"
+        try:
+            res = subprocess.run(
+                [found, ver_flag],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+            )
+            out = (res.stdout or res.stderr or "").strip()
+            if res.returncode != 0 or not out:
+                results[tool] = make_feature(
+                    FeatureState.UNKNOWN,
+                    method=f"{found} {ver_flag}",
+                    reason=f"version command exited {res.returncode}",
+                )
+                continue
+            found_ver = _parse_version_tuple(out)
+            min_ver = _parse_version_tuple(min_ver_str)
+            if found_ver >= min_ver:
+                results[tool] = make_feature(
+                    FeatureState.ENFORCED,
+                    method=f"{found} {ver_flag} (>= {min_ver_str})",
+                    evidence=out.splitlines()[0][:160],
+                )
+            else:
+                results[tool] = make_feature(
+                    FeatureState.MITIGATED,
+                    method=f"{found} {ver_flag} (>= {min_ver_str})",
+                    reason=f"version {found_ver} below minimum {min_ver}; degraded to heuristic_regex",
+                )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            results[tool] = make_feature(
+                FeatureState.UNKNOWN,
+                method=f"{found} {ver_flag}",
+                reason=f"syntax probe failed: {exc}",
+            )
+    return results
+
+
+def _parse_probe_symbols(tool: str, stdout: str) -> List[Dict[str, Any]]:
+    """Parse probe stdout into symbol records for the inventory call graph.
+
+    universal-ctags JSON lines: {"name","path","line","end","kind",...};
+    javac / go_list profiles do not emit a per-symbol line format, so they
+    raise (the inventory layer degrades honestly to heuristic_regex).
+    """
+    if tool != "universal-ctags":
+        raise ProbeRefusedError(
+            f"No symbol parser registered for probe '{tool}'; refusing to pretend tool_assisted fidelity"
+        )
+    symbols: List[Dict[str, Any]] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or not obj.get("name") or not obj.get("path"):
+            continue
+        try:
+            line_start = int(obj.get("line") or 0)
+            line_end = int(obj.get("end") or line_start)
+        except (TypeError, ValueError):
+            continue
+        if line_start <= 0:
+            continue
+        symbols.append({
+            "path": str(obj["path"]),
+            "symbol": str(obj["name"]),
+            "line_start": line_start,
+            "line_end": max(line_start, line_end),
+            "kind": str(obj.get("kind") or "unknown"),
+        })
+    return symbols
+
+
+def build_syntax_executor(
+    registry_dir: Optional[Path] = None,
+    *,
+    tmpdir: Optional[str] = None,
+    snapshot_root: Optional[str] = None,
+) -> Callable[[str, List[str]], List[Dict[str, Any]]]:
+    """Build the tool_assisted executor callable ``(tool, files) -> [symbol records]``.
+
+    Enforces the registry profile exclusively (``ProbeRegistry.build_probe``),
+    applies the profile's resource caps, and parses stdout into symbol
+    records. Any profile refusal, non-zero exit, or unparsable output raises;
+    the inventory layer converts that into an honest heuristic_regex
+    degradation. This callable is created in ``hosts`` (the only package
+    allowed to spawn probe subprocesses) and injected into ``inventory`` by
+    ``app`` -- inventory itself never imports hosts (SD §3.3 DAG).
+    """
+    reg = ProbeRegistry(registry_dir=registry_dir)
+    workspace = tmpdir or tempfile.mkdtemp(prefix="polyglot-syntax-probe-")
+
+    def _execute(tool: str, files: List[str]) -> List[Dict[str, Any]]:
+        # Manifest paths are snapshot-relative; the probe subprocess runs with
+        # cwd=workspace and could not read them unresolved (caught by the
+        # STR21-011 fake-binary e2e: even real ctags would fail identically).
+        resolved_files = [
+            str(Path(snapshot_root) / f) if snapshot_root and not os.path.isabs(f) else f
+            for f in files
+        ]
+        cmd = reg.build_probe(tool, resolved_files, tmpdir=workspace)
+        caps = (cmd.invariants or {}).get("resource_caps") or {}
+        timeout_s = int(caps.get("timeout_seconds") or 30)
+        max_out = int(caps.get("max_output_bytes") or (16 * 1024 * 1024))
+        try:
+            proc = subprocess.run(
+                cmd.argv,
+                env=cmd.env,
+                capture_output=True,
+                timeout=timeout_s,
+                stdin=subprocess.DEVNULL,
+                cwd=workspace,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s") from exc
+        except OSError as exc:
+            raise ProbeRefusedError(f"Probe '{tool}' failed to launch: {exc}") from exc
+        if len(proc.stdout) > max_out:
+            raise ProbeRefusedError(f"Probe '{tool}' output exceeded max_output_bytes cap")
+        if proc.returncode != 0:
+            raise ProbeRefusedError(
+                f"Probe '{tool}' exited {proc.returncode}: {(proc.stderr or b'')[:200]!r}"
+            )
+        return _parse_probe_symbols(tool, proc.stdout.decode("utf-8", errors="replace"))
+
+    return _execute

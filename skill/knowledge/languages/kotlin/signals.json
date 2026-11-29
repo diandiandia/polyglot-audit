@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_kotlin_01",
-    "pattern": "javaApi\\.getUser\\(\\)!!",
+    "pattern": "\\.\\s*\\w+\\s*\\([^)\\n]*\\)\\s*!!",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-01"
+    "card_id": "kotlin-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_02",
-    "pattern": "startActivity\\(intent\\.getParcelableExtra",
+    "pattern": "\\bstartActivity\\s*\\(\\s*intent\\.getParcelableExtra",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-02"
+    "card_id": "kotlin-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_03",
-    "pattern": "intent\\.getSerializableExtra\\(",
+    "pattern": "\\bintent\\.getSerializableExtra\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-03"
+    "card_id": "kotlin-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_04",
-    "pattern": "webView\\.addJavascriptInterface\\(",
+    "pattern": "\\.addJavascriptInterface\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-04"
+    "card_id": "kotlin-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_05",
-    "pattern": "GlobalScope\\.launch\\s*\\{\\s*counter\\+\\+",
+    "pattern": "\\bGlobalScope\\.launch\\s*\\{[^}\\n]*\\+\\+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-05"
+    "card_id": "kotlin-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_06",
-    "pattern": "rawQuery\\(\\\"SELECT.*\\$id",
+    "pattern": "\\.rawQuery\\s*\\(\\s*\\\"[^\\\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\\"]*\\$\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-06"
+    "card_id": "kotlin-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_07",
-    "pattern": "Runtime\\.getRuntime\\(\\)\\.exec\\(\\\"sh -c \\$cmd\\\"\\)",
+    "pattern": "\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\.exec\\s*\\(\\s*\\\"[^\\\"]*\\$\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-07"
+    "card_id": "kotlin-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_08",
-    "pattern": "prefs\\.edit\\(\\)\\.putString\\(\\\"auth_token\\\"",
+    "pattern": "^(?!.*\\bEncryptedSharedPreferences\\b).*\\.edit\\s*\\(\\s*\\)\\.putString\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-08"
+    "card_id": "kotlin-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_09",
-    "pattern": "builder\\.sslSocketFactory\\(trustAll",
+    "pattern": "\\.sslSocketFactory\\s*\\(\\s*trustAll",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-09"
+    "card_id": "kotlin-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_kotlin_10",
-    "pattern": "user\\.copy\\(role\\s*=\\s*\\\"admin\\\"\\)",
+    "pattern": "\\.copy\\s*\\([^)\\n]*\\b(?:role|admin|is_?admin|permission|privilege)\\s*=",
     "kind": "sink",
     "strength": 3,
-    "card_id": "kotlin-10"
+    "card_id": "kotlin-10",
+    "status": "active"
   }
 ]

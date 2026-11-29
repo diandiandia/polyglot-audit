@@ -11,7 +11,6 @@
 import unittest
 from auditkit.analysis.connector import HypothesisConnector
 from auditkit.analysis.dedup import CandidateDeduplicator
-from auditkit.analysis.guards import GuardManager, GuardRecord
 from auditkit.analysis.hunter import HuntResultParser
 from auditkit.analysis.packets import PacketBuilder
 from auditkit.analysis.rating import RatingEngine
@@ -87,15 +86,16 @@ class TestAnalysis(unittest.TestCase):
             cand, "confirmed", "t-v1", impact=4, exploitability=4,
             impact_why="Unauthenticated pickle.load of attacker-controlled body",
             exploitability_why="HTTP endpoint reachable without credentials",
+            verify_attempt_id="att-v1",
         )
         self.assertEqual(f_conf["verdict"], "confirmed")
         self.assertEqual(f_conf["evidence_level"], "E2")
         self.assertEqual(f_conf["rating"]["final_severity"], "Critical")
         self.assertEqual(f_conf["rating"]["final_urgency"], "P0")
 
-        # Needs Validation -> E1
+        # Needs Validation -> E1 (closed blocker enum in blockers)
         f_val = verifier.create_finding_from_candidate(
-            cand, "needs_validation", "t-v2", blockers=["Missing config"], validation_plan="Run integration"
+            cand, "needs_validation", "t-v2", blockers=["missing_runtime_config"], validation_plan="Run integration"
         )
         self.assertEqual(f_val["verdict"], "needs_validation")
         self.assertEqual(f_val["evidence_level"], "E1")
@@ -104,8 +104,8 @@ class TestAnalysis(unittest.TestCase):
         verifier = Verifier()
         cand = {
             "candidate_id": "cand-1",
-            "source": {"path": "app.py", "line": 10},
-            "sink": {"path": "db.py", "line": 40},
+            "source": {"path": "app.py", "line": 10, "symbol": "get_input", "kind": "http"},
+            "sink": {"path": "db.py", "line": 40, "symbol": "query", "kind": "sqli"},
             "steps": [
                 {"path": "app.py", "line": 10, "role": "source", "note": "read"},
                 {"path": "db.py", "line": 40, "role": "sink", "note": "exec"},
@@ -116,6 +116,7 @@ class TestAnalysis(unittest.TestCase):
             cand, "confirmed", "t-v1", impact=4, exploitability=4,
             impact_why="Unauthenticated pickle.load of attacker-controlled body",
             exploitability_why="HTTP endpoint reachable without credentials",
+            verify_attempt_id="att-v1",
         )
 
         # Second opinion disagrees!

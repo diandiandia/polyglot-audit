@@ -11,8 +11,8 @@
   },
   "tracking_guards": "Check the script pins PATH to a fixed list of root-owned directories at the top (PATH=/usr/bin:/bin; export PATH) and invokes security-critical binaries by absolute path; check setuid scripts use setpriv/env -i or bash -p so inherited env is dropped; check IFS is reset explicitly (IFS=$' \\t\\n'); check exported functions are unset (-f) before privilege-sensitive work.",
   "not_candidate_when": "PATH is pinned to a constant, root-owned list before the first command and security-relevant binaries are called by absolute path, the script only ever runs from a trusted operator environment (interactive root shell, locked-down CI image) where no untrusted party can set variables, or the script runs under env -i / bash -p so the inherited environment is empty by construction.",
-  "synthetic_vulnerable_example": "cleanup_script_unqualified",
-  "synthetic_safe_example": "/usr/local/bin/cleanup_script_safe",
+  "synthetic_vulnerable_example": "sudo tar -cf /var/backups/archive.tar src/",
+  "synthetic_safe_example": "PATH=/usr/sbin:/usr/bin:/sbin:/bin; /usr/bin/tar -cf /var/backups/archive.tar src/",
   "public_references": [
     "CWE-426: Untrusted Search Path — https://cwe.mitre.org/data/definitions/426.html",
     "CWE-427: Uncontrolled Search Path Element — https://cwe.mitre.org/data/definitions/427.html",
@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_05",
-      "pattern": "cleanup_script_unqualified",
+      "pattern": "^(?!.*\\bPATH=)\\s*sudo\\s+[a-z][a-z0-9_-]*(?:\\s|$)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-05"
+      "card_id": "shell-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -9,10 +9,11 @@ Implements DSR-069 / SD-08 / SR-010:
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
 # 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-010  凭据/密钥值不得出现在报告（日志、JSON、Markdown 介质的脱敏）
-#   绑定实现: DSR-069
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
+# 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.9
+# SWR21-023 / SDR21-037:
+#   - SecretMasker.sanitize_layer_b1: 层 B1 仅遮蔽秘密字面值，保留文件相对路径与结构
+#   - SecretMasker.sanitize_layer_b2: 层 B2 portable.json 高基数/复合私有词元边界过滤
+#     + 保留安全词白名单 (auth/token/sql/upload 等) + 路径/URL/Email/Hash 遮蔽 + 禁自由文本
 #
 
 from __future__ import annotations
@@ -20,29 +21,26 @@ import csv
 import io
 import json
 import re
-from typing import Any
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 
 SECRET_PATTERNS = [
-    # API keys / Bearer tokens / claim tokens
+    # API keys / Bearer tokens / JWTs / vendor tokens / claim tokens
     (re.compile(r"(?i)(bearer\s+[a-zA-Z0-9_\-\.]{16,})"), "[REDACTED_BEARER_TOKEN]"),
-    # DSR-069 / SWR-010: quoted AND unquoted (env/header style) key=value
-    # forms of the declared credential families are both masked — a value
-    # inside a declared pattern family must not survive because it happened
-    # to be unquoted.
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?"), "[REDACTED_JWT]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"(?i)(api[_-]?key\s*[:=]\s*['\"]?)[a-zA-Z0-9_\-\.]{12,}(['\"]?)"), r"\1[REDACTED_API_KEY]\2"),
     (re.compile(r"(?i)(secret[_-]?key\s*[:=]\s*['\"]?)[a-zA-Z0-9_\-\.]{12,}(['\"]?)"), r"\1[REDACTED_SECRET]\2"),
-    (re.compile(r"(?i)(password\s*[:=]\s*['\"]?)[^'\"]{4,}(['\"]?)"), r"\1[REDACTED_PASSWORD]\2"),
+    (re.compile(r"(?i)(password\s*[:=]\s*['\"]?)[^'\"\s,;]{4,}(['\"]?)"), r"\1[REDACTED_PASSWORD]\2"),
     (re.compile(r"(?i)(claim_token\s*[:=]\s*['\"]?)[a-zA-Z0-9]{16,}(['\"]?)"), r"\1[REDACTED_TOKEN]\2"),
     (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
 ]
 
 
 def mask_secrets(text: str) -> str:
-    """Mask known credential patterns in text.
-
-    Requirements: SWR-010(凭据值不外泄) / DSR-069(已知模式脱敏)
-    """
+    """Mask known credential literal patterns while preserving file paths and syntax."""
     if not text:
         return text
 
@@ -53,14 +51,7 @@ def mask_secrets(text: str) -> str:
 
 
 def mask_tree(obj: Any) -> Any:
-    """Recursively mask every string value inside a JSON-serializable structure.
-
-    DSR-069 / SWR-010: JSON report media (findings.json, skill-review.json) must
-    not leak credential values stored in nested dicts/lists. Keys are preserved
-    (they carry schema meaning); only string values are masked.
-
-    Requirements: SWR-010(嵌套值脱敏) / DSR-069(JSON介质)
-    """
+    """Recursively mask every string value inside a JSON-serializable structure."""
     if isinstance(obj, str):
         return mask_secrets(obj)
     if isinstance(obj, dict):
@@ -73,13 +64,7 @@ def mask_tree(obj: Any) -> Any:
 
 
 def mask_json_text(json_text: str) -> str:
-    """Parse a JSON document, mask all string values, and re-serialize.
-
-    Falls back to plain textual masking if the payload is not valid JSON so
-    sanitization never silently degrades to a no-op.
-
-    Requirements: SWR-010(JSON脱敏) / DSR-069(降级不失效)
-    """
+    """Parse a JSON document, mask all string values, and re-serialize."""
     if not json_text:
         return json_text
     try:
@@ -90,15 +75,7 @@ def mask_json_text(json_text: str) -> str:
 
 
 def mask_csv_text(csv_text: str) -> str:
-    """Mask every cell of a CSV document (DSR-069 / SWR-010).
-
-    The document is parsed with the stdlib csv module so quoted multi-line
-    cells are handled correctly; each cell value is passed through the same
-    secret pattern substitution used for Markdown media. Comment/meta lines
-    starting with '#' are preserved verbatim (still passed through masking).
-
-    Requirements: SWR-010(CSV逐格脱敏) / DSR-069(介质覆盖)
-    """
+    """Mask every cell of a CSV document (DSR-069 / SWR-010)."""
     if not csv_text:
         return csv_text
 
@@ -107,3 +84,143 @@ def mask_csv_text(csv_text: str) -> str:
     for row in csv.reader(io.StringIO(csv_text)):
         writer.writerow([mask_secrets(cell) for cell in row])
     return output.getvalue()
+
+
+class SecretMasker:
+    """Dual-layer secret and identity sanitization helper (SWR21-023 / SD §4.9)."""
+
+    SECURITY_ALLOWLIST: FrozenSet[str] = frozenset({
+        "auth", "authentication", "authorization", "token", "sql", "sqli", "upload",
+        "uploads", "csrf", "xss", "ssrf", "xxe", "rce", "idor", "deserialization",
+        "path_traversal", "crypto", "password", "secret", "session", "cookie", "jwt",
+        "oauth", "acl", "rbac", "guard", "sanitizer", "signature", "cert", "tls",
+        # Terminal states, fidelities, verdicts, severity/urgency & anomaly categories
+        "complete", "incomplete", "paused", "finalizing", "adjudicating", "active",
+        "ready", "salvaged_from_corrupt", "ast_exact", "tool_assisted", "heuristic_regex",
+        "confirmed", "needs_validation", "rejected", "unverified",
+        "e1", "e2", "e3", "p0", "p1", "p2", "p3", "v1", "v2", "v3",
+        "critical", "high", "medium", "low", "info",
+        "flow", "coverage", "cost", "verification", "knowledge", "adaptation",
+        "error", "usage_missing", "unknown", "none", "true", "false", "exact",
+        "unavailable", "computed", "enforced", "mitigated", "portable",
+        "c", "cpp", "csharp", "go", "java", "rust", "python", "javascript",
+        "typescript", "kotlin", "scala", "php", "ruby", "swift", "shell", "en", "zh",
+        "snapshot_drift", "coverage_gap", "budget_exhausted", "packet_overflow",
+    })
+
+    _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+    _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+    _UNIX_OR_WIN_PATH_RE = re.compile(
+        r"(?:[A-Za-z]:\\[^\s'\"]+|(?:^|[\s'\"(])(?:\.{0,2}/)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)"
+    )
+    _HEX_HASH_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+    _CAMEL_PRIVATE_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
+    _COMPOUND_PRIVATE_RE = re.compile(r"\b[A-Za-z]+(?:[-_][A-Za-z0-9]+){2,}\b")
+    _ID_LIKE_VALUE_RE = re.compile(r"^(?:run|gen|snp|art|ht|vt|cand|f)-[A-Za-z0-9_-]{4,}$", re.IGNORECASE)
+    # `reason` carries program-generated diagnostic constants (telemetry-missing
+    # causes), not target-derived free text; keep it (capped at 64 chars) so the
+    # null-with-reason policy (SWR21-024) survives Layer B2 sanitization.
+    # `run_id_digest` is the one-way SHA-256 of the run id — already pseudonymous,
+    # and required verbatim (64 hex) by the portable_review contract.
+    # `rule_id` is a fixed program-side alert rule name (closed enum), not a
+    # target-derived compound identifier.
+    _SAFE_SCALAR_KEYS = frozenset(
+        {"run_id", "generation_id", "schema_version", "reason", "run_id_digest", "rule_id"}
+    )
+
+    def sanitize_layer_b1(self, payload: Any) -> Any:
+        """Layer B1 sanitization: mask raw secret literals ONLY while preserving paths and schema."""
+        if isinstance(payload, str):
+            return mask_secrets(payload)
+        if isinstance(payload, dict):
+            return {k: self.sanitize_layer_b1(v) for k, v in payload.items()}
+        if isinstance(payload, list):
+            return [self.sanitize_layer_b1(v) for v in payload]
+        if isinstance(payload, tuple):
+            return [self.sanitize_layer_b1(v) for v in payload]
+        return payload
+
+    @classmethod
+    def _filter_private_tokens(cls, text: str) -> str:
+        """Mask paths/URLs/emails/hashes and compound private identifiers with word-boundary filtering,
+        preserving security-analysis terms in SECURITY_ALLOWLIST.
+        """
+        s = mask_secrets(text)
+        s = cls._URL_RE.sub("[MASKED_URL]", s)
+        s = cls._EMAIL_RE.sub("[MASKED_EMAIL]", s)
+        s = cls._UNIX_OR_WIN_PATH_RE.sub(lambda m: " [MASKED_PATH]" if m.group(0).startswith(" ") else "[MASKED_PATH]", s)
+        s = cls._HEX_HASH_RE.sub("[MASKED_HASH]", s)
+
+        def _repl_word(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if tok.lower() in cls.SECURITY_ALLOWLIST:
+                return tok
+            if cls._ID_LIKE_VALUE_RE.match(tok):
+                return tok
+            return "[MASKED_IDENT]"
+
+        s = cls._CAMEL_PRIVATE_RE.sub(_repl_word, s)
+        s = cls._COMPOUND_PRIVATE_RE.sub(_repl_word, s)
+        return s
+
+    def sanitize_layer_b2(
+        self,
+        payload: Any,
+        *,
+        forbidden_identifiers: Optional[Tuple[str, ...] | List[str]] = None,
+        lock_export: bool = True,
+    ) -> Dict[str, Any]:
+        """Layer B2 sanitization for ``portable.json`` (SWR21-023 / SD §4.9):
+        - Rejects/strips free-text prose strings (>64 chars or multi-word narrative sentences).
+        - Applies word-boundary filtering for high-cardinality / compound private tokens
+          while preserving security-analysis keywords (auth/token/sql/upload/...).
+        - Masks file paths, URLs, emails, long hex hashes, and secret literals.
+        - Enforces ``export_locked=True`` by default unless caller specifies opt-out.
+        """
+        extra_forbidden = tuple(str(x).lower() for x in (forbidden_identifiers or ()) if x)
+
+        def _walk(node: Any, key_name: str = "") -> Any:
+            if node is None or isinstance(node, (bool, int, float)):
+                return node
+            if isinstance(node, str):
+                if key_name in self._SAFE_SCALAR_KEYS:
+                    return mask_secrets(node)[:64]
+                low = node.lower()
+                if any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", low) for term in extra_forbidden):
+                    return "[REDACTED_TARGET_IDENT]"
+                cleaned = self._filter_private_tokens(node)
+                # Forbid long free-text prose in Layer B2 portable payload
+                if len(cleaned) > 64 or (len(cleaned.split()) >= 5 and "[" not in cleaned):
+                    return "[REDACTED_FREE_TEXT]"
+                return cleaned
+            if isinstance(node, dict):
+                return {k: _walk(v, str(k)) for k, v in node.items()}
+            if isinstance(node, (list, tuple)):
+                return [_walk(v, key_name) for v in node]
+            return str(node)[:64]
+
+        if not isinstance(payload, dict):
+            return {"export_locked": bool(lock_export), "data": _walk(payload)}
+
+        out = _walk(payload)
+        if lock_export:
+            out["export_locked"] = True
+        return out
+
+    @classmethod
+    def check_layer_b2_clean(
+        cls,
+        portable_doc: Dict[str, Any],
+        forbidden_identifiers: Optional[List[str]] = None,
+    ) -> Tuple[bool, List[str]]:
+        """Validate Layer B2 portable doc contains zero leaked target terms/paths/URLs."""
+        errors: List[str] = []
+        serialized = json.dumps(portable_doc, ensure_ascii=False)
+        if cls._URL_RE.search(serialized):
+            errors.append("Layer B2 violation: URL leaked")
+        if cls._EMAIL_RE.search(serialized):
+            errors.append("Layer B2 violation: email leaked")
+        for term in forbidden_identifiers or []:
+            if term and re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", serialized, re.IGNORECASE):
+                errors.append(f"Layer B2 violation: private identifier '{term}' leaked")
+        return len(errors) == 0, errors

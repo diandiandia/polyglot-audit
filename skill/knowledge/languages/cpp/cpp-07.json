@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_07",
-      "pattern": "throw\\s+std::runtime_error",
+      "pattern": "~\\w+\\s*\\(\\s*\\)[^\\n]*noexcept\\s*\\(\\s*false\\s*\\)[^\\n]*throw\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-07"
+      "card_id": "cpp-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

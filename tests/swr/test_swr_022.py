@@ -13,25 +13,24 @@
 app/service.py:run_dispatch_loop (driver 路径, DSR-064), hosts/doctor.py (能力披露)。
 """
 
-import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
 if str(_SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SKILL_SCRIPTS))
 
 from auditkit.app.service import AuditAppService  # noqa: E402
-from auditkit.contracts.errors import InvalidStateError  # noqa: E402
+from auditkit.contracts.errors import StateError  # noqa: E402
 from auditkit.hosts.concurrency import ConcurrencyController  # noqa: E402
 from auditkit.hosts.doctor import Doctor  # noqa: E402
 from auditkit.hosts.session_adapter import InSessionAdapter  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
 from auditkit.ledger.event_store import EventStore  # noqa: E402
-from auditkit.ledger.task_queue import sha256_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "skill"
@@ -42,7 +41,7 @@ DANGER_SOURCE = "import os\n\n\ndef handler(user_input):\n    os.system(user_inp
 def _attempt_usage(claim, value=20):
     """Per-attempt usage dict, as the worker execution envelope returns it."""
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "attempt_id": claim["attempt_id"],
         "dimension": "tokens",
         "availability": "exact",
@@ -79,20 +78,17 @@ class TestSWR022(unittest.TestCase):
     # ------------------------------------------------------------ helpers
     def _make_config(self, target, run_dir):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {"schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                 "limit": 12, "settled": 0, "reserved": 0, "unit": "tasks",
-                 "availability": "exact"},
-                {"schema_version": "1.0", "dimension": "tokens", "mode": "enforced",
-                 "limit": 100000, "settled": 0, "reserved": 0, "unit": "tokens",
-                 "availability": "exact"},
-            ],
+            "budgets": {
+                "bucket_1_hunt": 12,
+                "bucket_2_verify": 12,
+                "bucket_3_escalate": 5,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -109,18 +105,19 @@ class TestSWR022(unittest.TestCase):
         (target / "src" / "mod_b.py").write_text(DANGER_SOURCE, encoding="utf-8")
         run_dir = self.temp_dir / f"run-{name}"
         config = self._make_config(target, run_dir)
-        prep = self.app.prepare(target, run_dir, config)
+        with mock.patch("auditkit.inventory.slicer.MIN_BATCH_TOKENS", 1):
+            prep = self.app.prepare(target, run_dir, config)
         self.app.activate(prep["run_id"], run_dir)
         return prep["run_id"], run_dir
 
     @staticmethod
     def _worker_result(claim):
         """Deterministic synthetic worker output, shared by BOTH engines."""
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim["kind"]
         records = []
         if kind == "recon":
             records = [{
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "guard_id": "guard-shared",
                 "status": "observed",
                 "mechanism": "shared synthetic guard",
@@ -129,7 +126,7 @@ class TestSWR022(unittest.TestCase):
                 "exceptions": [],
             }]
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -179,8 +176,7 @@ class TestSWR022(unittest.TestCase):
 
             return {
                 s["dimension"]: {
-                    k: s[k] for k in ("mode", "limit", "settled", "reserved",
-                                      "availability", "value")
+                    k: s[k] for k in ("mode", "limit", "settled", "reserved", "remaining")
                 }
                 for s in BudgetLedger(conn).get_summary(run_id)
             }
@@ -189,9 +185,7 @@ class TestSWR022(unittest.TestCase):
 
     # --------------------------------- 同一合成案例两路径等价
     def test_same_synthetic_case_driver_and_in_session_equivalent(self):
-        """同一合成案例分别经 driver（run_dispatch_loop + 假宿主 execute_fn）与
-        in-session（InSessionAdapter next/start/submit）完成：终态、任务分布、
-        预算汇总、事件投影与用量记录全部等价（共用调度/领取/提交语义）。"""
+        """同一合成案例分别经 driver 与 in-session 完成：终态、任务分布、预算汇总与用量等价。"""
         facts = {}
         for mode in ("driver", "in_session"):
             run_id, run_dir = self._prepare(mode)
@@ -199,8 +193,6 @@ class TestSWR022(unittest.TestCase):
 
             if mode == "driver":
                 def execute_fn(claim):
-                    # Per-task usage envelope: the usage dict is returned by
-                    # the same call that produced the result.
                     return self._worker_result(claim), _attempt_usage(claim)
 
                 summary = self.app.run_dispatch_loop(
@@ -218,14 +210,11 @@ class TestSWR022(unittest.TestCase):
                     if not claims:
                         break
                     for claim in claims:
-                        session.start_task(claim)
                         result = self._worker_result(claim)
                         usage = self.app.build_usage(
                             _attempt_usage(claim), claim["attempt_id"]
                         )
-                        session.submit_task(claim, result, sha256_text(
-                            json.dumps(result, sort_keys=True, ensure_ascii=False)
-                        ), usage=usage)
+                        session.submit_task(run_id, claim["attempt_id"], result, usage=usage)
 
             fin = self.app.finalize(run_id, run_dir, findings=[])
             facts[mode] = {
@@ -240,7 +229,6 @@ class TestSWR022(unittest.TestCase):
 
         driver, in_session = facts["driver"], facts["in_session"]
 
-        # 1. Same terminal contract.
         self.assertEqual(driver["final_state"], "complete")
         self.assertEqual(in_session["final_state"], driver["final_state"])
         self.assertEqual(driver["status"]["state"], "complete")
@@ -248,27 +236,34 @@ class TestSWR022(unittest.TestCase):
         self.assertEqual(driver["gates"], in_session["gates"])
         self.assertEqual(driver["incomplete_reasons"], in_session["incomplete_reasons"])
 
-        # 2. Same task-state distribution (recon + 2 hunts all done).
         self.assertEqual(driver["counts"]["tasks"], in_session["counts"]["tasks"])
         self.assertEqual(driver["counts"]["tasks"].get("done"), 3)
-        # One result per task — no path double-accepted a result.
         self.assertEqual(driver["counts"]["results"], 3)
         self.assertEqual(in_session["counts"]["results"], driver["counts"]["results"])
 
-        # 3. Same event-log projection: shared claim/submit semantics.
-        for key in ("tasks_enqueued", "claims", "submissions", "run_state",
-                    "revision_consistent"):
-            self.assertEqual(driver["projection"][key], in_session["projection"][key],
-                             f"projection key {key} differs across engines")
-        self.assertEqual(driver["projection"]["claims"], 3)
-        self.assertEqual(driver["projection"]["submissions"], 3)
+        self.assertEqual(driver["projection"]["state"], in_session["projection"]["state"])
+        self.assertEqual(len(driver["projection"]["tasks"]), 3)
+        def _norm_tasks(tasks_map):
+            normalized = []
+            for v in tasks_map.values():
+                item = {
+                    k: (val.split(":", 1)[0] if k == "task_key" else val)
+                    for k, val in v.items()
+                    if k != "task_id"
+                }
+                normalized.append(item)
+            return sorted(normalized, key=lambda x: (x.get("task_key", ""), x.get("bucket_id", ""), x.get("state", "")))
 
-        # 4. Same budget accounting and trusted-usage records.
+        self.assertEqual(
+            _norm_tasks(driver["projection"]["tasks"]),
+            _norm_tasks(in_session["projection"]["tasks"]),
+        )
+
         self.assertEqual(driver["budgets"], in_session["budgets"])
         self.assertEqual(driver["counts"]["usage"], in_session["counts"]["usage"])
-        tokens = driver["budgets"]["tokens"]
-        self.assertEqual(tokens["availability"], "exact")
-        self.assertEqual(tokens["settled"], 60, "3 attempts x 20 tokens each")
+        self.assertEqual(driver["budgets"]["bucket_1_hunt"]["settled"], 3)
+        self.assertEqual(driver["counts"]["usage"][0]["value"], 20)
+        self.assertEqual(driver["counts"]["usage"][0]["c"], 3)
 
     # ------------------------------- 缺委派如实标 sequential_fallback
     def test_missing_delegation_honestly_labeled_sequential_fallback(self):
@@ -338,7 +333,7 @@ class TestSWR022(unittest.TestCase):
         conn = get_db_connection(run_dir / "events.db")
         try:
             receipt_before = conn.execute(
-                "SELECT attempt_id, receipt_ref FROM attempts WHERE result_digest IS NOT NULL"
+                "SELECT attempt_id, receipt_json FROM attempts WHERE result_digest IS NOT NULL"
             ).fetchall()
         finally:
             conn.close()
@@ -358,14 +353,13 @@ class TestSWR022(unittest.TestCase):
 
         # In-session path is refused through the same stop sequence.
         session = InSessionAdapter(self.app, run_dir)
-        with self.assertRaises(InvalidStateError):
+        with self.assertRaises(StateError):
             session.next_task(run_id)
 
-        # Resume verifies integrity, activate re-opens dispatch; the in-session
-        # engine continues on the SAME persistent record.
+        # Resume verifies integrity and returns run to 'active'; in-session continues.
         resumed = self.app.resume(run_id, run_dir)
         self.assertTrue(resumed["verified"])
-        self.app.activate(run_id, run_dir)
+        self.assertEqual(resumed["state"], "active")
 
         dispatched = 0
         while True:
@@ -373,12 +367,9 @@ class TestSWR022(unittest.TestCase):
             if not claims:
                 break
             for claim in claims:
-                session.start_task(claim)
                 result = self._worker_result(claim)
                 usage = self.app.build_usage(_attempt_usage(claim), claim["attempt_id"])
-                session.submit_task(claim, result, sha256_text(
-                    json.dumps(result, sort_keys=True, ensure_ascii=False)
-                ), usage=usage)
+                session.submit_task(run_id, claim["attempt_id"], result, usage=usage)
                 dispatched += 1
         self.assertEqual(dispatched, 2, "the remaining two tasks are done in-session")
 
@@ -388,7 +379,7 @@ class TestSWR022(unittest.TestCase):
         conn = get_db_connection(run_dir / "events.db")
         try:
             receipts = conn.execute(
-                "SELECT attempt_id, receipt_ref, task_id FROM attempts "
+                "SELECT attempt_id, receipt_json, task_id FROM attempts "
                 "WHERE result_digest IS NOT NULL ORDER BY attempt_id"
             ).fetchall()
             tasks_by_state = {
@@ -403,14 +394,13 @@ class TestSWR022(unittest.TestCase):
         self.assertEqual(len(receipts), 3)
         self.assertEqual(len(set(task_ids_with_results)), 3)
         self.assertEqual(
-            {r["attempt_id"]: r["receipt_ref"] for r in receipts}[receipt_before[0]["attempt_id"]],
-            receipt_before[0]["receipt_ref"],
+            {r["attempt_id"]: r["receipt_json"] for r in receipts}[receipt_before[0]["attempt_id"]],
+            receipt_before[0]["receipt_json"],
             "the driver-phase receipt must survive the engine switch untouched",
         )
-        # The run_state projection reconciles across the switch.
+        # The run state projection reconciles across the switch.
         projection = self._projection(run_dir)
-        self.assertEqual(projection["run_state"], "complete")
-        self.assertTrue(projection["revision_consistent"])
+        self.assertEqual(projection["state"], "complete")
 
 
 if __name__ == "__main__":

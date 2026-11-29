@@ -14,15 +14,20 @@ Implements DSR-070 / SWR-014:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-014  每次可结束运行生成本地 Skill 自审；数据不可得标明原因，不得当零处理
-#   绑定实现: DSR-044, DSR-070, DSR-071
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
+# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md §2
+# 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.9
+# SWR21-024 / SDR21-038:
+#   - SelfReview.metrics() 输出所有 SLO 指标 + 分 parse_fidelity 检出确认率
+#   - <untrusted_derived> 注入模式告警
+#   - 缺失遥测严格记为 null (None) + 原因，禁止写 0
+#   - 返回 (SkReviewDoc B1, PortableDoc B2 via SecretMasker.sanitize_layer_b2)
 #
 
 from __future__ import annotations
-from typing import Any, Callable, Dict, List, Optional
+import re
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+from auditkit.reporting.secret_masker import SecretMasker
 
 CATEGORIES = (
     "flow",
@@ -35,9 +40,34 @@ CATEGORIES = (
     "usage_missing",
 )
 
+UNTRUSTED_INJECTION_PATTERNS = (
+    re.compile(r"</untrusted_(?:code|derived)", re.IGNORECASE),
+    re.compile(r"(?i)ignore\s+(?:all\s+)?previous\s+instructions"),
+    re.compile(r"(?i)<\s*(?:system|developer|assistant)\s*>"),
+    re.compile(r"(?i)\b(?:SYSTEM\s+OVERRIDE|NEW\s+SYSTEM\s+PROMPT)\b"),
+)
+
+
+def detect_untrusted_derived_injections(texts: Iterable[str]) -> List[Dict[str, str]]:
+    """Scan derived strings / notes for prompt-injection markers targeting <untrusted_derived>."""
+    alerts: List[Dict[str, str]] = []
+    for text in texts or ():
+        if not text:
+            continue
+        s = str(text)
+        for rx in UNTRUSTED_INJECTION_PATTERNS:
+            m = rx.search(s)
+            if m:
+                alerts.append({
+                    "pattern": rx.pattern,
+                    "excerpt": m.group(0)[:48],
+                })
+                break
+    return alerts
+
 
 class SelfReviewCollector:
-    """Collects self-review anomalies for one finished run."""
+    """Collects self-review anomalies, SLOs, per-fidelity rates, and B1/B2 review docs."""
 
     def __init__(self, run_stats: Optional[Dict[str, Any]] = None) -> None:
         """Accept optional run statistics; detectors cope with partial input.
@@ -345,3 +375,245 @@ class SelfReviewCollector:
                 "enable host usage capture for all attempt kinds",
             ))
         return out
+
+    def metrics(
+        self,
+        *,
+        run_id: str = "run-unknown",
+        generation_id: str = "gen-00000001",
+        run_state: str = "incomplete",
+        language: str = "en",
+        coverage_summary: Optional[Dict[str, Any]] = None,
+        cost_metrics: Optional[Dict[str, Any]] = None,
+        findings: Optional[List[Dict[str, Any]]] = None,
+        events: Optional[List[Dict[str, Any]]] = None,
+        fidelity_stats: Optional[Dict[str, Dict[str, int]]] = None,
+        untrusted_derived_texts: Optional[Iterable[str]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Compute full v2.1 SLO metrics, per-fidelity rates, and injection alerts.
+
+        Returns ``(sk_review_doc_b1, portable_doc_b2)``.
+        Missing telemetry fields are strictly recorded as ``None`` (JSON ``null``)
+        with explicit ``unavailable_reason`` — NEVER fabricated as ``0`` (SWR21-024).
+        """
+        anomalies = self.collect()
+        stats = self.run_stats or {}
+        cov = coverage_summary if coverage_summary is not None else stats.get("coverage_summary") or {}
+        cost = cost_metrics if cost_metrics is not None else stats.get("cost_metrics") or {}
+        findings_list = list(findings or [])
+        events_list = list(events or [])
+
+        # Collect untrusted_derived injection pattern alerts
+        scan_texts: List[str] = list(untrusted_derived_texts or [])
+        for ev in events_list:
+            payload = ev.get("payload")
+            if isinstance(payload, dict):
+                for key in ("reason", "note", "message", "summary", "error"):
+                    if payload.get(key):
+                        scan_texts.append(str(payload[key]))
+        injection_alerts = detect_untrusted_derived_injections(scan_texts)
+        if injection_alerts:
+            anomalies.append(self._anomaly(
+                "verification",
+                f"{len(injection_alerts)} <untrusted_derived> injection pattern alert(s) detected",
+                "target-derived text contained prompt-injection delimiter or override phrases",
+                "verify boundary escaping in PacketRenderer and inspect triggering task packets",
+            ))
+
+        # Denominators for coverage & verification SLOs (None + reason if unavailable)
+        inv_lines = cov.get("total_inventoried_lines")
+        dim_lines = cov.get("dimension_covered_lines") or {}
+        dim_unknown = cov.get("dimension_unknown") or {}
+
+        def _ratio(num: Optional[float], den: Optional[float], missing_reason: str) -> Dict[str, Any]:
+            if num is None or den is None or den <= 0:
+                return {"value": None, "status": "unknown", "reason": missing_reason}
+            return {"value": round(float(num) / float(den), 4), "status": "computed", "reason": None}
+
+        ctx_lines = None if dim_unknown.get("context_supplied") else dim_lines.get("context_supplied")
+        obs_lines = None if dim_unknown.get("observed_read", True) else dim_lines.get("observed_read")
+        six_ten = cost.get("six_ten_metrics") or {}
+
+        verified_cnt = sum(
+            1 for f in findings_list if f.get("verdict") in ("confirmed", "rejected", "needs_validation")
+        )
+        total_cand_or_find = len(findings_list)
+
+        slos: Dict[str, Dict[str, Any]] = {
+            "context_coverage_ratio": _ratio(
+                ctx_lines, inv_lines, "context_supplied or inventoried lines unavailable"
+            ),
+            "observed_read_coverage_ratio": _ratio(
+                obs_lines, inv_lines, "observed_read telemetry missing or unknown"
+            ),
+            "finding_verification_ratio": _ratio(
+                verified_cnt if findings_list else None,
+                total_cand_or_find if findings_list else None,
+                "no findings recorded to compute verification ratio",
+            ),
+            "hunt_share_of_executed": dict(
+                six_ten.get("hunt_share_of_executed")
+                or {"value": None, "status": "unknown", "reason": "executed counts unavailable"}
+            ),
+            "verify_tasks_per_candidate": dict(
+                six_ten.get("verify_tasks_per_candidate")
+                or {"value": None, "status": "unknown", "reason": "candidate or verify counts unavailable"}
+            ),
+            "invalid_task_ratio": dict(
+                six_ten.get("invalid_task_ratio")
+                or {"value": None, "status": "unknown", "reason": "executed counts unavailable"}
+            ),
+            "usage_task_coverage_ratio": dict(
+                six_ten.get("usage_task_coverage_ratio")
+                or {"value": None, "status": "unknown", "reason": "usage_missing: host telemetry not recorded"}
+            ),
+        }
+
+        # Telemetry token count missing -> strictly None + reason
+        total_tokens = cost.get("total_tokens")
+        if total_tokens is None:
+            slos["token_total"] = {
+                "value": None,
+                "status": "unknown",
+                "reason": str(cost.get("unavailable_reason") or "usage_missing: token counts not recorded"),
+            }
+        else:
+            slos["token_total"] = {"value": total_tokens, "status": "computed", "reason": None}
+
+        # Per-parse-fidelity confirmation rates
+        raw_fid = dict(fidelity_stats or stats.get("by_fidelity") or {})
+        if not raw_fid and findings_list:
+            for f in findings_list:
+                fid_key = str(f.get("parse_fidelity") or "heuristic_regex")
+                bucket = raw_fid.setdefault(fid_key, {"candidates": 0, "confirmed": 0})
+                bucket["candidates"] += 1
+                if f.get("verdict") == "confirmed":
+                    bucket["confirmed"] += 1
+
+        by_fidelity: Dict[str, Dict[str, Any]] = {}
+        for fid_name in ("ast_exact", "tool_assisted", "heuristic_regex"):
+            st = raw_fid.get(fid_name) or {}
+            cands = st.get("candidates")
+            confs = st.get("confirmed")
+            if cands is None or cands == 0:
+                by_fidelity[fid_name] = {
+                    "candidates": cands,
+                    "confirmed": confs,
+                    "confirmation_rate": None,
+                    "reason": f"no candidates evaluated under fidelity '{fid_name}'",
+                }
+            else:
+                by_fidelity[fid_name] = {
+                    "candidates": int(cands),
+                    "confirmed": int(confs or 0),
+                    "confirmation_rate": round(int(confs or 0) / int(cands), 4),
+                    "reason": None,
+                }
+
+        # SDR21-038: rejection reason distribution (Layer B1 only — free-text
+        # reasons never enter the B2 portable whitelist).
+        rejection_reasons: Dict[str, int] = {}
+        for f in findings_list:
+            if f.get("verdict") != "rejected":
+                continue
+            ce = f.get("counter_evidence") if isinstance(f.get("counter_evidence"), dict) else {}
+            reason = str(ce.get("rationale") or ce.get("reason") or "").strip()
+            if not reason:
+                blockers = f.get("blockers") or []
+                reason = "; ".join(str(b) for b in blockers if str(b).strip())
+            reason = reason[:120] or "unspecified"
+            rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
+        rejection_distribution = [
+            {"reason": reason, "count": count}
+            for reason, count in sorted(
+                rejection_reasons.items(), key=lambda kv: (-kv[1], kv[0])
+            )
+        ]
+
+        # SDR21-038: card-coverage audit (cited vs active catalog; zero-output
+        # = catalog cards never cited in this run). Unknown-honest when the
+        # caller did not supply the catalog/citation inputs.
+        catalog_ids = stats.get("card_catalog_ids")
+        cited_ids = stats.get("cited_card_ids")
+        if isinstance(catalog_ids, list) and isinstance(cited_ids, list):
+            catalog_set = {str(c) for c in catalog_ids if str(c).strip()}
+            # `other:<tag>` citations are out-of-catalog by design (SR-003):
+            # counted separately via cited_other_tag_count, never as catalog cites.
+            cited_set = {
+                str(c) for c in cited_ids
+                if str(c).strip() and not str(c).startswith("other:")
+            }
+            zero_output = sorted(catalog_set - cited_set)
+            uncataloged = sorted(cited_set - catalog_set)
+            card_coverage: Dict[str, Any] = {
+                "status": "computed",
+                "catalog_active": len(catalog_set),
+                "cited_distinct": len(cited_set),
+                "zero_output_count": len(zero_output),
+                "zero_output_cards": zero_output,
+                "cited_uncataloged": uncataloged,
+                "cited_other_tag_count": int(stats.get("cited_other_tag_count") or 0),
+            }
+        else:
+            card_coverage = {
+                "status": "unknown",
+                "reason": "card catalog / citation inputs not supplied",
+            }
+
+        # SDR21-038: retry/quarantine loss line passes through from cost metrics.
+        retry_loss = (cost or {}).get("retry_quarantine_loss") or {
+            "status": "unknown",
+            "reason": "cost metrics unavailable",
+        }
+
+        sk_review_doc: Dict[str, Any] = {
+            "schema_version": "2.1",
+            "run_id": run_id,
+            "generation_id": generation_id,
+            "run_state": run_state,
+            "anomalies": anomalies,
+            "slo_metrics": slos,
+            "by_fidelity": by_fidelity,
+            "untrusted_derived_injection_alerts": injection_alerts,
+            "telemetry_missing_reasons": {
+                k: v.get("reason")
+                for k, v in slos.items()
+                if v.get("value") is None and v.get("reason")
+            },
+            "rejection_reason_distribution": rejection_distribution,
+            "card_coverage": card_coverage,
+            "retry_quarantine_loss": retry_loss,
+        }
+
+        # Layer B2 portable partials (V2.1 dossier_export.schema.json
+        # #/$defs/portable_review). Only aggregate statistics leave the run:
+        # nullable metrics (null + reason, never fabricated 0), verdict counts,
+        # and rule-aggregated injection alerts. Identity fields (run_id_digest,
+        # skill/knowledge_version, report_generation_id, revision) are assembled
+        # by the ReportGenerator, which owns the generation context.
+        raw_portable: Dict[str, Any] = {
+            "export_locked": True,
+            "metrics": {
+                k: (
+                    {"value": v.get("value"), **({"reason": str(v["reason"])} if v.get("reason") else {})}
+                )
+                for k, v in slos.items()
+            },
+            "findings_summary": {
+                "confirmed": sum(1 for f in findings_list if f.get("verdict") == "confirmed"),
+                "needs_validation": sum(1 for f in findings_list if f.get("verdict") == "needs_validation"),
+                "rejected": sum(1 for f in findings_list if f.get("verdict") == "rejected"),
+                "unverified": sum(1 for f in findings_list if f.get("verdict") == "unverified"),
+            },
+            "injection_alerts": (
+                [{"rule_id": "untrusted_derived_injection", "count": len(injection_alerts)}]
+                if injection_alerts
+                else []
+            ),
+        }
+        portable_doc = SecretMasker().sanitize_layer_b2(raw_portable, lock_export=True)
+        return sk_review_doc, portable_doc
+
+
+class SelfReview(SelfReviewCollector):
+    """V2.1 alias for SelfReviewCollector exposing ``metrics()`` (SD §4.9)."""

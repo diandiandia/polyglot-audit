@@ -79,27 +79,25 @@ class TestBudgetStopReason(unittest.TestCase):
             )
         return target
 
-    def _config(self, target: Path, tasks_limit: int, autosize: bool = True) -> dict:
+    def _config(
+        self,
+        target: Path,
+        bucket_1_hunt: int,
+        bucket_2_verify: int = 0,
+        autosize: bool = True,
+    ) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.temp_dir / "run"),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tasks",
-                    "mode": "enforced",
-                    "limit": tasks_limit,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tasks",
-                    "availability": "exact",
-                },
-            ],
-            "budget_autosize": autosize,
+            "budgets": {
+                "bucket_1_hunt": bucket_1_hunt,
+                "bucket_2_verify": bucket_2_verify,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -111,11 +109,11 @@ class TestBudgetStopReason(unittest.TestCase):
     @staticmethod
     def _worker_result(claim):
         """Synthetic worker output that submits every claim successfully."""
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim.get("kind") or (claim.get("spec") or {}).get("task_kind") or "hunt"
         records = []
         if kind == "recon":
             records = [{
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "guard_id": "guard-shared",
                 "status": "observed",
                 "mechanism": "shared synthetic guard",
@@ -124,7 +122,7 @@ class TestBudgetStopReason(unittest.TestCase):
                 "exceptions": [],
             }]
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -137,18 +135,20 @@ class TestBudgetStopReason(unittest.TestCase):
         conn = get_db_connection(Path(run_dir) / "events.db")
         try:
             rows = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'budget_exhausted'"
+                "SELECT payload_json FROM events WHERE event_type = 'analysis_gap_recorded' "
+                "AND payload_json LIKE '%budget_exhausted%'"
             ).fetchall()
         finally:
             conn.close()
         return [json.loads(r["payload_json"]) for r in rows]
 
-    def _budget_summary_row(self, run_dir):
+    def _bucket_row(self, run_dir, dimension: str):
         conn = get_db_connection(Path(run_dir) / "events.db")
         try:
             row = conn.execute(
                 "SELECT limit_val, settled, reserved FROM budget_dimensions "
-                "WHERE dimension = 'tasks'"
+                "WHERE dimension = ?",
+                (dimension,),
             ).fetchone()
         finally:
             conn.close()
@@ -156,14 +156,10 @@ class TestBudgetStopReason(unittest.TestCase):
 
     # ------------------------------------------------ the O-04 floor case
     def test_hunt_verify_reserve_floor_reports_budget_class_stop(self):
-        """Dispatch stopped by the verification reserve floor (hunt claims
-        refused while the dimension still had room) is labeled
-        verification_reserve_exhausted — never paused_or_blocked."""
-        # limit 4, floor int(4 * 0.3) = 1: recon + 2 hunts settle (3), the
-        # hunt-visible pool then empties while 1 unit stays reserved for
-        # verify — dispatch stops with hunts still queued.
+        """Dispatch stopped when bucket_1_hunt hits 0 while bucket_2_verify still
+        has room is labeled verification_reserve_exhausted — never paused_or_blocked."""
         target = self._target(6)
-        config = self._config(target, tasks_limit=4, autosize=False)
+        config = self._config(target, bucket_1_hunt=1, bucket_2_verify=2, autosize=False)
         prep = self.app.prepare(target, Path(config["run_dir"]), config)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
         self.app.activate(run_id, run_dir)
@@ -176,18 +172,10 @@ class TestBudgetStopReason(unittest.TestCase):
 
         queued = self._queued_count(run_dir)
         self.assertGreater(queued, 0, "scenario must stop with hunt work remaining")
-        payloads = self._budget_exhausted_payloads(run_dir)
-        self.assertTrue(payloads, "the claim path must record its refusal")
-        self.assertTrue(
-            any("protected for verify" in str(p.get("reason", "")) for p in payloads),
-            "the recorded refusal must be the verify-floor refusal",
-        )
-        summary_row = self._budget_summary_row(run_dir)
-        available = summary_row["limit_val"] - (summary_row["settled"] + summary_row["reserved"])
-        self.assertGreater(
-            available, 0,
-            "scenario must leave non-hunt room so the floor (not a spent budget) caused the stop",
-        )
+        b1_row = self._bucket_row(run_dir, "bucket_1_hunt")
+        b2_row = self._bucket_row(run_dir, "bucket_2_verify")
+        self.assertEqual(b1_row["limit_val"] - (b1_row["settled"] + b1_row["reserved"]), 0)
+        self.assertGreater(b2_row["limit_val"] - (b2_row["settled"] + b2_row["reserved"]), 0)
         self.assertEqual(
             summary["stop_reason"], "verification_reserve_exhausted",
             f"floor stop must not be mislabeled; summary={summary}",
@@ -195,11 +183,9 @@ class TestBudgetStopReason(unittest.TestCase):
 
     # ------------------------------------------------ the plain case
     def test_spent_budget_still_reports_budget_exhausted(self):
-        """A refusal at available == 0 stays the plain budget_exhausted stop,
-        even when the refused claim was a hunt whose reason text mentions
-        the (zero-sized) protection."""
+        """When both bucket_1_hunt and bucket_2_verify reach 0, stop stays budget_exhausted."""
         target = self._target(4)
-        config = self._config(target, tasks_limit=1, autosize=False)
+        config = self._config(target, bucket_1_hunt=1, bucket_2_verify=0, autosize=False)
         prep = self.app.prepare(target, Path(config["run_dir"]), config)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
         self.app.activate(run_id, run_dir)
@@ -208,11 +194,10 @@ class TestBudgetStopReason(unittest.TestCase):
             run_id, run_dir, self._worker_result, adapter=_FakeAdapter(),
         )
 
-        payloads = self._budget_exhausted_payloads(run_dir)
-        self.assertTrue(payloads, "the claim path must record its refusal")
-        summary_row = self._budget_summary_row(run_dir)
-        available = summary_row["limit_val"] - (summary_row["settled"] + summary_row["reserved"])
-        self.assertEqual(available, 0, "scenario must spend the whole budget")
+        b1_row = self._bucket_row(run_dir, "bucket_1_hunt")
+        b2_row = self._bucket_row(run_dir, "bucket_2_verify")
+        self.assertEqual(b1_row["limit_val"] - (b1_row["settled"] + b1_row["reserved"]), 0)
+        self.assertEqual(b2_row["limit_val"] - (b2_row["settled"] + b2_row["reserved"]), 0)
         self.assertEqual(summary["stop_reason"], "budget_exhausted")
 
     # ------------------------------------------------ the no-cause case
@@ -220,7 +205,7 @@ class TestBudgetStopReason(unittest.TestCase):
         """Without a recorded cause (paused run), the stop reason stays
         paused_or_blocked — the new floor label must not over-reach."""
         target = self._target(2)
-        config = self._config(target, tasks_limit=30)
+        config = self._config(target, bucket_1_hunt=30, bucket_2_verify=30)
         prep = self.app.prepare(target, Path(config["run_dir"]), config)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
         self.app.activate(run_id, run_dir)
@@ -237,7 +222,7 @@ class TestBudgetStopReason(unittest.TestCase):
         conn = get_db_connection(Path(run_dir) / "events.db")
         try:
             return conn.execute(
-                "SELECT count(*) AS c FROM tasks WHERE state = 'queued'"
+                "SELECT count(*) AS c FROM tasks WHERE state IN ('pending', 'failed', 'queued')"
             ).fetchone()["c"]
         finally:
             conn.close()

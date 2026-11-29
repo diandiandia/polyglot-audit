@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_02",
-      "pattern": "eval\\(user_expression\\)",
+      "pattern": "(?<![.\\w])\\beval\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-02"
+      "card_id": "py-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

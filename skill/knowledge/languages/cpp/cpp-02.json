@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_02",
-      "pattern": "std::thread\\(\\[this\\]",
+      "pattern": "\\bstd::thread\\s*\\(\\s*\\[\\s*this\\s*\\]",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-02"
+      "card_id": "cpp-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

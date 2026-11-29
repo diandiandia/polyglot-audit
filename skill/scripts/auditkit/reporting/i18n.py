@@ -19,7 +19,7 @@ Implements DSR-068 / SWR-012:
 
 from __future__ import annotations
 import logging
-from typing import Dict, List
+from typing import Dict
 
 _logger = logging.getLogger("auditkit.reporting.i18n")
 
@@ -32,14 +32,20 @@ STATE_LABELS: Dict[str, Dict[str, str]] = {
     "en": {
         "complete": "complete",
         "incomplete": "incomplete (run interrupted or budget exhausted)",
+        "paused": "paused",
         "finalizing": "finalizing",
+        "adjudicating": "adjudicating",
+        "salvaged_from_corrupt": "salvaged_from_corrupt (INCOMPLETE: recovered from corrupt ledger)",
         "unknown": "unknown state",
     },
     "zh": {
         "complete": "完整（计划范围处理与门禁对账完成；不代表无漏洞）",
         "incomplete": "不完整（运行中断或预算耗尽；未处理部分已在缺口中如实列出）",
-        "finalizing": "收尾中",
-        "unknown": "未知状态",
+        "paused": "已暂停 (paused)",
+        "finalizing": "收尾中 (finalizing)",
+        "adjudicating": "裁决复核中 (adjudicating)",
+        "salvaged_from_corrupt": "从损坏账本抢救恢复 (salvaged_from_corrupt：不得宣称完整)",
+        "unknown": "未知状态 (unknown)",
     },
 }
 
@@ -129,10 +135,26 @@ LABELS: Dict[str, Dict[str, str]] = {
         "cache_section": "## Cache & Protocol Overhead",
         "cache_hits": "Cache Hits",
         "protocol_overhead": "Protocol Overhead (tasks)",
+        "m_protocol_overhead_ratio": "Protocol Overhead Ratio (SLO <= 15%)",
+        "m_empty_receipt_bytes": "Max No-Findings Receipt (bytes, SLO <= 1024)",
         "non_computable": "non-computable",
         "unavailable": "unavailable",
         "stage_breakdown": "## Stage Breakdown",
         "metrics_six_ten": "## Design Metrics (SYSTEM_DESIGN section 6.10)",
+        "rejection_distribution": "Rejection Reason Distribution",
+        "card_coverage": "Knowledge Card Coverage",
+        "cards_catalog_active": "Active catalog cards",
+        "cards_cited_distinct": "Distinct cards cited",
+        "cards_zero_output": "Zero-output cards (never cited)",
+        "cards_zero_output_list": "Zero-output card ids",
+        "cards_uncataloged": "Cited ids outside the catalog",
+        "cards_other_tag": "other:<tag> citations",
+        "retry_quarantine_loss": "Retry / Quarantine Loss (SDR21-038)",
+        "m_loss_executed_tasks": "Executed tasks",
+        "m_loss_retried_tasks": "Retried tasks (>1 attempt)",
+        "m_loss_redo_tasks": "Redo tasks (retried then completed)",
+        "m_loss_quarantined_tasks": "Quarantined tasks",
+        "m_redo_rate": "Redo rate (retried-then-completed / executed, SLO <= 3%)",
         "m_hunt_share": "Review (hunt) share of executed tasks",
         "m_verify_per_candidate": "Verify tasks per candidate",
         "m_invalid_ratio": "Invalid task ratio (quarantined+failed / executed)",
@@ -150,6 +172,12 @@ LABELS: Dict[str, Dict[str, str]] = {
         "recommendation": "Recommendation",
         "unknown_note": "Unknown note",
         "local_dossier_note": "- This local self-review may reference the run dossier; the portable JSON export is whitelist-only and is not written unless explicitly enabled.",
+        "dashboard_heading": "## 0. Executive Dashboard (State / Fidelity / Coverage / Urgency)",
+        "fidelity_label": "Parse Fidelity Distribution",
+        "coverage_label": "Coverage Breakdown",
+        "urgency_label": "Urgency Distribution",
+        "salvaged_banner": "> **[WARNING] SALVAGED FROM CORRUPT LEDGER (`salvaged_from_corrupt`)**: Integrity recovery mode is active; completeness is explicitly NOT claimed and critical outputs require manual verification.",
+        "offloaded_note": "Full step trace exceeds inline limit; offloaded to",
     },
     "zh": {
         "report_title": "# 源代码安全审计报告 (Source Code Security Audit Report)",
@@ -236,10 +264,13 @@ LABELS: Dict[str, Dict[str, str]] = {
         "cache_section": "\n## 缓存与协议开销 (Cache & Protocol Overhead)\n",
         "cache_hits": "缓存命中 (Cache Hits)",
         "protocol_overhead": "协议开销任务数 (Protocol Overhead)",
+        "m_protocol_overhead_ratio": "协议开销比 (SLO ≤ 15%)",
+        "m_empty_receipt_bytes": "最大无发现回执体积 (字节, SLO ≤ 1024)",
         "non_computable": "不可计算 (non-computable)",
         "unavailable": "不可得 (unavailable)",
         "stage_breakdown": "\n## 阶段任务明细 (Stage Breakdown)\n",
         "metrics_six_ten": "\n## 设计指标 (SYSTEM_DESIGN §6.10)\n",
+        "m_redo_rate": "重做率（重试后完成 / 已执行，SLO ≤ 3%）",
         "m_hunt_share": "审读（hunt）占已执行任务比",
         "m_verify_per_candidate": "每候选验证任务数",
         "m_invalid_ratio": "无效任务比例（隔离+失败 / 已执行）",
@@ -257,6 +288,12 @@ LABELS: Dict[str, Dict[str, str]] = {
         "recommendation": "建议",
         "unknown_note": "数据缺失说明",
         "local_dossier_note": "- 本地自审报告可引用运行卷宗；可移植 JSON 导出仅含白名单字段，未显式开启时不写出。",
+        "dashboard_heading": "## 0. 审计总览面板 (State / Fidelity / Coverage / Urgency)",
+        "fidelity_label": "解析保真度分布",
+        "coverage_label": "多维覆盖总览",
+        "urgency_label": "紧迫度分布",
+        "salvaged_banner": "> **[警告] 本次结果来自损坏账本抢救恢复 (`salvaged_from_corrupt`)**：处于恢复态，严禁宣称 `complete`，未核实结论须人工复核。",
+        "offloaded_note": "完整追踪正文超过内联限值，已外移至",
     },
 }
 

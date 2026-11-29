@@ -5,8 +5,6 @@ Requirements: SR-031（每次可结束运行产出运行教训文档；防污染
              <run-dir>/report/lessons.md，允许人工续写）
 """
 
-import hashlib
-import json
 import shutil
 import sys
 import tempfile
@@ -31,17 +29,17 @@ class TestSWR031LessonsArchive(unittest.TestCase):
         self.target = FIXTURES_APP
         self.run_dir = self.temp_dir / "run"
         cfg = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(self.target),
             "run_dir": str(self.run_dir),
             "report_language": "zh",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 30, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 30,
+                "bucket_2_verify": 10,
+                "bucket_3_escalate": 5,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False, "allow_unverified_network": False,
                 "allow_unverified_write": False, "user_approved": True,
@@ -60,15 +58,11 @@ class TestSWR031LessonsArchive(unittest.TestCase):
             if not claims:
                 break
             for c in claims:
-                self.app.start(self.run_dir, c)
-                kind = (c.get("spec") or {}).get("task_kind") or "hunt"
-                res = {"schema_version": "1.0", "task_id": c["task_id"],
+                kind = c["kind"]
+                res = {"schema_version": "2.1", "task_id": c["task_id"],
                        "attempt_id": c["attempt_id"], "kind": kind,
                        "coverage": [], "records": [], "overflow": []}
-                digest = hashlib.sha256(
-                    json.dumps(res, sort_keys=True, ensure_ascii=False).encode("utf-8")
-                ).hexdigest()
-                self.app.submit(self.run_dir, c, res, digest)
+                self.app.submit(self.run_id, c["attempt_id"], res, run_dir=self.run_dir)
 
     def test_complete_run_archives_lessons_md_per_template(self):
         self._drain_and_finalize()

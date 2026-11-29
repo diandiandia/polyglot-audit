@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_02",
-      "pattern": "ctx\\.lookup\\(userInput\\)",
+      "pattern": "^(?!.*\\b(?:isAllowed|allowlist|validate|whitelist)\\w*\\s*\\().*\\.\\s*lookup\\s*\\(\\s*(?![\\\"']java:comp/)[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-02"
+      "card_id": "java-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

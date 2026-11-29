@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_10",
-      "pattern": "new\\s+Regex\\(pattern\\);",
+      "pattern": "\\bnew\\s+Regex\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-10"
+      "card_id": "csharp-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

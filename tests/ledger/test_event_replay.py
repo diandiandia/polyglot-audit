@@ -1,0 +1,114 @@
+"""STR21-015: event replay vs projection equality + illegal transition rejection.
+
+SDR21-016 acceptance: "事件重放与投影视图完全一致；非法跨态迁移拦截".
+The replay projection (replay_events) must agree with the physical tables;
+illegal FSM transitions must raise StateError.
+"""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from auditkit.contracts.errors import StateError
+from auditkit.ledger.budget import BudgetLedger
+from auditkit.ledger.db import Ledger, init_database
+from auditkit.ledger.event_store import EventStore
+from auditkit.ledger.task_queue import TaskQueue
+
+
+def _hunt_spec(unit_id: str = "u-1") -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "snapshot_id": "snp-replay",
+        "unit": {"unit_id": unit_id, "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}]},
+    }
+
+
+class TestEventReplayProjection(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-replay-"))
+        self.db_path = self.temp_dir / "events.db"
+        init_database(self.db_path)
+        self.ledger = Ledger(self.db_path)
+        self.conn = self.ledger.conn
+        self.store = EventStore(self.conn)
+        self.budget = BudgetLedger(self.conn)
+        self.queue = TaskQueue(self.conn)
+        self.run_id = "run-replay-1"
+        self.store.create_run(self.run_id, "snp-replay")
+        self.store.transition_state(self.run_id, "ready", "ready")
+        self.budget.init_three_buckets(self.run_id, bucket_1_hunt=4, bucket_2_verify=4, bucket_3_escalate=1)
+        self.store.transition_state(self.run_id, "active", "active")
+
+    def tearDown(self):
+        self.ledger.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_replay_projection_matches_physical_tables(self):
+        tid = self.queue.enqueue(self.run_id, "hunt:u-1", "hunt", _hunt_spec("u-1"))
+        offer = self.queue.next_batch(self.run_id, 1, mode="in_session", run_dir=self.temp_dir)[0]
+        result = {
+            "schema_version": "2.1",
+            "task_id": offer["task_id"],
+            "attempt_id": offer["attempt_id"],
+            "kind": "hunt",
+            "coverage": [],
+            "records": [],
+            "overflow": [],
+        }
+        self.queue.submit(offer["attempt_id"], json.dumps(result), mode="in_session", run_dir=self.temp_dir)
+        self.store.append_event(
+            self.run_id,
+            "analysis_gap_recorded",
+            {"gap_kind": "unexamined_categories", "reason": "replay-equality fixture"},
+        )
+
+        replay = self.store.replay_events(self.run_id)
+
+        row = self.conn.execute(
+            "SELECT state, revision FROM runs WHERE run_id = ?", (self.run_id,)
+        ).fetchone()
+        self.assertEqual(replay["state"], row["state"])
+        self.assertEqual(replay["revision"], row["revision"])
+        # Task projection agrees with the physical task table.
+        trow = self.conn.execute(
+            "SELECT state FROM tasks WHERE task_id = ?", (tid,)
+        ).fetchone()
+        self.assertEqual(replay["tasks"].get(tid, {}).get("state"), trow["state"])
+        # Gap events land in the projection exactly once each.
+        gap_events = [
+            e for e in self.store.get_events(self.run_id)
+            if e["event_type"] == "analysis_gap_recorded"
+        ]
+        self.assertEqual(len(replay["analysis_gaps"]), len(gap_events))
+
+    def test_replay_detects_event_sequence_gap_as_corruption(self):
+        # Physically delete one middle event -> revision sequence breaks;
+        # replay must fail closed instead of silently projecting a lie.
+        events = self.store.get_events(self.run_id)
+        self.assertTrue(len(events) >= 2)
+        victim = events[1]["revision"]
+        self.conn.execute("DELETE FROM events WHERE run_id = ? AND revision = ?", (self.run_id, victim))
+        self.conn.commit()
+        with self.assertRaises(Exception):
+            self.store.replay_events(self.run_id)
+
+    def test_illegal_state_transitions_rejected(self):
+        # Active runs cannot jump to terminal states, and terminal states are
+        # frozen (complete -> anything is illegal).
+        with self.assertRaises(StateError):
+            self.store.transition_state(self.run_id, "complete", "skip verification")
+        store2 = EventStore(self.conn)
+        store2.transition_state(self.run_id, "paused", "test")
+        with self.assertRaises(StateError):
+            store2.transition_state(self.run_id, "complete", "paused cannot finalize directly")
+        with self.assertRaises(StateError):
+            store2.transition_state(self.run_id, "adjudicating", "adjudicate needs terminal first")
+
+
+if __name__ == "__main__":
+    unittest.main()

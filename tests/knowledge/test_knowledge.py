@@ -215,16 +215,144 @@ class TestKnowledge(unittest.TestCase):
 
     def test_upgrade_admission_rules(self):
         # 2 independent runs succeeds
-        ok, reason = self.checker.check_upgrade_admission("py-11", ["run-001", "run-002"])
+        ok, reason = self.checker.check_upgrade_admission(independent_run_ids=["run-001", "run-002"])
         self.assertTrue(ok)
 
         # 1 run fails
-        ok, reason = self.checker.check_upgrade_admission("py-11", ["run-001"])
+        ok, reason = self.checker.check_upgrade_admission(independent_run_ids=["run-001"])
         self.assertFalse(ok)
 
         # Blocking exception succeeds with rationale
-        ok, reason = self.checker.check_upgrade_admission("py-11", ["run-001"], is_blocking_exception=True, blocking_rationale="Crashes parser")
+        ok, reason = self.checker.check_upgrade_admission(independent_run_ids=["run-001"], is_blocking_exception=True, blocking_rationale="Crashes parser")
         self.assertTrue(ok)
+
+    # --- V2.1 SWR21-022 CI Gates & Lifecycle / Extension Isolation ----------
+
+    def test_validate_catalog_ci_passes_for_all_150_cards_and_signals(self):
+        ok, errs = self.checker.validate_catalog_ci(KNOWLEDGE_DIR)
+        self.assertTrue(ok, f"Catalog CI validation failed: {errs[:10]}")
+        self.assertEqual(errs, [])
+
+    def test_signal_ci_rejects_overfit_safe_fp_or_vuln_miss(self):
+        py01 = self.catalog.get_card("py-01")
+        # 1) Overfit synthetic variable name blocked
+        ok1, err1 = self.checker.validate_signal_ci(
+            {"pattern_id": "bad_overfit", "pattern": r"pickle\.loads\(untrusted_payload\)"},
+            card=py01,
+        )
+        self.assertFalse(ok1)
+        self.assertTrue(any("overfit" in e for e in err1), err1)
+
+        # 2) Safe example false positive blocked
+        ok2, err2 = self.checker.validate_signal_ci(
+            {"pattern_id": "bad_fp", "pattern": r"\b(?:pickle|json)\.loads\s*\("},
+            card=py01,
+        )
+        self.assertFalse(ok2)
+        self.assertTrue(any("synthetic_safe_example" in e for e in err2), err2)
+
+        # 3) Missing vulnerable example hit blocked
+        ok3, err3 = self.checker.validate_signal_ci(
+            {"pattern_id": "bad_miss", "pattern": r"\byaml\.load\s*\("},
+            card=py01,
+        )
+        self.assertFalse(ok3)
+        self.assertTrue(any("did not hit" in e for e in err3), err3)
+
+    def test_card_ci_blocks_unregistered_api_boilerplate_missing_guard_and_leak(self):
+        import copy
+        py01 = copy.deepcopy(self.catalog.get_card("py-01"))
+        with open(KNOWLEDGE_DIR / "registry" / "apis.json", "r", encoding="utf-8") as f:
+            apis = json.load(f)
+
+        # Missing apis.json doc_url or unregistered card blocked
+        bad_apis = [dict(a, doc_url="") if a["card_id"] == "py-01" else a for a in apis]
+        ok_doc, err_doc = self.checker.validate_card_ci(py01, apis_registry=bad_apis)
+        self.assertFalse(ok_doc)
+        self.assertTrue(any("doc_url" in e for e in err_doc), err_doc)
+
+        # Unregistered declared API blocked
+        bad_decl = copy.deepcopy(py01)
+        bad_decl["declared_apis"] = ["totally.unregistered.DangerSink"]
+        ok_decl, err_decl = self.checker.validate_card_ci(bad_decl, apis_registry=apis)
+        self.assertFalse(ok_decl)
+        self.assertTrue(any("not registered in apis.json" in e for e in err_decl), err_decl)
+
+        # Duplicate boilerplate text blocked
+        dup = copy.deepcopy(py01)
+        dup["id"] = "py-99"
+        ok_dup, err_dup = self.checker.validate_card_ci(
+            dup, apis_registry=apis + [{"card_id": "py-99", "language": "python", "api": "pickle", "doc_url": "https://docs.python.org/3/library/pickle.html"}],
+            sibling_cards=[py01],
+        )
+        self.assertFalse(ok_dup)
+        self.assertTrue(any("too similar" in e for e in err_dup), err_dup)
+
+        # Missing security qualification in not_candidate_when blocked
+        no_sec = copy.deepcopy(py01)
+        no_sec["not_candidate_when"] = "Generally noisy pattern in utility scripts where style prefers alternatives."
+        ok_sec, err_sec = self.checker.validate_card_ci(no_sec, apis_registry=apis)
+        self.assertFalse(ok_sec)
+        self.assertTrue(any("not_candidate_when" in e for e in err_sec), err_sec)
+
+        # Target identifier leak blocked
+        leaked = copy.deepcopy(py01)
+        leaked["security_mechanism"] += " Observed in SecretTargetRepo deployment."
+        ok_leak, err_leak = self.checker.validate_card_ci(
+            leaked, apis_registry=apis, forbidden_terms=["SecretTargetRepo"]
+        )
+        self.assertFalse(ok_leak)
+        self.assertTrue(any("SecretTargetRepo" in e for e in err_leak), err_leak)
+
+    def test_catalog_lifecycle_other_tag_and_optional_extension_pack(self):
+        import tempfile
+        # Out-of-catalog other:<tag> allowed
+        self.assertTrue(self.catalog.is_out_of_catalog_allowed("other:custom-deserializer"))
+        self.assertFalse(self.catalog.is_out_of_catalog_allowed("other:"))
+
+        with tempfile.TemporaryDirectory() as td:
+            pack_dir = Path(td) / "django-pack"
+            py_dir = pack_dir / "languages" / "python"
+            py_dir.mkdir(parents=True)
+            (pack_dir / "manifest.json").write_text(json.dumps({
+                "pack_id": "ext-django",
+                "version": "2.1.0",
+                "framework": "Django",
+                "enabled_by_default": False,
+            }), encoding="utf-8")
+            (py_dir / "index.json").write_text(json.dumps([
+                {"id": "ext-django-01", "title": "Raw SQL extra()", "sink_clue": "QuerySet.extra()", "status": "active"},
+                {"id": "ext-django-00", "title": "Legacy rule", "sink_clue": "old", "status": "deprecated"},
+            ]), encoding="utf-8")
+            (py_dir / "ext-django-01.json").write_text(json.dumps({
+                "id": "ext-django-01", "status": "active", "language": "python", "title": "Raw SQL extra()"
+            }), encoding="utf-8")
+            (py_dir / "signals.json").write_text(json.dumps([
+                {"pattern_id": "sig_ext_django_01", "pattern": r"\.extra\s*\(\s*where=", "kind": "sink", "strength": 3, "card_id": "ext-django-01", "status": "active"},
+                {"pattern_id": "sig_ext_django_00", "pattern": r"old_sink\(", "kind": "sink", "strength": 1, "card_id": "ext-django-00", "status": "deprecated"},
+            ]), encoding="utf-8")
+
+            # Core catalog remains isolated when extension pack is disabled
+            self.catalog.load_extension_pack(pack_dir, enabled=False)
+            self.assertIsNone(self.catalog.get_card("ext-django-01"))
+            self.assertEqual(len(self.catalog.get_signals_for_language("python")), 10)
+
+            # Enabling pack loads active extension items while filtering deprecated items
+            self.catalog.enable_extension_pack("ext-django")
+            self.assertIsNotNone(self.catalog.get_card("ext-django-01"))
+            idx = self.catalog.get_language_index("python", include_extensions=True)
+            ids = [x["id"] for x in idx]
+            self.assertIn("ext-django-01", ids)
+            self.assertNotIn("ext-django-00", ids)
+            sigs = self.catalog.get_signals_for_language("python", include_extensions=True)
+            sig_ids = [s["pattern_id"] for s in sigs]
+            self.assertIn("sig_ext_django_01", sig_ids)
+            self.assertNotIn("sig_ext_django_00", sig_ids)
+
+    def test_knowledge_package_has_zero_dag_violations(self):
+        from auditkit.contracts.dag_guard import check_architecture_dag
+        violations = check_architecture_dag(Path(__file__).resolve().parents[2] / "skill" / "scripts")
+        self.assertEqual(violations, [])
 
 
 if __name__ == "__main__":

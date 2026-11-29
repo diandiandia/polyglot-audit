@@ -1,7 +1,5 @@
-"""Tests for the run-bound MCP adapter (DSR-031/075): run binding, cross-run
-rejection, payload limits, and artifact path validation. The adapter routes
-through AuditAppService (DDS-01/SR-022): an MCP hunt submission must produce a
-verify task exactly like every other transport."""
+"""Tests for run-bound MCP adapter (v2.1): run binding, cross-run rejection,
+5MB payload cap, and strict artifact_id lookup blocking path-based reads."""
 
 import json
 import shutil
@@ -9,17 +7,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from auditkit.app.service import AuditAppService
-from auditkit.contracts.errors import InvalidInputError, LimitExceededError, PathUnsafeError
+from auditkit.app.service import AuditService
+from auditkit.contracts.errors import LimitExceededError, PathEscapeError
 from auditkit.hosts.errors import RunMismatchError
 from auditkit.hosts.mcp_adapter import MCPServer, McpRunAdapter
+from auditkit.ledger.artifacts import ArtifactManager
+from auditkit.ledger.budget import BudgetLedger
 from auditkit.ledger.db import get_db_connection, init_database
 from auditkit.ledger.task_queue import TaskQueue
 
 SKILL_DIR = Path("/root/polyglot-audit/skill")
 
 _RESULT_TEMPLATE = {
-    "schema_version": "1.0",
+    "schema_version": "2.1",
     "kind": "hunt",
     "records": [],
     "overflow": [],
@@ -38,12 +38,15 @@ class TestMcpRunAdapter(unittest.TestCase):
             self.conn.execute(
                 """
                 INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-                VALUES (?, 'snp-01', 'active', '1.0', '0.1.0', '1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+                VALUES (?, 'snp-01', 'active', '2.1', '2.1.0', '2.1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
                 """,
                 (run_id,),
             )
+            BudgetLedger(self.conn).init_three_buckets(
+                run_id, bucket_1_hunt=5, bucket_2_verify=5, bucket_3_escalate=2
+            )
         self.queue = TaskQueue(self.conn)
-        self.app = AuditAppService(SKILL_DIR)
+        self.app = AuditService(SKILL_DIR)
         self.adapter = McpRunAdapter(self.temp_dir, self.app, "run-a")
 
     def tearDown(self):
@@ -51,27 +54,30 @@ class TestMcpRunAdapter(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
     def _enqueue_one(self):
-        self.queue.enqueue("run-a", "hunt:u1", "hunt", {"unit": {"unit_id": "u1"}})
+        self.queue.enqueue(
+            "run-a",
+            "hunt:u1",
+            "hunt",
+            {"schema_version": "2.1", "task_kind": "hunt", "snapshot_id": "snp-01", "unit": {"unit_id": "u1", "ranges": []}},
+        )
         return self.adapter.next("run-a")["claims"][0]
 
     def test_full_cycle_within_bound_run(self):
         claim = self._enqueue_one()
+        self.assertNotIn("claim_token", claim)
         result = dict(_RESULT_TEMPLATE, task_id=claim["task_id"], attempt_id=claim["attempt_id"])
-        receipt = self.adapter.submit(
-            "run-a",
-            claim["task_id"],
-            claim["attempt_id"],
-            claim["generation"],
-            claim["claim_token"],
-            result,
-        )
+        receipt = self.adapter.submit("run-a", claim["attempt_id"], result)
         self.assertTrue(receipt["ok"])
         status = self.adapter.status("run-a")
         self.assertEqual(status["state"], "active")
 
     def test_cross_run_next_rejected(self):
-        """DSR-031: next with a foreign run_id raises RunMismatchError."""
-        self.queue.enqueue("run-b", "hunt:u2", "hunt", {"unit": {"unit_id": "u2"}})
+        self.queue.enqueue(
+            "run-b",
+            "hunt:u2",
+            "hunt",
+            {"schema_version": "2.1", "task_kind": "hunt", "snapshot_id": "snp-01", "unit": {"unit_id": "u2", "ranges": []}},
+        )
         with self.assertRaises(RunMismatchError):
             self.adapter.next("run-b")
 
@@ -80,73 +86,43 @@ class TestMcpRunAdapter(unittest.TestCase):
             self.adapter.status("run-b")
 
     def test_cross_run_submit_rejected(self):
-        """DSR-075: cross-run submission is rejected before touching the queue."""
         claim = self._enqueue_one()
         result = dict(_RESULT_TEMPLATE, task_id=claim["task_id"], attempt_id=claim["attempt_id"])
         with self.assertRaises(RunMismatchError):
-            self.adapter.submit(
-                "run-b",
-                claim["task_id"],
-                claim["attempt_id"],
-                claim["generation"],
-                claim["claim_token"],
-                result,
-            )
+            self.adapter.submit("run-b", claim["attempt_id"], result)
 
     def test_cross_run_read_artifact_rejected(self):
-        art = Path(self.temp_dir) / "report.txt"
-        art.write_text("x", encoding="utf-8")
         with self.assertRaises(RunMismatchError):
-            self.adapter.read_artifact("run-b", "report.txt")
+            self.adapter.read_artifact("run-b", "art-123")
 
     def test_oversized_submit_rejected(self):
-        """DSR-031: requests above 5MB raise LimitExceededError."""
         claim = self._enqueue_one()
         big = {"records": [{"data": "x" * (5 * 1024 * 1024 + 100)}]}
         result = dict(_RESULT_TEMPLATE, task_id=claim["task_id"], attempt_id=claim["attempt_id"], records=big["records"])
         with self.assertRaises(LimitExceededError):
-            self.adapter.submit(
-                "run-a",
-                claim["task_id"],
-                claim["attempt_id"],
-                claim["generation"],
-                claim["claim_token"],
-                result,
-            )
+            self.adapter.submit("run-a", claim["attempt_id"], result)
 
-    def test_read_artifact_happy_path_and_missing_file(self):
+    def test_read_artifact_strict_id_and_blocks_paths(self):
         claim = self._enqueue_one()
         result = dict(_RESULT_TEMPLATE, task_id=claim["task_id"], attempt_id=claim["attempt_id"])
-        self.adapter.submit(
-            "run-a", claim["task_id"], claim["attempt_id"], claim["generation"], claim["claim_token"], result
+        self.adapter.submit("run-a", claim["attempt_id"], result)
+
+        art_meta = ArtifactManager(self.temp_dir, self.conn).publish_artifact(
+            "run-a", "report", "report/summary.txt", b"Audit summary"
         )
-        art = Path(self.temp_dir) / "report.txt"
-        art.write_text("Audit summary", encoding="utf-8")
-        self.assertEqual(self.adapter.read_artifact("run-a", "report.txt")["content"], "Audit summary")
+        self.assertEqual(self.adapter.read_artifact("run-a", art_meta["artifact_id"])["content"], "Audit summary")
 
-        # Nonexistent artifact
-        with self.assertRaises(InvalidInputError):
-            self.adapter.read_artifact("run-a", "nope.txt")
-        # Illegal path traversal
-        with self.assertRaises(PathUnsafeError):
-            self.adapter.read_artifact("run-a", "../outside.txt")
-        # Absolute path
-        with self.assertRaises(PathUnsafeError):
-            self.adapter.read_artifact("run-a", "/etc/passwd")
+        # Unknown / path-like / sensitive file reads rejected cleanly
+        for bad_id in ("art-nonexistent", "events.db", "tasks/t1/claim.json", "../outside.txt", "/etc/passwd"):
+            with self.assertRaises(PathEscapeError):
+                self.adapter.read_artifact("run-a", bad_id)
 
-    def test_transport_server_read_artifact_unknown_run(self):
-        """DSR-031/075: MCPServer-level read_artifact validates the run too."""
-        self.queue.enqueue("run-a", "hunt:u3", "hunt", {"unit": {"unit_id": "u3"}})
-        art = Path(self.temp_dir) / "report.txt"
-        art.write_text("Audit summary", encoding="utf-8")
+        # Unregistered `relative_path` rejected by MCPServer directly
         server = MCPServer(self.temp_dir, self.app)
-        with self.assertRaises(InvalidInputError):
-            server.handle_call("read_artifact", {"run_id": "ghost-run", "relative_path": "report.txt"})
+        with self.assertRaises(PathEscapeError):
+            server.handle_call("read_artifact", {"run_id": "run-a", "relative_path": "report/summary.txt"})
 
     def test_mcp_hunt_submission_enqueues_verify_task_via_service(self):
-        """DDS-01 / SR-022: MCP is not a bypass transport. Submitting a hunt
-        result with a candidate must fan out into a verify task through the
-        application service — the coverage the direct TaskQueue path lost."""
         run_dir = Path(self.temp_dir) / "mcp-flow"
         run_dir.mkdir()
         init_database(run_dir / "events.db")
@@ -154,36 +130,42 @@ class TestMcpRunAdapter(unittest.TestCase):
         conn.execute(
             """
             INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES ('run-mcp', 'snp-mcp', 'active', '1.0', '0.1.0', '1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+            VALUES ('run-mcp', 'snp-mcp', 'active', '2.1', '2.1.0', '2.1.0', 'cfg', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
             """
         )
-        (run_dir / "snapshot").mkdir()
-        (run_dir / "snapshot" / "app.py").write_text(
-            "import os\nos.system(cmd)\n", encoding="utf-8"
+        BudgetLedger(conn).init_three_buckets(
+            "run-mcp", bucket_1_hunt=5, bucket_2_verify=5, bucket_3_escalate=2
         )
+        (run_dir / "snapshot").mkdir()
+        (run_dir / "snapshot" / "app.py").write_text("import os\nos.system(cmd)\n", encoding="utf-8")
         TaskQueue(conn).enqueue(
             "run-mcp",
             "hunt:u-mcp",
             "hunt",
-            {"snapshot_id": "snp-mcp", "unit": {"unit_id": "u-mcp", "language": "python",
-             "ranges": [{"path": "app.py", "line_start": 1, "line_end": 2}]}},
+            {
+                "schema_version": "2.1",
+                "task_kind": "hunt",
+                "snapshot_id": "snp-mcp",
+                "unit": {"unit_id": "u-mcp", "language": "python", "ranges": [{"path": "app.py", "line_start": 1, "line_end": 2}]},
+            },
         )
 
-        app = AuditAppService(SKILL_DIR)
+        app = AuditService(SKILL_DIR)
         adapter = McpRunAdapter(run_dir, app, "run-mcp")
         claim = adapter.next("run-mcp")["claims"][0]
-        # The claim packet is a real readable artifact under the run directory,
-        # retrievable through the read_artifact tool at claim.packet_ref.
         self.assertEqual(claim["packet_ref"], f"tasks/{claim['task_id']}/packet.json")
-        packet_path = run_dir / "tasks" / claim["task_id"] / "packet.json"
-        self.assertTrue(packet_path.exists())
-        via_tool = adapter.read_artifact("run-mcp", claim["packet_ref"])
+        pkt_row = conn.execute(
+            "SELECT artifact_id FROM artifacts WHERE run_id = 'run-mcp' AND relative_path = ?",
+            (claim["packet_ref"],),
+        ).fetchone()
+        self.assertIsNotNone(pkt_row)
+        via_tool = adapter.read_artifact("run-mcp", pkt_row["artifact_id"])
         packet = json.loads(via_tool["content"])
         self.assertEqual(packet["task_kind"], "hunt")
         self.assertIn("os.system", packet["prompt_text"])
 
         candidate = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "candidate_id": "cand-mcp-01",
             "issue": "py-01",
             "source": {"path": "app.py", "line": 2, "symbol": "run", "kind": "param", "control": "c"},
@@ -199,17 +181,12 @@ class TestMcpRunAdapter(unittest.TestCase):
         }
         receipt = adapter.submit(
             "run-mcp",
-            claim["task_id"],
             claim["attempt_id"],
-            claim["generation"],
-            claim["claim_token"],
             dict(_RESULT_TEMPLATE, task_id=claim["task_id"], attempt_id=claim["attempt_id"], records=[candidate]),
         )
         self.assertTrue(receipt["ok"])
 
-        verify_rows = conn.execute(
-            "SELECT task_id, kind, priority FROM tasks WHERE kind = 'verify'"
-        ).fetchall()
+        verify_rows = conn.execute("SELECT task_id, kind, priority FROM tasks WHERE kind = 'verify'").fetchall()
         self.assertEqual(len(verify_rows), 1)
         self.assertGreater(verify_rows[0]["priority"], 20)
         conn.close()

@@ -28,12 +28,16 @@ Implements DSR-027 / DSR-061 / DSR-062 / SD-05 / SR-008 / SR-009 / DSR-028:
 #
 
 from __future__ import annotations
+import copy
+import datetime
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from auditkit.analysis.dedup import build_fingerprint_record
 from auditkit.analysis.rating import RatingEngine
 from auditkit.contracts.errors import InvalidInputError
 from auditkit.contracts.semantic_validator import (
+    ALLOWED_BLOCKERS,
     SemanticValidator,
     calculate_severity,
     calculate_validation_priority,
@@ -46,7 +50,6 @@ SECOND_OPINION_SEVERITIES = ("High", "Critical")
 # needs_validation because mandatory rating/trace inputs were missing. The
 # structure preserves WHAT was claimed and WHY it could not stand, so the
 # demotion is auditable instead of silent.
-DEMOTE_MARKER_KEY = "demoted_from"
 
 
 def derive_languages(candidate: Dict[str, Any]) -> List[str]:
@@ -145,7 +148,7 @@ def bounded_variant_search(
                     )
                     break
                 variants.append({
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "variant_id": f"var-{len(variants) + 1:03d}",
                     "path": path,
                     "line": line_no,
@@ -168,7 +171,7 @@ def bounded_variant_search(
 
     truncated = bool(truncated_reasons)
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "variants": variants,
         "searched_files": len(searched_paths),
         "total_files": total_files,
@@ -178,27 +181,44 @@ def bounded_variant_search(
     }
 
 
-class Verifier:
-    """Evaluates candidates independently and produces verified Findings.
+def _map_to_closed_blockers(raw_blockers: Optional[List[str]]) -> Tuple[List[str], List[str]]:
+    """Normalize arbitrary blocker notes into closed V2.1 `ALLOWED_BLOCKERS` enum values."""
+    closed: List[str] = []
+    details: List[str] = []
+    for raw in raw_blockers or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        details.append(text)
+        if text in ALLOWED_BLOCKERS:
+            code = text
+        elif "runtime" in text.lower() or "config" in text.lower():
+            code = "missing_runtime_config"
+        elif "dependency" in text.lower() or "external" in text.lower():
+            code = "missing_external_dependency"
+        elif "ambiguous" in text.lower():
+            code = "ambiguous_call_target"
+        elif "cap" in text.lower() or "truncat" in text.lower():
+            code = "soft_cap_truncated"
+        elif "guard" in text.lower() or "falsif" in text.lower():
+            code = "unproven_guard_falsification"
+        elif "env" in text.lower():
+            code = "environmental_blocker"
+        else:
+            code = "insufficient_evidence"
+        if code not in closed:
+            closed.append(code)
+    return (closed or ["insufficient_evidence"]), details
 
-    Requirements: SWR-008(独立验证四态), SWR-009(E2条件) / DSR-027(裁决), DSR-061(第二意见), DSR-062(变体搜索)
-    """
+
+class Verifier:
+    """Evaluates candidates independently and produces verified Findings (`SWR21-020`)."""
 
     def __init__(
         self,
         semantic_validator: Optional[SemanticValidator] = None,
-        enforce_attempt_gate: bool = False,
+        enforce_attempt_gate: bool = True,
     ) -> None:
-        """Create a verifier.
-
-        ``enforce_attempt_gate`` enables the DSR-027 E2 gate that requires a
-        fresh ``verify_attempt_id`` distinct from the hunt attempt on every
-        ``confirmed`` finding. It defaults to False only so legacy in-process
-        callers keep working; the production pipeline constructs the Verifier
-        with the gate enabled (``AuditAppService._enqueue_verify_tasks``).
-
-        Requirements: SWR-009(E2新attempt门) / DSR-027(support)
-        """
         self.validator = semantic_validator or SemanticValidator()
         self.enforce_attempt_gate = enforce_attempt_gate
 
@@ -243,7 +263,7 @@ class Verifier:
         )
 
         spec: Dict[str, Any] = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_kind": "verify",
             "role": "verify",
             "verify_task_id": f"vt-{uuid.uuid4().hex[:8]}",
@@ -253,7 +273,7 @@ class Verifier:
                 "unverified) with evidence anchors and provenance; a confirmed verdict "
                 "requires a verify_attempt_id distinct from the hunt attempt. "
                 "STEPS MUST BE OBJECTS: steps = [{path, line, role, note}] with role "
-                "source/sink/hop -- never plain \"path:LINE explanation\" strings. "
+                "source/hop/sink -- never plain \"path:LINE explanation\" strings or 'propagate'. "
                 "A CONFIRMED record MUST also carry: remediation = {change: '<what "
                 "to change>', regression_test: '<how to verify the fix>'}, languages "
                 "= ['<language>'], and a guards analysis (even when the honest "
@@ -263,10 +283,7 @@ class Verifier:
                 "1-4, factor_reasons: {impact_why: '<concrete code-level reason the "
                 "damage happens>', exploitability_why: '<concrete reason the path is "
                 "reachable under the observed preconditions>'}}. Do NOT invent "
-                "severity/urgency fields -- the program derives them. A confirmed "
-                "verdict missing factor reasons, remediation, languages or guards "
-                "fails the semantic gate; the reasons must come from the verified "
-                "trace, not from template text."
+                "severity/urgency fields -- the program derives them."
             ),
             "requires_new_attempt": True,
             "input": {
@@ -309,7 +326,7 @@ class Verifier:
         ``exploitability_why`` is empty/blank is NOT silently graded with a
         canned justification: it is demoted to ``needs_validation`` with the
         concrete gap recorded in ``blockers`` ("missing rating factor reason:
-        ...") and a ``demoted_from`` marker. A ``needs_validation`` finding
+        ...") and an ``evidence_history`` transition record. A ``needs_validation`` finding
         without factor reasons stays pending with a rating that carries only
         the numbers and the validation priority — no fabricated
         ``factor_reasons``. The previous canned defaults
@@ -335,9 +352,10 @@ class Verifier:
         hunt_tasks = _prov.get("hunt_tasks", []) if isinstance(_prov, dict) else []
 
         finding: Dict[str, Any] = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "finding_id": finding_id,
             "candidate_refs": [cand_id] if cand_id else [],
+            "fingerprint": build_fingerprint_record(candidate),
             "verdict": verdict,
             "evidence_level": "E2" if verdict == "confirmed" else "E1",
             "provenance": {
@@ -490,8 +508,12 @@ class Verifier:
                     max_variants=max_variants,
                     max_files=max_files,
                 )
-                finding["variants"] = variant_result["variants"]
+                finding["variants"] = [
+                    f"{v.get('path', '')}:{v.get('line', '')}"
+                    for v in variant_result["variants"]
+                ]
                 finding["variant_search"] = {
+                    "matches": variant_result["variants"],
                     "searched_files": variant_result["searched_files"],
                     "total_files": variant_result["total_files"],
                     "truncated": variant_result["truncated"],
@@ -532,12 +554,16 @@ class Verifier:
                 rating_dict.pop("calculated_urgency", None)
                 rating_dict.pop("final_urgency", None)
             rating_dict["validation_priority"] = calculate_validation_priority(impact, exploitability)
+            closed_blockers, detail_blockers = _map_to_closed_blockers(blockers)
+            eff_plan = validation_plan
+            if detail_blockers and any(d not in ALLOWED_BLOCKERS for d in detail_blockers):
+                eff_plan = f"{validation_plan} (blockers: {'; '.join(detail_blockers)})"
             finding.update({
                 "title": f"Potential issue needing validation in {candidate.get('sink', {}).get('path', 'unknown')}",
                 "issue": candidate.get("issue", "general"),
                 "languages": derive_languages(candidate),
-                "blockers": list(blockers),
-                "validation_plan": validation_plan,
+                "blockers": closed_blockers,
+                "validation_plan": eff_plan,
                 "rating": rating_dict,
             })
 
@@ -545,7 +571,7 @@ class Verifier:
             # SR-008 / DSR-027: a rejection without observed counter evidence
             # is forbidden — a canned rationale would fabricate the refutation.
             if not isinstance(counter_evidence, dict) or not (
-                counter_evidence.get("rationale") or ""
+                counter_evidence.get("rationale") or counter_evidence.get("reason") or ""
             ).strip():
                 raise InvalidInputError(
                     "Rejected verdict requires observed counter evidence with a "
@@ -582,13 +608,12 @@ class Verifier:
         Requirements: SWR-011(未决无修复紧迫度) / DSR-028(仅验证优先级)
         """
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "impact": impact,
             "exploitability": exploitability,
             "calculated_severity": calculate_severity(impact, exploitability),
             "final_severity": calculate_severity(impact, exploitability),
             "validation_priority": calculate_validation_priority(impact, exploitability),
-            "adjustment": None,
         }
 
     def _demote_confirmed_claim(
@@ -606,8 +631,8 @@ class Verifier:
         A confirmed (E2) verdict without the mandatory rating factor reasons
         (or without the per-hop trace) cannot be graded: instead of fabricating
         a canned justification, the claim stays pending (needs_validation) with
-        the concrete gap recorded verbatim in ``blockers`` and an auditable
-        ``demoted_from`` marker. The validation plan states exactly what must
+        the concrete gap recorded verbatim in ``blockers`` and the auditable
+        ``evidence_history`` transition record. The validation plan states exactly what must
         be observed before the claim can be re-confirmed.
 
         Requirements: SWR-008(缺证据不确认), SWR-011(缺理由转待验证) / DSR-027(缺事实转needs_validation)
@@ -647,11 +672,14 @@ class Verifier:
         # Real observed trace data (source/sink/steps) is carried into the
         # pending item when present — it is the verifier's evidence, not a
         # fabricated anchor.
+        closed_blockers, detail_blockers = _map_to_closed_blockers(demotion_blockers)
+        if detail_blockers:
+            validation_plan = f"{validation_plan} (missing: {'; '.join(detail_blockers)})"
         finding.update({
             "title": f"Potential issue needing validation in {sink.get('path', 'unknown')}",
             "issue": candidate.get("issue", "general"),
             "languages": derive_languages(candidate),
-            "blockers": list(demotion_blockers),
+            "blockers": closed_blockers,
             "validation_plan": validation_plan,
             "rating": self._pending_rating(impact, exploitability),
         })
@@ -661,11 +689,16 @@ class Verifier:
             finding["sink"] = sink
         if steps:
             finding["steps"] = steps
-        finding[DEMOTE_MARKER_KEY] = {
-            "schema_version": "1.0",
-            "claimed_verdict": "confirmed",
-            "blockers": list(demotion_blockers),
-        }
+        # V2.1 finding schema conformance: demotion lineage lives in the
+        # designed `evidence_history` transition channel (the free-form
+        # `demoted_from` marker violated the closed property set).
+        finding.setdefault("evidence_history", []).append({
+            "from_level": "E2",
+            "to_level": "E1",
+            "attempt_id": str((finding.get("provenance") or {}).get("verify_attempt_id") or "pending-verify"),
+            "reason": f"demoted confirmed claim to needs_validation: {'; '.join(detail_blockers)}",
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
 
         self.validator.validate_finding(finding)
         return finding
@@ -725,7 +758,7 @@ class Verifier:
                 "second_opinion_corroborated"
             )
             finding["second_opinion"] = {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "resolution": "corroborated",
                 "primary": {
                     "verdict": first_verdict,
@@ -743,7 +776,7 @@ class Verifier:
         # Conflict detected! Preserve both sides structurally and demote to
         # needs_validation (conservative resolution).
         finding["second_opinion"] = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "resolution": "conflict_demoted",
             "primary": {
                 "verdict": first_verdict,
@@ -758,10 +791,18 @@ class Verifier:
         }
         finding["verdict"] = "needs_validation"
         finding["evidence_level"] = "E1"
-        finding["blockers"] = [
-            f"Conflicting verifier opinions: Primary found {first_verdict}, secondary found {second_opinion_verdict} ({second_opinion_reason})"
-        ]
-        finding["validation_plan"] = "Resolve conflict via dynamic execution or manual inspection"
+        finding["blockers"] = ["insufficient_evidence"]
+        finding["validation_plan"] = (
+            f"Resolve conflict ({first_verdict} vs {second_opinion_verdict}: "
+            f"{second_opinion_reason}) via dynamic execution or manual inspection"
+        )
+        finding.setdefault("evidence_history", []).append({
+            "from_level": "E2" if first_verdict == "confirmed" else "E1",
+            "to_level": "E1",
+            "attempt_id": str((finding.get("provenance") or {}).get("verify_attempt_id") or "second-opinion"),
+            "reason": f"second opinion conflict demotion: {first_verdict} vs {second_opinion_verdict}",
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
         if "rating" in finding:
             impact = finding["rating"]["impact"]
             exploitability = finding["rating"]["exploitability"]
@@ -772,3 +813,132 @@ class Verifier:
             finding["rating"].pop("final_urgency", None)
             finding["rating"]["validation_priority"] = calculate_validation_priority(impact, exploitability)
         return finding
+
+    def adjudicate(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """Unified V2.1 adjudication entry point (`SD §4.7`, `SWR21-020`).
+
+        Supports:
+        - Candidate -> Verdict with independent `verify_attempt_id`, soft hop/file caps,
+          and heterogeneous second-opinion OR single-model reverse-challenge review.
+        - External `--adjudicate` promotion of an `E1` pending finding to `confirmed (E2)`
+          or `rejected` using a new `verify_attempt_id` without modifying snapshot/Hunt state.
+        """
+        if not isinstance(bundle, dict):
+            raise InvalidInputError("adjudicate bundle must be an object")
+
+        if bundle.get("external_adjudication") is not None and isinstance(bundle.get("finding"), dict):
+            finding = copy.deepcopy(bundle["finding"])
+            ext = bundle["external_adjudication"]
+            verdict = str(ext.get("verdict") or "confirmed")
+            verify_att = str(bundle.get("verify_attempt_id") or ext.get("verify_attempt_id") or "").strip()
+            if not verify_att:
+                raise InvalidInputError("External adjudication requires non-empty verify_attempt_id")
+            hunt_att = set((finding.get("provenance") or {}).get("hunt_attempt_ids") or [])
+            if verify_att in hunt_att:
+                raise InvalidInputError("Adjudication verify_attempt_id must differ from hunt_attempt_id")
+            prev_level = str(finding.get("evidence_level") or "E1")
+            finding["verdict"] = verdict
+            finding["evidence_level"] = "E2" if verdict == "confirmed" else "E1"
+            finding.setdefault("provenance", {})["verify_attempt_id"] = verify_att
+            if verdict == "confirmed":
+                finding = RatingEngine.apply(
+                    finding,
+                    impact=ext.get("impact"),
+                    exploitability=ext.get("exploitability"),
+                    impact_why=ext.get("impact_why"),
+                    exploitability_why=ext.get("exploitability_why"),
+                )
+            elif verdict == "rejected":
+                ce = ext.get("counter_evidence") or {"rationale": ext.get("reason") or "Externally rejected", "anchors": ext.get("anchors") or []}
+                finding["counter_evidence"] = ce
+            finding.setdefault("evidence_history", []).append({
+                "from_level": prev_level,
+                "to_level": finding["evidence_level"],
+                "attempt_id": verify_att,
+                "reason": str(ext.get("reason") or ext.get("external_facts") or "external adjudication"),
+                "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            })
+            return {"finding": finding, "gaps": []}
+
+        candidate = bundle.get("candidate")
+        if not isinstance(candidate, dict):
+            raise InvalidInputError("adjudicate bundle requires 'candidate' or 'finding'")
+
+        soft_caps = bundle.get("soft_caps") or {}
+        max_hops = int(soft_caps.get("max_hops") or bundle.get("max_hops") or 20)
+        max_files = int(soft_caps.get("max_files") or bundle.get("max_files") or 20)
+        max_variants = int(soft_caps.get("max_variants") or bundle.get("max_variants") or 5)
+        gaps: List[Dict[str, Any]] = []
+
+        steps = list(candidate.get("steps") or [])
+        verdict = str(bundle.get("verdict") or "confirmed")
+        if verdict == "confirmed" and len(steps) > max_hops:
+            gaps.append({
+                "gap_kind": "soft_cap_truncated",
+                "dimension": "max_hops",
+                "reason": f"Trace step count {len(steps)} exceeded soft cap {max_hops}",
+            })
+            finding = self.create_finding_from_candidate(
+                {**candidate, "steps": steps[:max_hops]},
+                "needs_validation",
+                str(bundle.get("verify_task_id") or f"vt-{uuid.uuid4().hex[:8]}"),
+                impact=int(bundle.get("impact") or 3),
+                exploitability=int(bundle.get("exploitability") or 3),
+                impact_why=str(bundle.get("impact_why") or ""),
+                exploitability_why=str(bundle.get("exploitability_why") or ""),
+                blockers=["soft_cap_truncated"],
+                validation_plan=f"Trace truncated at soft cap {max_hops} hops; extend path inspection",
+                verify_attempt_id=str(bundle.get("verify_attempt_id") or ""),
+                hunt_attempt_id=str(bundle.get("hunt_attempt_id") or ""),
+            )
+            return {"finding": finding, "gaps": gaps}
+
+        finding = self.create_finding_from_candidate(
+            candidate,
+            verdict,
+            str(bundle.get("verify_task_id") or f"vt-{uuid.uuid4().hex[:8]}"),
+            impact=int(bundle.get("impact") or 3),
+            exploitability=int(bundle.get("exploitability") or 3),
+            impact_why=str(bundle.get("impact_why") or ""),
+            exploitability_why=str(bundle.get("exploitability_why") or ""),
+            remediation=bundle.get("remediation"),
+            blockers=bundle.get("blockers"),
+            validation_plan=str(bundle.get("validation_plan") or ""),
+            counter_evidence=bundle.get("counter_evidence"),
+            unverified_reason=str(bundle.get("unverified_reason") or ""),
+            adjustment=bundle.get("adjustment"),
+            verify_attempt_id=str(bundle.get("verify_attempt_id") or ""),
+            hunt_attempt_id=str(bundle.get("hunt_attempt_id") or ""),
+            snapshot_files=bundle.get("snapshot_files"),
+            max_variants=max_variants,
+            max_files=max_files,
+        )
+
+        vs = finding.get("variant_search") or {}
+        if vs.get("truncated"):
+            gaps.append({
+                "gap_kind": "soft_cap_truncated",
+                "dimension": "variant_search",
+                "reason": str(vs.get("reason") or "bounded variant search truncated"),
+            })
+
+        # High/Critical confirmed findings: heterogeneous second opinion or single-model reverse challenge
+        sev = (finding.get("rating") or {}).get("final_severity")
+        if finding.get("verdict") == "confirmed" and sev in SECOND_OPINION_SEVERITIES:
+            so = bundle.get("second_opinion")
+            if isinstance(so, dict) and so.get("verdict"):
+                finding = self.adjudicate_second_opinion(
+                    finding,
+                    str(so["verdict"]),
+                    str(so.get("reason") or "heterogeneous review"),
+                    so.get("anchor"),
+                )
+            elif bundle.get("reverse_challenge_reason"):
+                finding["second_opinion"] = {
+                    "schema_version": "2.1",
+                    "resolution": "reverse_challenge_reviewed",
+                    "perspective": "single_model_reverse_challenge",
+                    "counter_hypothesis": str(bundle["reverse_challenge_reason"]),
+                }
+
+        return {"finding": finding, "gaps": gaps}

@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_08",
-      "pattern": "unsafe\\.String\\(",
+      "pattern": "\\bunsafe\\.(?:String|Slice)\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-08"
+      "card_id": "go-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

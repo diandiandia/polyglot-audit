@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_09",
-      "pattern": "memset\\(&my_obj",
+      "pattern": "\\b(?:memset|memcpy|bzero)\\s*\\(\\s*&\\s*[A-Za-z_]\\w*\\s*,",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-09"
+      "card_id": "cpp-09",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

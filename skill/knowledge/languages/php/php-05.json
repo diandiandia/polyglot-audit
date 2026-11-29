@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_php_05",
-      "pattern": "\\$pdo->query\\(\\\"SELECT.*\\$email",
+      "pattern": "->\\s*query\\s*\\(\\s*\\\"[^\\\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\\"]*\\$\\w+",
       "kind": "sink",
       "strength": 3,
-      "card_id": "php-05"
+      "card_id": "php-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

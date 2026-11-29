@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_07",
-      "pattern": "declare\\s+-n\\s+ref=\\\"\\$user_input\\\"",
+      "pattern": "\\bdeclare\\s+-n\\s+\\w+=\\\"\\$\\w+\\\"",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-07"
+      "card_id": "shell-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

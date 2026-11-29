@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://polyglot-audit.internal/schemas/dossier_export.schema.json",
+  "title": "DossierExport (v2.1)",
+  "description": "SWR21-001 / SD §4.9, §5.3 authoritative export contract covering chain-export.json (cross-run linking / chains) and Layer B2 portable.json (anonymous zero-free-text telemetry export).",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/chain_export"
+    },
+    {
+      "$ref": "#/$defs/portable_review"
+    }
+  ],
+  "$defs": {
+    "chain_item": {
+      "type": "object",
+      "required": [
+        "chain_id",
+        "verdict",
+        "evidence_level",
+        "source",
+        "sink",
+        "steps",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "chain_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "finding_id": {
+          "type": "string"
+        },
+        "candidate_id": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "object"
+        },
+        "verdict": {
+          "enum": [
+            "confirmed",
+            "needs_validation",
+            "rejected",
+            "unverified"
+          ]
+        },
+        "evidence_level": {
+          "enum": [
+            "E1",
+            "E2",
+            "E3"
+          ]
+        },
+        "source": {
+          "type": "object"
+        },
+        "sink": {
+          "type": "object"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "provenance": {
+          "type": "object"
+        }
+      }
+    },
+    "chain_export": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "export_kind",
+        "run_id",
+        "snapshot_id",
+        "exported_at",
+        "chains"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "export_kind": {
+          "const": "chain_export"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exported_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "chains": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/chain_item"
+          }
+        }
+      }
+    },
+    "nullable_metric": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "language_stat": {
+      "type": "object",
+      "required": [
+        "language",
+        "fidelity",
+        "unit_count",
+        "candidate_count",
+        "confirmed_count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fidelity": {
+          "enum": [
+            "ast_exact",
+            "tool_assisted",
+            "heuristic_regex"
+          ]
+        },
+        "unit_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confirmed_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "portable_review": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "export_kind",
+        "run_id_digest",
+        "skill_version",
+        "knowledge_version",
+        "report_generation_id",
+        "revision",
+        "salvaged_from_corrupt",
+        "export_locked",
+        "languages",
+        "metrics",
+        "findings_summary",
+        "injection_alerts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "export_kind": {
+          "const": "portable_review"
+        },
+        "run_id_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "skill_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "knowledge_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report_generation_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "salvaged_from_corrupt": {
+          "type": "boolean"
+        },
+        "export_locked": {
+          "const": true
+        },
+        "languages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/language_stat"
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/nullable_metric"
+          }
+        },
+        "findings_summary": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "injection_alerts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule_id",
+              "count"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "rule_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

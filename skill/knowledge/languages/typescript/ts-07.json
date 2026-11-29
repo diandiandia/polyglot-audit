@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_07",
-      "pattern": "verifyPermissions\\(req\\);\\s*next\\(\\);",
+      "pattern": "(?<!await\\s)\\b(?:verify|check|auth)\\w*\\s*\\([^)]*\\)\\s*;\\s*next\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-07"
+      "card_id": "ts-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

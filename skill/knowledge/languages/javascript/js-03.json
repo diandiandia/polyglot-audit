@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_03",
-      "pattern": "child_process\\.exec\\(`ping",
+      "pattern": "\\bchild_process\\.exec\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-03"
+      "card_id": "js-03",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

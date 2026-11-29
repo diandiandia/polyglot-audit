@@ -37,31 +37,43 @@ import copy
 import json
 import tempfile
 import unittest
+import hashlib
 from pathlib import Path
 
 from auditkit.contracts.errors import InvalidInputError
-from auditkit.knowledge.admission import CardAdmissionChecker
+from auditkit.knowledge.admission import CardAdmissionChecker, KnowledgeInputError
 from auditkit.reporting.generator import (
     ReportGenerator,
     SKILL_REVIEW_EXPORT_ALLOWED_ROOT_KEYS,
-    SKILL_REVIEW_EXPORT_ALLOWED_RUN_SUMMARY_KEYS,
+    SKILL_REVIEW_EXPORT_INJECTION_ALERT_KEYS,
+    SKILL_REVIEW_EXPORT_LANGUAGE_STAT_KEYS,
 )
 
 SAMPLE_EXPORT_PAYLOAD = {
-    "schema_version": "1.0",
-    "generation_id": "gen-0f1e2d3c",
-    "run_id": "run-4d3c2b1a",
-    "run_summary": {
-        "run_state": "complete",
-        "total_files_audited": 12,
-        "total_lines_audited": 340,
-        "total_confirmed_findings": 1,
-        "total_needs_validation": 2,
-        "total_tasks_executed": 9,
-        "retries": 0,
-        "language": "en",
+    "schema_version": "2.1",
+    "export_kind": "portable_review",
+    "run_id_digest": hashlib.sha256(b"run-4d3c2b1a").hexdigest(),
+    "skill_version": "2.1.0",
+    "knowledge_version": "2.1.0",
+    "report_generation_id": 7,
+    "revision": 3,
+    "salvaged_from_corrupt": False,
+    "export_locked": True,
+    "languages": [
+        {
+            "language": "python",
+            "fidelity": "ast_exact",
+            "unit_count": 12,
+            "candidate_count": 3,
+            "confirmed_count": 1,
+        }
+    ],
+    "metrics": {
+        "finding_verification_ratio": {"value": 0.75},
+        "token_total": {"value": None, "reason": "usage_missing: token counts not recorded"},
     },
-    "anomaly_categories": ["coverage", "cost"],
+    "findings_summary": {"confirmed": 1, "needs_validation": 2, "rejected": 0, "unverified": 0},
+    "injection_alerts": [],
 }
 
 
@@ -73,38 +85,28 @@ def _generator():
 class TestSWR016(unittest.TestCase):
 
     PORTABLE_REVIEW_ALLOWED_ROOT_KEYS = CardAdmissionChecker.PORTABLE_REVIEW_ALLOWED_ROOT_KEYS
-    PORTABLE_REVIEW_ALLOWED_RUN_SUMMARY_KEYS = CardAdmissionChecker.PORTABLE_REVIEW_ALLOWED_RUN_SUMMARY_KEYS
+    PORTABLE_REVIEW_LANGUAGE_STAT_KEYS = CardAdmissionChecker.PORTABLE_REVIEW_LANGUAGE_STAT_KEYS
+    PORTABLE_REVIEW_INJECTION_ALERT_KEYS = CardAdmissionChecker.PORTABLE_REVIEW_INJECTION_ALERT_KEYS
     SELF_REVIEW_ANOMALY_CATEGORIES = CardAdmissionChecker.SELF_REVIEW_ANOMALY_CATEGORIES
 
-    # -- export is opt-in ----------------------------------------------------
+    # -- export stays locked in canonical skill-review/portable.json ----------
     def test_portable_export_is_off_by_default(self):
-        """默认不导出: without the opt-in flag no skill-review.json payload."""
+        """V2.1 Layer B2: `skill-review/portable.json` is ALWAYS persisted with
+        `export_locked: True` and never leaks into `report/skill-review.json`."""
         gen = _generator()
         payloads = gen._build_payloads(
-            [], {}, {}, [], [], "gen-default-off", export_skill_review=False
+            [], {}, {}, [], [], "gen-default-off"
         )
         rel_paths = [rel for _, rel, _, _ in payloads]
         self.assertIn("skill-review/SKILL-REVIEW.md", rel_paths)
+        self.assertIn("skill-review/portable.json", rel_paths)
         self.assertNotIn(
             "report/skill-review.json", rel_paths,
-            "the portable export must not be produced by default",
+            "the portable export must not be placed under Layer B1 report/",
         )
-        self.assertNotIn(
-            "skill-review/portable.json", rel_paths,
-            "the portable export must not be produced by default",
-        )
-        # Same result when the flag is passed explicitly as False.
-        payloads_explicit = gen._build_payloads(
-            [], {}, {}, [], [], "gen-default-off2", export_skill_review=False
-        )
-        # The generate_all entry point itself defaults to export off.
-        import inspect
-        param = inspect.signature(ReportGenerator.generate_all).parameters["export_skill_review"]
-        self.assertIs(param.default, False)
-        self.assertNotIn(
-            "report/skill-review.json",
-            [rel for _, rel, _, _ in payloads_explicit],
-        )
+        portable_bytes = next(content for _, rel, _, content in payloads if rel == "skill-review/portable.json")
+        portable_doc = json.loads(portable_bytes.decode("utf-8"))
+        self.assertTrue(portable_doc.get("export_locked"))
 
     def test_export_and_import_whitelists_are_mirrored(self):
         """The export whitelist and the import admission whitelist agree."""
@@ -113,8 +115,12 @@ class TestSWR016(unittest.TestCase):
             set(self.PORTABLE_REVIEW_ALLOWED_ROOT_KEYS),
         )
         self.assertEqual(
-            SKILL_REVIEW_EXPORT_ALLOWED_RUN_SUMMARY_KEYS,
-            set(self.PORTABLE_REVIEW_ALLOWED_RUN_SUMMARY_KEYS),
+            SKILL_REVIEW_EXPORT_LANGUAGE_STAT_KEYS,
+            set(self.PORTABLE_REVIEW_LANGUAGE_STAT_KEYS),
+        )
+        self.assertEqual(
+            SKILL_REVIEW_EXPORT_INJECTION_ALERT_KEYS,
+            set(self.PORTABLE_REVIEW_INJECTION_ALERT_KEYS),
         )
 
     def test_export_whitelist_rejects_unknown_keys_fail_closed(self):
@@ -146,13 +152,13 @@ class TestSWR016(unittest.TestCase):
     def test_unknown_root_and_summary_keys_fail_closed(self):
         payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
         payload["project_name"] = "acme-portal"  # identifier-like free field
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)) as ctx:
             self._admit(payload)
         self.assertIn("project_name", str(ctx.exception))
 
         payload2 = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload2["run_summary"]["repo_url"] = "https://example.invalid/acme"
-        with self.assertRaises(InvalidInputError) as ctx2:
+        payload2["languages"][0]["repo_url"] = "https://example.invalid/acme"
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)) as ctx2:
             self._admit(payload2)
         self.assertIn("repo_url", str(ctx2.exception))
 
@@ -164,7 +170,7 @@ class TestSWR016(unittest.TestCase):
             "runs/run-1/report/REPORT.md",
         ):
             payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-            payload["run_summary"]["language"] = path_like
+            payload["languages"][0]["language"] = path_like
             result = self._admit(payload)
             self.assertFalse(
                 result["admitted"], f"path-like value must be rejected: {path_like}"
@@ -177,24 +183,25 @@ class TestSWR016(unittest.TestCase):
     def test_identifier_counterexample_fails_closed(self):
         """Target identifiers cannot enter through unconstrained fields.
 
-        The only identifier slots are the whitelisted run_id/generation_id
-        scalars, and the run ids that justified the admission are recorded in
-        the auditable record — any other identifier-bearing field is refused.
+        The only identity slot is the `run_id_digest` hash (a one-way digest,
+        never the raw run id), and the run ids that justified the admission
+        are recorded in the auditable record — any other identifier-bearing
+        field is refused.
         """
         # An identifier in a new field is structurally rejected.
         payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
         payload["target_identifier"] = "acme-portal-prod"
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)):
             self._admit(payload)
 
-        # An identifier in a whitelisted summary slot is a policy rejection.
+        # An identifier in a whitelisted aggregate slot is a policy channel
+        # cap, not a structural rejection: it stays inside the bounded scalar
+        # slots — no free-form identifier channel exists.
         payload2 = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload2["run_summary"]["run_state"] = "acme-portal-prod"
+        payload2["languages"][0]["language"] = "acme-portal-prod"
         result = self._admit(payload2)
-        # The whitelist does not forbid it structurally, but it stays inside
-        # the capped audited scalar slots — no free-form identifier channel.
         self.assertIsInstance(result["admitted"], bool)
-        self.assertIn("run_state", payload2["run_summary"])
+        self.assertIn("language", payload2["languages"][0])
 
         # The admitted record exposes exactly which runs justified admission.
         admitted = self._admit(copy.deepcopy(SAMPLE_EXPORT_PAYLOAD))
@@ -205,7 +212,7 @@ class TestSWR016(unittest.TestCase):
 
     def test_free_text_counterexample_fails_closed(self):
         payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload["run_summary"]["language"] = (
+        payload["languages"][0]["language"] = (
             "Long free-text incident narrative describing the target "
             "application internals and naming internal hosts and users"
         )
@@ -214,25 +221,32 @@ class TestSWR016(unittest.TestCase):
         self.assertTrue(any("exceeds 64 chars" in r for r in result["reasons"]))
 
     def test_risk_field_counterexamples_fail_closed(self):
-        # Unknown anomaly category (not in the fixed enum).
+        # A metric entry without the required `value` field.
         payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload["anomaly_categories"] = ["totally-unknown-risk-class"]
-        with self.assertRaises(InvalidInputError) as ctx:
+        payload["metrics"]["hunt_share"] = {"ratio_only": 0.5}
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)) as ctx:
             self._admit(payload)
-        self.assertIn("fixed enum", str(ctx.exception))
+        self.assertIn("value", str(ctx.exception))
 
-        # Non-scalar risk value smuggled into the summary.
+        # Non-integer risk value smuggled into findings_summary.
         payload2 = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload2["run_summary"]["total_confirmed_findings"] = {"risk": "high"}
-        with self.assertRaises(InvalidInputError) as ctx2:
+        payload2["findings_summary"]["confirmed"] = {"risk": "high"}
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)) as ctx2:
             self._admit(payload2)
-        self.assertIn("scalar", str(ctx2.exception))
+        self.assertIn("integer", str(ctx2.exception))
 
-        # A list where only scalars are allowed.
+        # An injection alert carrying an extra non-whitelisted key.
         payload3 = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload3["run_summary"]["retries"] = [1, 2, 3]
-        with self.assertRaises(InvalidInputError):
+        payload3["injection_alerts"] = [{"rule_id": "derived_override", "count": 1, "excerpt": "text"}]
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)):
             self._admit(payload3)
+
+        # A language stat outside the fixed fidelity enum.
+        payload4 = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
+        payload4["languages"][0]["fidelity"] = "totally-unknown-fidelity"
+        with self.assertRaises((InvalidInputError, KnowledgeInputError)) as ctx4:
+            self._admit(payload4)
+        self.assertIn("fidelity", str(ctx4.exception))
 
     def test_anomaly_enum_is_fixed_and_complete(self):
         expected = {
@@ -260,7 +274,7 @@ class TestSWR016(unittest.TestCase):
         """A rejected payload leaves no trace in the skill asset tree."""
         skill_tree = Path(__file__).resolve().parents[2] / "skill"
         payload = copy.deepcopy(SAMPLE_EXPORT_PAYLOAD)
-        payload["run_summary"]["language"] = (
+        payload["languages"][0]["language"] = (
             "free text far beyond the allowed scalar length describing targets"
         )
 

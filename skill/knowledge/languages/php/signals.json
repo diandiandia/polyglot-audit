@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_php_01",
-    "pattern": "\\$password_hash\\s*==\\s*'0e",
+    "pattern": "\\$\\w+\\s*==\\s*'0e\\d+'",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-01"
+    "card_id": "php-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_02",
-    "pattern": "unserialize\\(\\$_COOKIE",
+    "pattern": "\\bunserialize\\s*\\(\\s*\\$_(?:COOKIE|GET|POST|REQUEST)\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-02"
+    "card_id": "php-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_03",
-    "pattern": "include\\(\\$_GET\\['page'\\]",
+    "pattern": "^(?!.*ALLOWED_).*\\b(?:include|require)(?:_once)?\\s*\\(\\s*\\$_(?:GET|POST|REQUEST)\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-03"
+    "card_id": "php-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_04",
-    "pattern": "system\\('ping.*\\$host",
+    "pattern": "\\bsystem\\s*\\((?:(?!escapeshellarg|escapeshellcmd)[^\\n])*\\$\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-04"
+    "card_id": "php-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_05",
-    "pattern": "\\$pdo->query\\(\\\"SELECT.*\\$email",
+    "pattern": "->\\s*query\\s*\\(\\s*\\\"[^\\\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\\"]*\\$\\w+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-05"
+    "card_id": "php-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_06",
-    "pattern": "extract\\(\\$_POST\\)",
+    "pattern": "\\bextract\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-06"
+    "card_id": "php-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_07",
-    "pattern": "echo.*_GET\\['comment'\\]",
+    "pattern": "\\becho\\s+(?:(?!htmlspecialchars|htmlentities|urlencode)[^\\n])*\\$_(?:GET|POST|REQUEST|COOKIE)\\[",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-07"
+    "card_id": "php-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_08",
-    "pattern": "md5\\(\\$password\\)",
+    "pattern": "\\bmd5\\s*\\(\\s*\\$\\w*(?:pass|pwd|secret|token)\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-08"
+    "card_id": "php-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_09",
-    "pattern": "simplexml_load_string\\(.*LIBXML_NOENT",
+    "pattern": "\\bsimplexml_load_string\\s*\\([^\\n]*\\bLIBXML_NOENT\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-09"
+    "card_id": "php-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_php_10",
-    "pattern": "strpos\\(.*==\\s*false",
+    "pattern": "\\bstrpos\\s*\\([^\\n]+\\)\\s*==\\s*false\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "php-10"
+    "card_id": "php-10",
+    "status": "active"
   }
 ]

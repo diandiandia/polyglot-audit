@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
 if str(SKILL_SCRIPTS) not in sys.path:
@@ -220,26 +221,27 @@ class TestSWR004(unittest.TestCase):
         for f in factors:
             self.assertNotIn("safe", f.lower())
 
-        planner = UnitPlanner("snp-swr004", profile="deep")
-        units = planner.create_units(self.manifest.files, self.file_signals, boundaries=[])
+        with mock.patch("auditkit.inventory.slicer.MIN_BATCH_TOKENS", 1):
+            planner = UnitPlanner("snp-swr004", "exhaustive")
+            units = planner.create_units(self.manifest.files, self.file_signals, boundaries=[])
         t4_units = [u for u in units if u["tier"] == "T4"]
         self.assertGreaterEqual(len(t4_units), 1)
-        # DA-10: full coverage -- the no-signal file stays ANALYZE-planned
+        # V2.1 exhaustive coverage: the no-signal file stays deep_audit-planned
         # (its surface_class reads "internal": ordering label, not a filter),
         # and the T4 wording never claims safety.
-        self.assertTrue(all(u["disposition"] == "analyze" for u in t4_units))
+        self.assertTrue(all(u["disposition"] == "deep_audit" for u in t4_units))
         self.assertTrue(all(u.get("surface_class") == "internal" for u in t4_units))
         # The no-signal file is still planned (kept in the denominator).
         self.assertIn(
             "web/helper.go", {a["path"] for u in units for a in u["ranges"]}
         )
 
-        # DA-10: lower profiles plan it too (full coverage -- no profile
-        # samples); the inventory counts it regardless.
-        quick = UnitPlanner("snp-swr004", profile="quick").create_units(
-            self.manifest.files, self.file_signals, boundaries=[]
-        )
-        self.assertIn("web/helper.go", {a["path"] for u in quick for a in u["ranges"]})
+        # tiered strategy still includes web/helper.go in units under MIN_BATCH_TOKENS=1.
+        with mock.patch("auditkit.inventory.slicer.MIN_BATCH_TOKENS", 1):
+            triage = UnitPlanner("snp-swr004", "tiered").create_units(
+                self.manifest.files, self.file_signals, boundaries=[]
+            )
+        self.assertIn("web/helper.go", {a["path"] for u in triage for a in u["ranges"]})
         summary = reconcile(self.manifest, discovered_total=self.discovered_total)
         self.assertEqual(summary["included"], EXPECTED_INCLUDED)  # includes helper.go
 
@@ -267,7 +269,7 @@ class TestSWR004(unittest.TestCase):
             is_excluded_fn=rules.evaluate,
             language_detector_fn=lambda p, b: (detect_language(p, b), "default"),
         )
-        manifest = collector.collect()
+        collector.collect()
         lines = (self.temp_dir / "single_snapshot" / "multi.py").read_text(
             encoding="utf-8"
         ).splitlines()

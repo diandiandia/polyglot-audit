@@ -25,7 +25,6 @@ Acceptance coverage
 
 from __future__ import annotations
 
-import json
 import shutil
 import sys
 import tempfile
@@ -93,7 +92,9 @@ class TestSWR026RuntimeGates(unittest.TestCase):
 
         missing = GateEvaluator.evaluate_g0(None, plan, revision=3)
         self.assertEqual(missing.status, "fail")
-        self.assertIn("manifest", missing.checks[0].message.lower())
+        self.assertTrue(
+            any("manifest" in c.message.lower() for c in missing.checks if c.status == "fail")
+        )
 
         bad_hash = GateEvaluator.evaluate_g0({"root_hash": "abc", "files": manifest["files"]}, plan, 3)
         self.assertEqual(bad_hash.status, "fail")
@@ -148,10 +149,9 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         self.assertEqual(inconsistent.status, "fail")
 
     def test_gate_result_contract_and_failing_check_location(self):
-        """契约: schema_version/gate_id/status/checks/revision; 失败定位。"""
+        """契约: gate_id/status/checks/revision; 失败定位。"""
         result = GateEvaluator.evaluate_g1(2, 0, [], 4)
         d = result.to_dict()
-        self.assertEqual(d["schema_version"], "1.0")
         self.assertEqual(d["gate_id"], "G1")
         self.assertEqual(d["revision"], 4)
         self.assertIn(d["status"], GATE_STATUSES)
@@ -201,17 +201,17 @@ class TestSWR026HonestPartialReports(unittest.TestCase):
         target.mkdir(parents=True)
         (target / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "quick",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 5,
+                "bucket_3_escalate": 2,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -235,10 +235,9 @@ class TestSWR026HonestPartialReports(unittest.TestCase):
 
     def submit_claims(self, claims) -> None:
         for claim in claims:
-            self.app.start(self.run_dir, claim)
-            kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+            kind = claim["kind"]
             result = {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "task_id": claim["task_id"],
                 "attempt_id": claim["attempt_id"],
                 "kind": kind,
@@ -246,13 +245,15 @@ class TestSWR026HonestPartialReports(unittest.TestCase):
                 "records": [],
                 "overflow": [],
             }
-            self.app.submit(self.run_dir, claim, result, f"digest-{claim['attempt_id']}")
+            self.app.submit(
+                self.run_id, claim["attempt_id"], result, run_dir=self.run_dir
+            )
 
     def test_partial_run_report_is_labeled_incomplete(self):
         self.prepare_run()
         # Process only the recon task; planned hunt work stays unprocessed.
         claims = self.app.next(self.run_id, self.run_dir, batch_size=1)
-        self.assertEqual(claims[0]["spec"]["task_kind"], "recon")
+        self.assertEqual(claims[0]["kind"], "recon")
         self.submit_claims(claims)
 
         fin = self.app.finalize(self.run_id, self.run_dir, findings=[])

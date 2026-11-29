@@ -1,58 +1,29 @@
-"""Prompt packet builder and token budget enforcement.
+"""Prompt packet builder/renderer, x-untrusted-derived wrapping, and bounded continuations.
 
-Implements DSR-024 / DSR-059 / SD-04 / DR-016 / DDS-05:
-- Encapsulates untrusted target source in <untrusted_code> tags.
-- Binds snapshot ID, unit ID, language index, and guard summary.
-- Declares an explicit task role (hunt / verify / triage) with a per-role
-  output contract in the packet header (DSR-059).
-- Builds dedicated recon packets with the language index selected from the
-  unit language and a guard baseline summary (DSR-024).
-- Enforces ~4000 token limit (~16,000 chars) with overflow gap reporting.
-- Deterministic packet hashing.
-
-Real-run shape defense (RUN-LESSONS.md O-01, family of L-06 / L-07):
-real LLM planners and real units carry shapes the synthetic fixtures never
-produced (bare-string range anchors, string-valued indexes, guard summaries
-that are mappings, units with no ranges at all). Every section of the packet
-defends its inputs by type:
-
-- str          -> embedded verbatim (escaped nowhere, it is program-owned data)
-- dict         -> rendered as key/value lines (keys and values kept visible)
-- list/tuple   -> iterated entry by entry
-- other/None   -> honest degradation: the section is marked ``[degraded]``
-                 with the reason and the supplied value kept visible verbatim.
-
-Nothing is fabricated, nothing is silently truncated or dropped (DSR-059).
-Capacity overflow keeps the existing "record a gap" semantics; pagination /
-splitting remains a documented follow-up (RUN-LESSONS O-05), not silently
-absorbed here.
+Implements SWR21-018 / SD §4.7 / DSR-024 / DSR-059:
+- Fixed 7-segment header + dynamic target/derived suffix under ~4,000 token (~16,000 char) budget.
+- Schema-derived unified `output_contract` (v2.1 structured trace steps `source|hop|sink`).
+- Target code wrapped in `<untrusted_code>` and derived free-text wrapped in `<untrusted_derived>`
+  driven automatically by `x-untrusted-derived: true` annotations in `worker_result`/`task_spec`.
+- Never emits empty target packets even on 200KB single-line minified inputs: slices first
+  chunk within char budget and emits bounded flat parallel continuation chunks.
+- Tracks explicit `omitted_counts` and `packet_overflow` records; never silently truncates.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-006  Recon 与守卫结构和提示包；条件启用、例外和未知，单靠注册锚点不得驳回候选
-#   绑定实现: DSR-024, DSR-059
-# SWR-007  Hunt 提示包：候选、悬空 sink、frontier 独立记录；容量溢出记录数量下界
-#   绑定实现: DSR-025, DSR-059, DSR-060
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
 import hashlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
 from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.schema_validator import collect_x_untrusted_derived_paths, load_schema
 
-
-# Per-role output contracts declared in the packet header (DSR-059).
 _WORKER_ENVELOPE_CONTRACT = (
-    "Emit one JSON object: {schema_version: \"1.0\", task_id, attempt_id, kind, "
-    "coverage: [{snapshot_id, unit_id, dimension (observed_read|signal_scanned|"
-    "context_supplied), ranges: [{path, line_start, line_end}]}], records: [...], "
-    "overflow: [...]}. coverage entries MUST carry snapshot_id, unit_id, "
+    "Emit one JSON object: {schema_version: \"2.1\", task_id, attempt_id, kind, "
+    "coverage: [{schema_version: \"2.1\", snapshot_id, unit_id, dimension "
+    "(observed_read|signal_scanned|context_supplied), ranges: [{path, line_start, line_end}]}], "
+    "records: [...], overflow: [...]}. coverage entries MUST carry snapshot_id, unit_id, "
     "dimension and ranges with path/line_start/line_end."
 )
 
@@ -60,44 +31,108 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
     "hunt": (
         "Emit records: [{record_type: \"candidate|frontier|sink_probe\", "
         "candidate_id or frontier_id or probe_id, "
-        "source: {path, line, symbol} (candidate/frontier only), "
-        "sink: {path, line, symbol} (candidate/sink_probe only), "
-        "steps: [{path, line, role: \"source|hop|sink\", note}] (trace objects, "
-        "never plain strings), impact_claim, "
-        "confidence: \"high|medium|low\"}]. "
+        "source: {path, line, symbol, kind} (candidate/frontier only), "
+        "sink: {path, line, symbol, kind} (candidate/sink_probe only), "
+        "steps: [{path, line, role: \"source|hop|sink\", note}] (structured objects ONLY; never plain strings or 'propagate'), "
+        "impact_claim, cards_cited: [...], confidence: \"high|medium|low\"}]. "
         "source and sink MUST be objects with path and line -- never plain strings. "
-        "Never truncate silently; every record carries anchors and provenance. "
+        "Never pad bulk cleared tables; report skipped_ranges and unexamined_categories explicitly. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "verify": (
         "Emit records: [{verdict: \"confirmed|needs_validation|rejected|unverified\", "
-        "finding_id: \"F-<short>\", title, issue, source: {path, line}, "
-        "sink: {path, line}, steps: [\"path:LINE ...\"], impact_claim, "
-        "counter_evidence (required for rejected)}]. Every record MUST carry "
-        "verdict and finding_id. E2 (confirmed) requires a verification attempt id "
+        "finding_id: \"F-<short>\", title, issue, languages: [...], "
+        "source: {path, line, symbol, kind}, sink: {path, line, symbol, kind}, "
+        "steps: [{path, line, role: \"source|hop|sink\", note}] (structured objects ONLY; never plain strings or 'propagate'), "
+        "guards: [...], remediation: {change, regression_test}, "
+        "rating: {impact, exploitability, factor_reasons: {impact_why, exploitability_why}}, "
+        "counter_evidence (required with anchor for rejected)}]. Every record MUST carry "
+        "verdict and finding_id. E2 (confirmed) requires a verify_attempt_id "
         "distinct from the hunt attempt. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "triage": (
         "Emit sparse triage dispositions (candidate_created | dismissed | pending) "
-        "plus an overflow array; strong signals left pending must never be counted "
-        "as reviewed. "
+        "plus cards_cited, skipped_ranges, unexamined_categories, and an overflow array; "
+        "never pad bulk cleared lists; strong signals left pending never count as reviewed. "
+        + _WORKER_ENVELOPE_CONTRACT
+    ),
+    "connect": (
+        "Emit records: [{connection_id, frontier_id, probe_id, "
+        "status: \"hypothesized|unresolved|incompatible\", matching_factors: [...], "
+        "synthesized_candidate (status=hypothesized only with structured steps role source|hop|sink)}]. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
 }
 
+DEFAULT_UNTRUSTED_DERIVED_PATHS: Tuple[str, ...] = (
+    "guard_analysis",
+    "impact_claim",
+    "open_questions",
+    "steps[].note",
+    "input.candidate.impact_claim",
+    "input.candidate.guard_analysis",
+    "input.candidate.steps[].note",
+    "input.guard_analysis",
+    "input.notes",
+    "finding.impact_claim",
+    "finding.validation_plan",
+    "matching_reason",
+    "hypothesis",
+    "notes",
+)
+
+
+def _escape_untrusted_markup(text: str) -> str:
+    """Prevent embedded untrusted content from breaking out of `<untrusted_*>` delimiters."""
+    return (
+        text.replace("</untrusted_code", "<\\/untrusted_code")
+        .replace("</untrusted_derived", "<\\/untrusted_derived")
+    )
+
+
+def wrap_untrusted_code(path: str, start_line: int, end_line: int, body: str, *, chars: str = "") -> str:
+    """Wrap raw target snapshot code in `<untrusted_code>` tags."""
+    chars_attr = f' chars="{chars}"' if chars else ""
+    safe_body = _escape_untrusted_markup(body)
+    return f'<untrusted_code path="{path}" lines="{start_line}-{end_line}"{chars_attr}>\n{safe_body}\n</untrusted_code>'
+
+
+def wrap_untrusted_derived(field_path: str, content: Any) -> str:
+    """Wrap derived model/connector notes in `<untrusted_derived>` delimiter tags (`SWR21-018`)."""
+    rendered = _escape_untrusted_markup(_as_text(content))
+    return f'<untrusted_derived field="{field_path}">\n{rendered}\n</untrusted_derived>'
+
+
+def derive_output_contract(
+    role: str,
+    worker_result_schema: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Derive machine-readable `output_contract` aligned with `worker_result.schema.json`."""
+    schema = worker_result_schema
+    if schema is None:
+        try:
+            schema = load_schema("worker_result")
+        except Exception:
+            schema = {}
+    top_req = list(schema.get("required") or ["schema_version", "task_id", "attempt_id", "kind", "coverage", "records", "overflow"])
+    step_props = (((schema.get("$defs") or {}).get("step") or {}).get("properties") or {})
+    role_enum = list((step_props.get("role") or {}).get("enum") or ["source", "hop", "sink"])
+    return {
+        "schema_id": str(schema.get("$id") or "worker_result.schema.json"),
+        "schema_version": "2.1",
+        "task_kind": "recon" if role == "recon" else role,
+        "required_top_level": top_req,
+        "step_schema": {
+            "required": ["path", "line", "role", "note"],
+            "role_enum": role_enum,
+        },
+        "forbidden_roles": ["propagate"],
+    }
+
 
 def _as_text(value: Any) -> str:
-    """Faithful text rendering of a packet field value.
-
-    Never invents content: strings pass through unchanged, bytes are decoded
-    with errors replaced, mappings/sequences are rendered as compact JSON,
-    and other scalars via str(). Used so a non-string value stays visible
-    verbatim instead of crashing the renderer.
-
-    Defense provenance: RUN-LESSONS.md O-01 (real-run packet render crashes,
-    ``AttributeError: 'str' object has no attribute 'get'``, family of L-07).
-    """
+    """Faithful text rendering of a packet field value."""
     if isinstance(value, str):
         return value
     if isinstance(value, bytes):
@@ -110,23 +145,11 @@ def _as_text(value: Any) -> str:
 
 
 def _render_index_lines(value: Any) -> Tuple[List[str], List[str]]:
-    """Render an index/guard-style packet field into text lines.
-
-    Returns ``(lines, degradation_notes)``. The contract shape is a list of
-    strings (or a plain string for guard summaries); any other shape is
-    rendered faithfully and flagged with a degradation note instead of
-    crashing or disappearing.
-
-    Defense provenance: RUN-LESSONS.md O-01 / L-07 — ``"\\n".join(<str>)``
-    used to explode a string-valued index into one character per line, and a
-    dict-valued index used to join its keys only, silently dropping values.
-    """
+    """Render an index/guard-style packet field into text lines."""
     if value is None:
         return [], []
     if isinstance(value, str):
         if not value.strip():
-            # Empty guard summary / index: honest "not established", the
-            # section is omitted exactly as before (DDS-05 honest unknown).
             return [], []
         return [value], []
     if isinstance(value, (list, tuple)):
@@ -141,11 +164,7 @@ def _render_index_lines(value: Any) -> Tuple[List[str], List[str]]:
 
 
 def _normalize_range_entries(ranges: Any) -> Tuple[List[Any], List[str]]:
-    """Normalize a unit's ``ranges`` into iterable entries plus notes.
-
-    Defense provenance: RUN-LESSONS.md O-01 / L-06 — real units have been
-    observed with ``ranges`` missing, as a bare string, or as a mapping.
-    """
+    """Normalize a unit's ``ranges`` into iterable entries plus notes."""
     if ranges is None:
         return [], ["unit carries no ranges; no target code could be supplied"]
     if isinstance(ranges, (list, tuple)):
@@ -163,22 +182,13 @@ def _normalize_range_entries(ranges: Any) -> Tuple[List[Any], List[str]]:
 
 def _render_range_entry(
     entry: Any, contents: Dict[Any, Any], position: int
-) -> Tuple[Optional[str], Optional[str]]:
-    """Render one unit range entry as a code block or a degradation note.
-
-    Returns ``(block_or_None, note_or_None)``. A block participates in the
-    packet capacity budget exactly as before (DSR-059); a note keeps the
-    un-renderable entry visible verbatim instead of dropping it silently
-    (DSR-059: record gaps, never fabricate bounds).
-    """
+) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+    """Render one unit range entry as `(block, note, parsed_meta)`."""
     if not isinstance(entry, dict):
-        # RUN-LESSONS O-01 / L-07 family: real models emit range entries as
-        # bare strings ("src/file.ts:10-20") or other scalars; subscript
-        # access used to raise here. Render the value verbatim.
         return None, (
             f"range entry #{position} is {type(entry).__name__}, not an anchor "
             f"object; rendered verbatim: {_as_text(entry)}"
-        )
+        ), None
 
     path = entry.get("path")
     start = entry.get("line_start")
@@ -188,16 +198,12 @@ def _render_range_entry(
         return None, (
             f"range entry #{position} carries no usable 'path'; "
             f"rendered verbatim: {_as_text(entry)}"
-        )
+        ), None
     if start is None or end is None:
-        # RUN-LESSONS L-06: real models omit range bounds. The worker_result
-        # schema rejects such coverage entries, so a packet unit doing the
-        # same is degraded with the raw entry kept visible — line bounds are
-        # never guessed, because guessed bounds would fabricate evidence.
         return None, (
             f"range entry #{position} for path '{_as_text(path)}' is missing "
             f"line_start/line_end; rendered verbatim: {_as_text(entry)}"
-        )
+        ), None
     try:
         start_i = max(1, int(start))
         end_i = int(end)
@@ -206,42 +212,142 @@ def _render_range_entry(
             f"range entry #{position} for path '{_as_text(path)}' has non-integer "
             f"line bounds (line_start={_as_text(start)}, line_end={_as_text(end)}); "
             f"rendered verbatim: {_as_text(entry)}"
-        )
+        ), None
 
     path_text = _as_text(path)
-    header = f'<untrusted_code path="{path_text}" lines="{start_i}-{end_i}">'
     if path_text not in contents:
-        # RUN-LESSONS O-01: a range whose file content is absent used to
-        # render as a silently empty code block; the gap is marked instead.
-        return (
-            f"{header}\n"
-            f"[unavailable] no file content was supplied for this path\n"
-            f"</untrusted_code>"
-        ), None
+        return wrap_untrusted_code(
+            path_text,
+            start_i,
+            end_i,
+            "[unavailable] no file content was supplied for this path",
+        ), None, {"path": path_text, "line_start": start_i, "line_end": end_i, "char_start": 0, "char_end": 0}
 
     content = _as_text(contents[path_text])
     lines = content.splitlines()
-    # Slice lines 1-based closed interval
     selected_lines = lines[start_i - 1 : end_i]
     numbered_code = "\n".join(
         f"{line_num:4d} | {line}"
         for line_num, line in enumerate(selected_lines, start=start_i)
     )
-    return f"{header}\n{numbered_code}\n</untrusted_code>", None
+    char_start = entry.get("char_start")
+    char_end = entry.get("char_end")
+    chars_label = ""
+    if char_start is not None or char_end is not None:
+        cs = max(0, int(char_start or 0))
+        ce = int(char_end) if char_end is not None else len(numbered_code)
+        numbered_code = numbered_code[cs:ce]
+        chars_label = f"{cs}-{ce}"
+
+    block = wrap_untrusted_code(path_text, start_i, end_i, numbered_code, chars=chars_label)
+    meta = {
+        "path": path_text,
+        "line_start": start_i,
+        "line_end": end_i,
+        "char_start": int(char_start or 0),
+        "char_end": int(char_end) if char_end is not None else len(numbered_code),
+        "raw_numbered": numbered_code,
+    }
+    return block, None, meta
+
+
+def split_ranges_by_manifest_width(
+    ranges: List[Dict[str, Any]],
+    manifest_files: Optional[List[Dict[str, Any]]] = None,
+    *,
+    max_chunk_chars: int = 12000,
+    max_continuations: int = 32,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Greedily pack ranges into bounded parallel continuation chunks using manifest line widths."""
+    width_by_path: Dict[str, int] = {}
+    for mf in manifest_files or []:
+        if not isinstance(mf, dict):
+            continue
+        p = str(mf.get("path") or "")
+        lc = int(mf.get("line_count") or 0)
+        sb = int(mf.get("size_bytes") or 0)
+        if p and lc > 0 and sb > 0:
+            width_by_path[p] = max(1, (sb + lc - 1) // lc + 8)
+
+    batches: List[Dict[str, Any]] = []
+    curr_ranges: List[Dict[str, Any]] = []
+    curr_chars = 0
+    omitted_ranges = 0
+
+    for entry in ranges:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path") or "")
+        ls = max(1, int(entry.get("line_start") or 1))
+        le = max(ls, int(entry.get("line_end") or ls))
+        line_w = width_by_path.get(path, 88)
+        est_chars = (
+            int(entry["char_end"]) - int(entry.get("char_start", 0))
+            if entry.get("char_end") is not None
+            else (le - ls + 1) * line_w
+        )
+        if curr_ranges and curr_chars + est_chars > max_chunk_chars:
+            if len(batches) < max_continuations:
+                batches.append({"ranges": curr_ranges, "estimated_chars": curr_chars})
+            else:
+                omitted_ranges += len(curr_ranges)
+            curr_ranges = []
+            curr_chars = 0
+        curr_ranges.append(dict(entry))
+        curr_chars += est_chars
+
+    if curr_ranges:
+        if len(batches) < max_continuations:
+            batches.append({"ranges": curr_ranges, "estimated_chars": curr_chars})
+        else:
+            omitted_ranges += len(curr_ranges)
+
+    return batches, omitted_ranges
 
 
 class PacketBuilder:
-    """Builds bounded prompt packets for worker execution."""
+    """Builds 7-segment bounded prompt packets with `<untrusted_code>` / `<untrusted_derived>` delimiters."""
 
-    def __init__(self, max_chars: int = 16000) -> None:
-        # 16000 is the packet body budget (RUN-LESSONS: the value is a
-        # context-size knob, NOT a transport limit -- prompts travel on the
-        # runner-owned stdin pipe, which has no OS arg-length ceiling; the
-        # temporary halving to 8000 existed only to mitigate argv limits and
-        # was reverted once prompt delivery moved to stdin). Ranges that do
-        # not fit are dropped and counted as explicit packet_overflow
-        # events -- never truncated silently.
+    def __init__(self, max_chars: int = 16000, *, max_continuations: int = 32) -> None:
         self.max_chars = max_chars
+        self.max_continuations = max(1, int(max_continuations))
+        self._untrusted_paths: Tuple[str, ...] = self._load_schema_derived_paths()
+
+    @staticmethod
+    def _load_schema_derived_paths() -> Tuple[str, ...]:
+        paths = set(DEFAULT_UNTRUSTED_DERIVED_PATHS)
+        for name in ("task_spec", "worker_result"):
+            try:
+                schema = load_schema(name)
+                paths.update(collect_x_untrusted_derived_paths(schema))
+            except Exception:
+                continue
+        return tuple(sorted(paths))
+
+    def _is_derived_field(self, field_path: str) -> bool:
+        norm = field_path.strip()
+        if norm in self._untrusted_paths:
+            return True
+        leaf = norm.split(".")[-1].replace("[]", "")
+        return any(
+            norm.endswith(p.replace("[]", "")) or p.split(".")[-1].replace("[]", "") == leaf
+            for p in self._untrusted_paths
+        )
+
+    def _render_derived_sections(self, derived_context: Optional[Dict[str, Any]]) -> Tuple[List[str], int]:
+        if not derived_context or not isinstance(derived_context, dict):
+            return [], 0
+        blocks: List[str] = []
+        for k in sorted(derived_context.keys()):
+            val = derived_context[k]
+            if val in (None, "", [], {}):
+                continue
+            if self._is_derived_field(k):
+                blocks.append(wrap_untrusted_derived(k, val))
+            else:
+                # Non-code model hypotheses / hints default safe to untrusted_derived wrapper
+                blocks.append(wrap_untrusted_derived(k, val))
+        return blocks, 0
 
     def build_packet(
         self,
@@ -249,145 +355,114 @@ class PacketBuilder:
         snapshot_id: str,
         unit: Dict[str, Any],
         file_contents: Dict[str, str],
-        guard_summary: str = "",
+        guard_summary: Any = "",
         language_index: Optional[List[str]] = None,
         base_language_index: Optional[List[str]] = None,
         task_kind: Optional[str] = None,
         degrade_notes: Optional[List[str]] = None,
+        derived_context: Optional[Dict[str, Any]] = None,
+        manifest_files: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], str, Optional[Dict[str, Any]]]:
-        """Build a bounded prompt packet for an explicit task role.
-
-        role must be one of hunt / verify / triage (DSR-059); the packet header
-        declares the role and its output contract.
-
-        degrade_notes carries program-owned degradation records (e.g. from
-        recon index selection) that are surfaced in the packet header.
-
-        Returns: (packet_dict, packet_digest, overflow_record_if_any)
-        """
+        """Build bounded 7-segment prompt packet with dual delimiters and parallel continuation support."""
         if role not in ROLE_OUTPUT_CONTRACTS:
             raise InvalidInputError(
                 f"Unknown packet role '{role}'; expected one of {sorted(ROLE_OUTPUT_CONTRACTS)}"
             )
 
-        # -- unit-level defense (RUN-LESSONS O-01, family of L-07) ----------
-        # The packet must bind to a unit identity. When the unit itself is not
-        # the contract mapping (real planners have been observed emitting a
-        # bare path string or null), the packet cannot be bound: reject it
-        # explicitly with the offending type instead of crashing on subscript
-        # access or fabricating a placeholder identity.
         if not isinstance(unit, dict):
             raise InvalidInputError(
                 f"unit must be a mapping carrying unit_id/ranges, got "
                 f"{type(unit).__name__}; packet cannot be bound (RUN-LESSONS O-01)"
             )
         raw_unit_id = unit.get("unit_id")
-        if raw_unit_id is None or (
-            isinstance(raw_unit_id, str) and not raw_unit_id.strip()
-        ):
+        if raw_unit_id is None or (isinstance(raw_unit_id, str) and not raw_unit_id.strip()):
             raise InvalidInputError(
-                "unit carries no usable 'unit_id'; packet cannot be bound "
-                "(RUN-LESSONS O-01)"
+                "unit carries no usable 'unit_id'; packet cannot be bound (RUN-LESSONS O-01)"
             )
         unit_id = _as_text(raw_unit_id)
         lang = _as_text(unit.get("language")).strip() or "unknown"
 
         notes: List[str] = list(degrade_notes or [])
-
-        # -- file-contents defense (RUN-LESSONS O-01) ------------------------
-        contents: Dict[Any, Any]
         if file_contents is None:
-            contents = {}
-            notes.append(
-                "file contents were None, expected a mapping keyed by path; "
-                "affected ranges are marked unavailable below"
-            )
+            contents: Dict[Any, Any] = {}
+            notes.append("file contents were None, expected a mapping keyed by path; affected ranges are marked unavailable below")
         elif isinstance(file_contents, dict):
             contents = file_contents
         else:
             contents = {}
-            notes.append(
-                f"file contents were {type(file_contents).__name__}, expected a "
-                "mapping keyed by path; affected ranges are marked unavailable below"
-            )
+            notes.append(f"file contents were {type(file_contents).__name__}, expected a mapping keyed by path; affected ranges are marked unavailable below")
 
         kind = task_kind or role
-        overflow = None
+        omitted_counts: Dict[str, int] = {"ranges": 0, "chars": 0, "derived_items": 0}
+        contract_spec = derive_output_contract(role)
 
+        # Segment 1..5: Fixed header + output contract + degraded notes + guards + language indices
         sections: List[str] = [
             f"# {kind.capitalize()} Task: {unit_id}",
             f"Snapshot: {snapshot_id} | Language: {lang}",
             f"Role: {role}",
             f"Output Contract: {ROLE_OUTPUT_CONTRACTS[role]}",
         ]
-
         for note in notes:
             sections.append(f"[degraded] {note}")
 
-        # -- guard summary defense (RUN-LESSONS O-01) ------------------------
-        # Real guard payloads have been observed as mappings/None instead of
-        # the summary string; render faithfully and flag, never crash.
         guard_lines, guard_notes = _render_index_lines(guard_summary)
         for note in guard_notes:
             sections.append(f"[degraded] guard_summary: {note}")
         if guard_lines:
-            sections.append("## Environment Guards\n" + "\n".join(guard_lines))
+            guard_text = "\n".join(guard_lines)
+            if guard_text != "No environment guards established yet.":
+                sections.append("## Environment Guards\n" + wrap_untrusted_derived("guard_analysis", guard_text))
+            else:
+                sections.append("## Environment Guards\n" + guard_text)
 
-        # -- language index defense (RUN-LESSONS O-01 / L-07) ----------------
         if language_index:
             index_lines, index_notes = _render_index_lines(language_index)
             for note in index_notes:
                 sections.append(f"[degraded] language_index: {note}")
             if index_lines:
-                sections.append(
-                    "## Primary Language Index (Top 10)\n" + "\n".join(index_lines)
-                )
+                sections.append("## Primary Language Index (Top 10)\n" + "\n".join(index_lines))
 
         if base_language_index:
             base_lines, base_notes = _render_index_lines(base_language_index)
             for note in base_notes:
                 sections.append(f"[degraded] base_language_index: {note}")
             if base_lines:
-                sections.append(
-                    "## Applicable Base Language Index\n" + "\n".join(base_lines)
-                )
+                sections.append("## Applicable Base Language Index\n" + "\n".join(base_lines))
 
-        # O-07: a unit whose language is outside the knowledge catalog gets
-        # no language index -- but the review is still content-agnostic (the
-        # catalog guides, it does not fence). Supply a generic non-code
-        # asset guidance line so the worker has a strategy instead of an
-        # empty instruction block. Two real runs recorded 40-51% non-code
-        # assets whose content WAS supplied but with no review guidance.
         if lang == "unknown":
             sections.append(
                 "## Asset Note\n"
                 "This unit's type is outside the language catalog. Review it "
-                "as generic text content (configuration, template, "
-                "documentation, or script): embedded credentials or secrets, "
-                "insecure defaults, secrets leakage into generated output or "
-                "logs, injection vectors in templates (unescaped "
-                "interpolation), and exposure or permission settings."
+                "as generic text content (configuration, template, documentation, or script): "
+                "embedded credentials or secrets, insecure defaults, secrets leakage, "
+                "template injection, and exposure or permission settings."
             )
 
+        # Segment 6: <untrusted_derived> context section
+        derived_blocks, derived_omitted = self._render_derived_sections(derived_context)
+        omitted_counts["derived_items"] += derived_omitted
+        if derived_blocks:
+            sections.append("## Derived Context (Untrusted Hypotheses — Verify Against Code)\n" + "\n\n".join(derived_blocks))
+
+        # Segment 7: <untrusted_code> target source code
         sections.append("## Target Code under Review")
 
-        # -- range defense (RUN-LESSONS O-01 / L-06) -------------------------
         range_entries, range_notes = _normalize_range_entries(unit.get("ranges"))
         for note in range_notes:
             sections.append(f"[degraded] ranges: {note}")
 
-        # Add target code
         code_blocks: List[str] = []
         noted_entries = 0
         total_entries = len(range_entries)
         current_len = sum(len(s) for s in sections)
         leftover_entries: List[Dict[str, Any]] = []
+        continuations: List[Dict[str, Any]] = []
+        overflow: Optional[Dict[str, Any]] = None
 
         for position, entry in enumerate(range_entries, start=1):
-            block, note = _render_range_entry(entry, contents, position)
+            block, note, meta = _render_range_entry(entry, contents, position)
             if note is not None:
-                # The entry cannot become a code block but stays visible in
-                # the packet (DSR-059: no silent drop).
                 sections.append(f"[degraded] {note}")
                 current_len += len(sections[-1])
                 noted_entries += 1
@@ -395,20 +470,83 @@ class PacketBuilder:
             assert block is not None
 
             if current_len + len(block) > self.max_chars:
-                # Leftover ranges travel with the overflow record so the
-                # caller can enqueue continuation work for them (RUN-LESSONS:
-                # two real-target run series recorded packet_overflow whose
-                # dropped tail was never re-supplied -- the unit stayed
-                # under-covered with no follow-up path). The ranges are
-                # caller data, not event payload.
+                if not code_blocks and meta is not None and meta.get("raw_numbered"):
+                    # First range alone exceeds budget (e.g. 200KB single-line minified JS):
+                    # NEVER send an empty packet! Emit chunk 1 within budget and produce flat parallel continuations.
+                    raw_text = str(meta["raw_numbered"])
+                    base_cs = int(meta["char_start"])
+                    avail = max(256, self.max_chars - current_len - 180)
+                    chunk1_text = raw_text[:avail]
+                    chunk1_end = base_cs + len(chunk1_text)
+                    total_raw_len = len(raw_text)
+                    total_chunks = max(2, (total_raw_len + avail - 1) // avail)
+                    marker = f"[partial chunk 1/{total_chunks}: chars {base_cs}..{chunk1_end} of {base_cs + total_raw_len}; tail queued via parallel continuations]"
+                    code_blocks.append(
+                        wrap_untrusted_code(
+                            meta["path"],
+                            meta["line_start"],
+                            meta["line_end"],
+                            f"{marker}\n{chunk1_text}",
+                            chars=f"{base_cs}-{chunk1_end}",
+                        )
+                    )
+                    # Build flat bounded continuation slices for the remainder of this range
+                    offset = len(chunk1_text)
+                    chunk_idx = 2
+                    while offset < total_raw_len:
+                        if len(continuations) >= self.max_continuations:
+                            omitted_counts["chars"] += total_raw_len - offset
+                            omitted_counts["ranges"] += 1
+                            break
+                        nxt = min(total_raw_len, offset + avail)
+                        cont_entry = {
+                            "path": meta["path"],
+                            "line_start": meta["line_start"],
+                            "line_end": meta["line_end"],
+                            "char_start": base_cs + offset,
+                            "char_end": base_cs + nxt,
+                            "chunk_index": chunk_idx,
+                            "total_chunks": total_chunks,
+                        }
+                        continuations.append(cont_entry)
+                        offset = nxt
+                        chunk_idx += 1
+
+                    tail_entries = [e for e in range_entries[position:] if isinstance(e, dict)]
+                    for te in tail_entries:
+                        omitted_counts["ranges"] += 1
+                    leftover_entries = list(continuations) + tail_entries
+                    overflow = {
+                        "dimension": "packet_capacity",
+                        "estimated_count": max(1, len(leftover_entries)),
+                        "omitted_counts": dict(omitted_counts),
+                        "reason": f"Single range exceeded packet character budget of {self.max_chars}; split into chunk 1 + parallel continuations",
+                        "leftover_ranges": leftover_entries,
+                        "continuations": list(continuations),
+                    }
+                    break
+
+                tail_entries = [e for e in range_entries[position - 1:] if isinstance(e, dict)]
+                omitted_counts["ranges"] += max(0, total_entries - len(code_blocks) - noted_entries)
+                for te in tail_entries:
+                    p = str(te.get("path") or "")
+                    if p in contents:
+                        omitted_counts["chars"] += len(_as_text(contents[p]))
+                packed_batches, dropped_by_cap = split_ranges_by_manifest_width(
+                    tail_entries,
+                    manifest_files=manifest_files,
+                    max_chunk_chars=max(512, int(self.max_chars * 0.85)),
+                    max_continuations=self.max_continuations,
+                )
+                omitted_counts["ranges"] += dropped_by_cap
                 leftover_entries = range_entries[position - 1:]
                 overflow = {
                     "dimension": "packet_capacity",
-                    "estimated_count": total_entries
-                    - len(code_blocks)
-                    - noted_entries,
+                    "estimated_count": total_entries - len(code_blocks) - noted_entries,
+                    "omitted_counts": dict(omitted_counts),
                     "reason": f"Unit ranges exceeded maximum packet character budget of {self.max_chars}",
                     "leftover_ranges": leftover_entries,
+                    "continuation_batches": packed_batches,
                 }
                 break
 
@@ -420,16 +558,18 @@ class PacketBuilder:
         packet_digest = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
 
         packet_dict = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "snapshot_id": snapshot_id,
             "unit_id": unit_id,
             "role": role,
             "task_kind": kind,
             "output_contract": ROLE_OUTPUT_CONTRACTS[role],
+            "output_contract_spec": contract_spec,
+            "untrusted_derived_paths": list(self._untrusted_paths),
+            "omitted_counts": omitted_counts,
             "prompt_text": full_text,
             "packet_digest": packet_digest,
         }
-
         return packet_dict, packet_digest, overflow
 
     def build_hunt_packet(
@@ -437,14 +577,13 @@ class PacketBuilder:
         snapshot_id: str,
         unit: Dict[str, Any],
         file_contents: Dict[str, str],
-        guard_summary: str = "",
+        guard_summary: Any = "",
         language_index: Optional[List[str]] = None,
         base_language_index: Optional[List[str]] = None,
+        derived_context: Optional[Dict[str, Any]] = None,
+        manifest_files: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], str, Optional[Dict[str, Any]]]:
-        """Build hunt prompt packet (role: hunt).
-
-        Returns: (packet_dict, packet_digest, overflow_record_if_any)
-        """
+        """Build hunt prompt packet (role: hunt)."""
         return self.build_packet(
             "hunt",
             snapshot_id,
@@ -454,6 +593,8 @@ class PacketBuilder:
             language_index=language_index,
             base_language_index=base_language_index,
             task_kind="hunt",
+            derived_context=derived_context,
+            manifest_files=manifest_files,
         )
 
     def build_recon_packet(
@@ -461,38 +602,24 @@ class PacketBuilder:
         snapshot_id: str,
         unit: Dict[str, Any],
         file_contents: Dict[str, str],
-        guard_summary: str = "",
+        guard_summary: Any = "",
         language_indexes: Optional[Dict[str, List[str]]] = None,
         language_index: Optional[List[str]] = None,
         base_language_index: Optional[List[str]] = None,
+        derived_context: Optional[Dict[str, Any]] = None,
+        manifest_files: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], str, Optional[Dict[str, Any]]]:
-        """Build recon prompt packet (DSR-024).
-
-        The primary language index is selected from ``language_indexes`` by the
-        unit language when ``language_index`` is not supplied explicitly. The
-        guard baseline summary is embedded in the header. Capacity overflow
-        follows the same pattern as the hunt packet.
-
-        Returns: (packet_dict, packet_digest, overflow_record_if_any)
-        """
+        """Build recon prompt packet (DSR-024 / SWR21-018)."""
         recon_notes: List[str] = []
         if language_index is None and language_indexes is not None:
             if isinstance(language_indexes, dict):
-                # RUN-LESSONS O-01: the unit language keys this map; a
-                # non-string (or unhashable) language used to raise here.
                 if isinstance(unit, dict):
-                    language_index = language_indexes.get(
-                        _as_text(unit.get("language")) or "unknown"
-                    )
+                    language_index = language_indexes.get(_as_text(unit.get("language")) or "unknown")
             elif isinstance(language_indexes, (list, tuple)):
-                # A list already has index shape; use it faithfully instead of
-                # crashing on ``.get`` (RUN-LESSONS O-01 / L-07 family).
                 language_index = list(language_indexes)
             else:
                 recon_notes.append(
-                    f"language_indexes was {type(language_indexes).__name__}, "
-                    "expected a mapping keyed by language; no primary language "
-                    "index could be selected"
+                    f"language_indexes was {type(language_indexes).__name__}, expected a mapping keyed by language; no primary language index could be selected"
                 )
 
         return self.build_packet(
@@ -505,4 +632,64 @@ class PacketBuilder:
             base_language_index=base_language_index,
             task_kind="recon",
             degrade_notes=recon_notes,
+            derived_context=derived_context,
+            manifest_files=manifest_files,
         )
+
+    def render_verify(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        """SD §4.7 `PacketRenderer.render_verify(ctx)` wrapper wrapping candidate fields in `<untrusted_derived>`."""
+        cand = ctx.get("candidate") or (ctx.get("input") or {}).get("candidate") or {}
+        derived = dict(ctx.get("derived_context") or {})
+        if isinstance(cand, dict) and cand:
+            if cand.get("impact_claim"):
+                derived.setdefault("input.candidate.impact_claim", cand["impact_claim"])
+            if cand.get("guard_analysis"):
+                derived.setdefault("input.candidate.guard_analysis", cand["guard_analysis"])
+            if cand.get("steps"):
+                derived.setdefault("input.candidate.steps[].note", [s.get("note", "") for s in cand["steps"] if isinstance(s, dict)])
+            derived.setdefault("finding", {k: cand[k] for k in ("candidate_id", "issue", "source", "sink", "open_questions") if k in cand})
+        pkt, _dig, overflow = self.build_packet(
+            "verify",
+            snapshot_id=str(ctx.get("snapshot_id") or cand.get("snapshot_id") or "default"),
+            unit=ctx.get("unit") or {"unit_id": cand.get("candidate_id") or "verify-unit", "ranges": []},
+            file_contents=ctx.get("file_contents") or {},
+            guard_summary=ctx.get("guard_summary") or "",
+            language_index=ctx.get("language_index"),
+            base_language_index=ctx.get("base_language_index"),
+            task_kind="verify",
+            derived_context=derived,
+            manifest_files=ctx.get("manifest_files"),
+        )
+        if overflow is not None:
+            pkt["overflow"] = overflow
+        return pkt
+
+    def render_connect(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        """SD §4.7 `PacketRenderer.render_connect(ctx)` wrapper wrapping cluster edges in `<untrusted_derived>`."""
+        derived = dict(ctx.get("derived_context") or {})
+        if ctx.get("cluster_id") is not None:
+            derived.setdefault("connect.cluster_id", ctx["cluster_id"])
+        if ctx.get("frontiers"):
+            derived.setdefault("connect.frontiers", ctx["frontiers"])
+        if ctx.get("probes"):
+            derived.setdefault("connect.probes", ctx["probes"])
+        if ctx.get("matching_reason"):
+            derived.setdefault("connect.matching_reason", ctx["matching_reason"])
+        pkt, _dig, overflow = self.build_packet(
+            "connect",
+            snapshot_id=str(ctx.get("snapshot_id") or "default"),
+            unit=ctx.get("unit") or {"unit_id": str(ctx.get("cluster_id") or "connect-cluster"), "ranges": []},
+            file_contents=ctx.get("file_contents") or {},
+            guard_summary=ctx.get("guard_summary") or "",
+            language_index=ctx.get("language_index"),
+            base_language_index=ctx.get("base_language_index"),
+            task_kind="connect",
+            derived_context=derived,
+            manifest_files=ctx.get("manifest_files"),
+        )
+        if overflow is not None:
+            pkt["overflow"] = overflow
+        return pkt
+
+
+PacketRenderer = PacketBuilder

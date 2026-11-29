@@ -79,9 +79,37 @@ class CostTracker:
         self.cache_hits: Optional[int] = None
         self.cache_hits_source: str = "unavailable"
         self.cache_hits_reason: Optional[str] = DEFAULT_CACHE_UNAVAILABLE_REASON
+        # SDR21-038: retry/quarantine loss accounting (LED wiring point).
+        # executed_tasks / retried_tasks (>1 attempt) / redo_tasks (retried
+        # tasks that finally completed) / quarantined_tasks.
+        self.loss_stats: Optional[Dict[str, int]] = None
         self.protocol_overhead: Optional[int] = None
         self.protocol_overhead_source: str = "unavailable"
         self.protocol_overhead_reason: Optional[str] = DEFAULT_PROTOCOL_OVERHEAD_UNAVAILABLE_REASON
+        # SDR21-038 / STR21-051: the two remaining §1.4 SLO metrics.
+        # protocol_overhead_ratio: non-target-code token share estimate
+        # (packet payload bytes/4 over recorded worker tokens), SLO <= 0.15.
+        self.protocol_overhead_ratio: Optional[float] = None
+        self.protocol_overhead_ratio_status: str = "unknown"
+        self.protocol_overhead_ratio_reason: Optional[str] = (
+            "packet bytes / usage tokens not supplied"
+        )
+        # empty_receipt_max_bytes: largest no-findings receipt payload,
+        # SLO <= 1024 bytes.
+        self.empty_receipt_max_bytes: Optional[int] = None
+        self.empty_receipt_max_bytes_status: str = "unknown"
+        self.empty_receipt_max_bytes_reason: Optional[str] = (
+            "no empty-receipt attempts measured"
+        )
+
+    def set_protocol_overhead_ratio(self, ratio: float, source: str = "estimated") -> None:
+        self.protocol_overhead_ratio = round(float(ratio), 4)
+        self.protocol_overhead_ratio_status = source
+
+    def set_empty_receipt_max_bytes(self, max_bytes: int) -> None:
+        self.empty_receipt_max_bytes = int(max_bytes)
+        self.empty_receipt_max_bytes_status = "computed"
+        self.empty_receipt_max_bytes_reason = None
 
     def record_task(self, kind: str, is_retry: bool = False) -> None:
         """Record an ENQUEUED task (plan scope), not executed work (O-03).
@@ -92,19 +120,6 @@ class CostTracker:
             self.stage_tasks[kind] += 1
         if is_retry:
             self.retries += 1
-
-    def record_executed_task(self, kind: str) -> None:
-        """Record one task that was actually processed (O-03).
-
-        Executed means the task reached a processed terminal state: settled
-        done, quarantined, or failed. Only these count toward the executed
-        denominator of the normalized rates; enqueued-but-never-dispatched
-        tasks stay visible in ``stage_tasks`` / ``total_enqueued`` only.
-
-        Requirements: SWR-020(执行分母) / DSR-067(实做计数)
-        """
-        self.stage_tasks_executed[kind] = self.stage_tasks_executed.get(kind, 0) + 1
-        self.executed_recorded = True
 
     def set_executed_tasks(self, counts: Dict[str, int]) -> None:
         """Accept caller-supplied executed counts per stage (LED wiring point).
@@ -122,6 +137,16 @@ class CostTracker:
             if count:
                 self.stage_tasks_executed[kind] = count
         self.executed_recorded = True
+
+    def set_loss_stats(self, stats: Dict[str, int]) -> None:
+        """Accept retry/quarantine loss accounting from the ledger (SDR21-038).
+
+        ``stats`` keys: ``executed_tasks`` (done/quarantined/failed
+        denominator), ``retried_tasks`` (tasks that needed more than one
+        attempt), ``redo_tasks`` (retried tasks that finally completed — the
+        redo-rate numerator), ``quarantined_tasks``.
+        """
+        self.loss_stats = {k: max(0, int(v or 0)) for k, v in (stats or {}).items()}
 
     def set_retries(self, count: int, source: str = "host") -> None:
         """Accept a caller-supplied retry counter (WIRE wiring point).
@@ -247,7 +272,7 @@ class CostTracker:
         if self.total_tokens is not None and total_lines and total_lines > 0:
             tokens_per_kloc = round(self.total_tokens / kloc, 2)
 
-        return {
+        out = {
             "stage_tasks": self.stage_tasks,
             "stage_tasks_executed": dict(self.stage_tasks_executed),
             "total_tasks": total_enqueued,
@@ -272,6 +297,12 @@ class CostTracker:
             ),
         }
         out["six_ten_metrics"] = self._six_ten_metrics(out)
+        # SDR21-038: explicit retry/quarantine loss accounting line.
+        out["retry_quarantine_loss"] = (
+            {"status": "computed", **self.loss_stats}
+            if self.loss_stats is not None
+            else {"status": "unknown", "reason": "ledger attempt loss stats not supplied"}
+        )
         return out
 
     def _six_ten_metrics(self, out: Dict[str, Any]) -> Dict[str, Any]:
@@ -302,7 +333,21 @@ class CostTracker:
         def _m(value, status, reason=None):
             return {"value": value, "status": status, **({"reason": reason} if reason else {})}
 
+        loss = self.loss_stats or {}
+        redo_tasks = loss.get("redo_tasks")
+        loss_exec = loss.get("executed_tasks")
+        redo_rate = (
+            round(redo_tasks / loss_exec, 4)
+            if redo_tasks is not None and loss_exec
+            else None
+        )
+
         return {
+            "redo_rate": (
+                _m(redo_rate, "computed")
+                if redo_rate is not None
+                else _m(None, "unknown", "ledger attempt loss stats not supplied")
+            ),
             "hunt_share_of_executed": (
                 _m(hunt_share, "computed") if hunt_share is not None
                 else _m(None, "unknown", "no executed tasks")
@@ -318,5 +363,15 @@ class CostTracker:
             "usage_task_coverage_ratio": (
                 _m(usage_ratio, "computed") if usage_ratio is not None
                 else _m(None, "unknown", "usage coverage not supplied by the ledger wiring")
+            ),
+            "protocol_overhead_ratio": (
+                _m(self.protocol_overhead_ratio, self.protocol_overhead_ratio_status)
+                if self.protocol_overhead_ratio is not None
+                else _m(None, "unknown", self.protocol_overhead_ratio_reason)
+            ),
+            "empty_receipt_max_bytes": (
+                _m(self.empty_receipt_max_bytes, self.empty_receipt_max_bytes_status)
+                if self.empty_receipt_max_bytes is not None
+                else _m(None, "unknown", self.empty_receipt_max_bytes_reason)
             ),
         }

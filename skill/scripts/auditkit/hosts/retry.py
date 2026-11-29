@@ -44,8 +44,9 @@ CATEGORY_OTHER = "other"
 CATEGORY_FORMAT = "format"
 
 # stderr (lowercased) substrings treated as rate limiting / auth failure.
-_RATE_LIMIT_PATTERNS = ("rate limit", "rate_limit", "ratelimit", "429", "too many requests", "quota")
-_AUTH_PATTERNS = ("auth", "unauthorized", "401", "403", "api key", "login", "credential")
+_RATE_LIMIT_PATTERNS = ("rate limit", "rate_limit", "ratelimit", "429", "too many requests", "quota", "overloaded")
+_AUTH_PATTERNS = ("auth", "unauthorized", "401", "403", "api key", "login", "logged in", "logged out", "credential", "forbidden")
+_TIMEOUT_PATTERNS = ("timed out", "timeout", "deadline exceeded")
 
 
 def compute_backoff_delay(attempt: int, base: float = 0.5, max_delay: float = 30.0) -> float:
@@ -90,11 +91,11 @@ def classify_exit_failure(stderr: str, return_code: int, stdout: str = "") -> Tu
         return CATEGORY_RATE_LIMIT, True
     if any(p in lowered for p in _AUTH_PATTERNS):
         return CATEGORY_AUTH_ERROR, False
-    # Non-zero exit codes conventionally used by rate limiting.
+    if any(p in lowered for p in _TIMEOUT_PATTERNS):
+        return CATEGORY_TIMEOUT, True
     if return_code in (429,):
         return CATEGORY_RATE_LIMIT, True
     if not (stderr or "").strip() and not (stdout or "").strip():
-        # Evidence-free failure: default to retryable (see docstring).
         return CATEGORY_OTHER, True
     return CATEGORY_OTHER, False
 
@@ -305,7 +306,7 @@ def build_usage_envelope(
     block, origin = found
 
     usage: Dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "dimension": "tokens",
         "unit": "tokens",
         "source": source,
@@ -316,12 +317,16 @@ def build_usage_envelope(
     declared = block.get("availability")
     if declared == "unavailable":
         usage["availability"] = "unavailable"
-        usage["reason"] = "host declared its usage block unavailable"
+        usage["value"] = None
+        usage["reason"] = str(block.get("reason") or "host declared its usage block unavailable")
         return usage
 
+    in_tok = _as_number(block.get("input_tokens") or block.get("prompt_tokens"))
+    out_tok = _as_number(block.get("output_tokens") or block.get("completion_tokens"))
     parts_sum, declared_total = _token_numerics(block)
     if declared_total is None and not parts_sum:
         usage["availability"] = "unavailable"
+        usage["value"] = None
         usage["reason"] = "host usage block contained no numeric token values"
         return usage
 
@@ -331,4 +336,8 @@ def build_usage_envelope(
         availability = "exact" if origin == "named" else "estimated"
     usage["availability"] = availability
     usage["value"] = declared_total if declared_total is not None else parts_sum
+    if in_tok is not None:
+        usage["input_tokens"] = in_tok
+    if out_tok is not None:
+        usage["output_tokens"] = out_tok
     return usage

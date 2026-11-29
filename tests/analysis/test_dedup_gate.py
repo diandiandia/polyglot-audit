@@ -88,6 +88,22 @@ class TestDedupGate(unittest.TestCase):
         self.assertEqual(len(merges), 1)
         self.assertEqual(merges[0]["merged_candidate_id"], "c2")
 
+    def test_v21_four_tuple_sha256_and_prior_run_snapshot_check(self):
+        """SWR21-019 / SWR21-020: 64-hex 4-tuple SHA-256 fingerprint + Rating.link_prior_run_chains."""
+        from auditkit.analysis.dedup import Dedup
+        from auditkit.analysis.rating import Rating
+        from auditkit.contracts.errors import SnapshotDriftError
+
+        c1 = {"issue": "sqli", "source": {"path": "a.py", "line": 5, "kind": "http"}, "sink": {"path": "db.py", "line": 40, "symbol": "query"}}
+        c1_shifted = {"issue": "sqli", "source": {"path": "a.py", "line": 99, "kind": "http"}, "sink": {"path": "db.py", "line": 140, "symbol": "query"}}
+        c_diff_src_kind = {"issue": "sqli", "source": {"path": "a.py", "line": 5, "kind": "cli"}, "sink": {"path": "db.py", "line": 40, "symbol": "query"}}
+        self.assertEqual(len(Dedup.fingerprint(c1)), 64)
+        self.assertEqual(Dedup.fingerprint(c1), Dedup.fingerprint(c1_shifted))
+        self.assertNotEqual(Dedup.fingerprint(c1), Dedup.fingerprint(c_diff_src_kind))
+
+        with self.assertRaises(SnapshotDriftError):
+            Rating.link_prior_run_chains([], {"snapshot_id": "snp-old", "chains": []}, current_snapshot_id="snp-new")
+
 
 if __name__ == "__main__":
     unittest.main()

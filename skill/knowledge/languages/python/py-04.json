@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_04",
-      "pattern": "os\\.path\\.join\\('/app/uploads',\\s*filename\\)",
+      "pattern": "^(?!.*\\bos\\.path\\.basename\\b).*\\bos\\.path\\.join\\s*\\(\\s*['\\\"][^'\\\"]+['\\\"]\\s*,\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-04"
+      "card_id": "py-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

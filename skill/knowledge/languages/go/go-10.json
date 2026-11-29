@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_10",
-      "pattern": "json\\.Unmarshal\\(data,\\s*&adminObj\\)",
+      "pattern": "\\bjson\\.Unmarshal\\s*\\(\\s*[^,\\n]+,\\s*&\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-10"
+      "card_id": "go-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

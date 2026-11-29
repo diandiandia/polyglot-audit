@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_04",
-      "pattern": "user_size\\s+as\\s+u16",
+      "pattern": "\\b[A-Za-z_]\\w+\\s+as\\s+(?:u8|u16|i8|i16)\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-04"
+      "card_id": "rust-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

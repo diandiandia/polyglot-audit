@@ -50,11 +50,11 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SKILL_SCRIPTS = ROOT_DIR / "skill" / "scripts"
 TESTS_DIR = ROOT_DIR / "tests"
+TESTS_HOSTS = TESTS_DIR / "hosts"
 
-if str(SKILL_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SKILL_SCRIPTS))
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+for _p in (ROOT_DIR, TESTS_HOSTS, SKILL_SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 # (label, relative test dir, pattern, exclude_substring, optional)
 # optional=True suites are reported MISSING (not FAIL) when the dir is absent.
@@ -70,8 +70,9 @@ CATEGORY_SUITES = {
         ("Holdout Wiring (synthetic corpus)", "tests/holdout", "test_*.py", None, False),
         ("End-to-End Synthetics", "tests/e2e", "test_*.py", None, False),
         ("SWR Acceptance (per-SWR tests/swr)", "tests/swr", "test_*.py", None, False),
-        ("CLI Determinism", "tests/cli", "test_*.py", None, True),  # built by another workstream
+        ("CLI Determinism", "tests/cli", "test_*.py", None, False),
         ("Host Adapters (mock)", "tests/hosts", "test_*.py", "test_real_hosts", False),
+        ("Tools & Release Evidence", "tests/tools", "test_*.py", "TestRealCodexProbeTimeout", False),
     ],
     "real_cli": [
         ("Real Host CLI", "tests/hosts", "test_real_hosts.py", None, False),

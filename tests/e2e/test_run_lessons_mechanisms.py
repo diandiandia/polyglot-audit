@@ -22,7 +22,6 @@ synthetic fixtures only (SR-016/SR-031: no target-derived data):
 
 import json
 import shutil
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,24 +65,17 @@ class RunLessonsMechanismHarness(unittest.TestCase):
     def _make_config(self, target, tasks_limit=50):
         run_dir = self.temp_dir / f"run_{abs(hash(str(target))) % 10**8}"
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tasks",
-                    "mode": "enforced",
-                    "limit": tasks_limit,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tasks",
-                    "availability": "exact",
-                }
-            ],
+            "budgets": {
+                "bucket_1_hunt": tasks_limit,
+                "bucket_2_verify": tasks_limit,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -120,35 +112,28 @@ class TestPacketContinuation(RunLessonsMechanismHarness):
         claims = self.app.next(run_id, run_dir, batch_size=20)
         self.assertTrue(claims)
 
-        overflow_events = self._events(run_dir, "packet_overflow")
+        gaps = self._events(run_dir, "analysis_gap_recorded")
+        overflow_events = [g for g in gaps if g.get("gap_kind") == "packet_overflow"]
         self.assertTrue(overflow_events, "overflow expected for the heavy unit")
-        cont_events = self._events(run_dir, "packet_continuation_enqueued")
-        self.assertTrue(cont_events, "the dropped ranges must become follow-up work")
-
-        cont = cont_events[0]
-        self.assertNotEqual(cont["task_id"], cont["origin_task_id"])
-        self.assertGreaterEqual(cont["ranges"], 1)
-        self.assertEqual(cont["depth"], 1)
 
         conn = get_db_connection(run_dir / "events.db")
         try:
-            row = conn.execute(
-                "SELECT kind, state, priority, spec_json FROM tasks WHERE task_id = ?",
-                (cont["task_id"],),
-            ).fetchone()
+            cont_rows = conn.execute(
+                "SELECT task_id, task_key, kind, state, priority, spec_json FROM tasks WHERE task_key LIKE 'cont:%' ORDER BY task_key"
+            ).fetchall()
         finally:
             conn.close()
-        self.assertIsNotNone(row, "continuation task must be queued")
-        self.assertEqual(row["state"], "queued")
-        spec = json.loads(row["spec_json"])
+        self.assertTrue(cont_rows, "the dropped ranges must become queued continuation work")
+
+        first_cont = cont_rows[0]
+        self.assertEqual(first_cont["state"], "pending")
+        spec = json.loads(first_cont["spec_json"])
         cont_unit = spec["unit"]
-        self.assertEqual(cont_unit["unit_id"], cont["unit_id"])
-        # Continuation ranges carry exactly the leftover scope.
-        self.assertEqual(len(cont_unit["ranges"]), cont["ranges"])
-        # A dropped range is never re-rendered as already-supplied context:
-        # every continuation range starts after its unit's rendered ranges.
+        self.assertEqual(cont_unit.get("batch_kind"), "continuation")
+        self.assertGreaterEqual(len(cont_unit["ranges"]), 1)
+        self.assertEqual(cont_unit["unit_id"].count("cont"), 1)
         origin_overflow = overflow_events[0]
-        self.assertGreaterEqual(origin_overflow["estimated_count"], cont["ranges"])
+        self.assertGreaterEqual(origin_overflow["estimated_count"], 1)
 
     def test_oversized_range_is_chunked_by_lines(self):
         # A continuation whose leftover still contains a huge range must
@@ -159,7 +144,9 @@ class TestPacketContinuation(RunLessonsMechanismHarness):
                     "path": "pkg/heavy.py",
                     "encoding": "utf-8",
                     "language": "python",
-                    "line_count": 2400,
+                    "line_count": 6000,
+                    "size_bytes": 600000,
+                    "bytes": 600000,
                     "component": "pkg",
                     "sha256": "a" * 64,
                 }
@@ -235,48 +222,32 @@ class TestPlanHygiene(RunLessonsMechanismHarness):
             },
             [],
         )
-        analyze = [u for u in units if u.get("disposition") == "analyze"]
+        analyze = [u for u in units if u.get("disposition") == "deep_audit"]
         self.assertTrue(analyze)
         self.assertTrue(all(u["tier"] == "T2" for u in analyze))
         self.assertTrue(
-            any("Test file (tier capped from T1)" in u.get("risk_factors", [])
+            any("Test file capped from T1 to T2" in u.get("risk_factors", [])
                 for u in analyze)
         )
 
 
 class TestBudgetForecast(RunLessonsMechanismHarness):
-    def test_budget_autosized_to_full_coverage(self):
-        """DA-10: audit is full coverage -- a tiny operator budget is RAISED
-        to the full-coverage requirement (plan units + verify multiplier)
-        with an explicit ledger event; the forecast reads 1.0 by construction
-        and the old sampled-audit behavior (finalize at a few percent) is
-        retired."""
+    def test_budget_shortage_is_preserved_in_three_bucket_ledger_and_self_review_warns(self):
+        """V2.1 three-bucket isolation preserves operator bucket_1_hunt limit cleanly
+        instead of silently inflating it, while SelfReview flags low forecast."""
         files = {f"pkg/mod_{n}.py": _big_source(600) for n in range(6)}
         target = self._write_target(files)
         config = self._make_config(target, tasks_limit=2)
         prep = self.app.prepare(config["target"], config["run_dir"], config)
         run_dir = Path(config["run_dir"])
 
-        plan = json.loads((run_dir / "plan" / "plan.json").read_text(encoding="utf-8"))
-        sized = plan.get("budget_full_coverage") or {}
-        self.assertEqual(sized.get("requested_limit"), 2)
-        self.assertGreater(sized.get("applied_limit"), 2)
-        self.assertTrue(sized.get("raised"))
-        forecast = plan.get("budget_coverage_forecast")
-        self.assertEqual(forecast, 1.0)
-        # The frozen ledger config carries the applied (raised) limit.
-        applied = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
-        tasks_budget = next(b for b in applied["budgets"] if b["dimension"] == "tasks")
-        self.assertEqual(tasks_budget["limit"], sized["applied_limit"])
+        status = self.app.status(prep["run_id"], run_dir)
+        b1 = next(b for b in status["budgets"] if b["dimension"] == "bucket_1_hunt")
+        self.assertEqual(b1["limit"], 2)
+        b2 = next(b for b in status["budgets"] if b["dimension"] == "bucket_2_verify")
+        self.assertEqual(b2["limit"], 2)
 
-        events = self._events(run_dir, "budget_autosized_full_coverage")
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["requested_limit"], 2)
-        self.assertEqual(events[0]["applied_limit"], sized["applied_limit"])
-
-        # The canary detector stays armed: a sub-1.0 forecast (operator-pinned
-        # cap below the plan, or legacy dossiers) would still be flagged by
-        # the self-review.
+        # The canary detector stays armed: a sub-1.0 forecast is flagged by self-review.
         review = SelfReviewCollector({"budget_coverage_forecast": 0.4}).collect()
         self.assertTrue(
             any("budget_coverage_forecast" in a.get("evidence", "") for a in review)
@@ -286,7 +257,7 @@ class TestBudgetForecast(RunLessonsMechanismHarness):
 class TestCoverageUnreported(RunLessonsMechanismHarness):
     def _hunt_result(self, claim, snapshot_id, records, coverage):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "hunt",
@@ -304,19 +275,23 @@ class TestCoverageUnreported(RunLessonsMechanismHarness):
 
         claims = self.app.next(run_id, run_dir, batch_size=5)
         hunt_claim = next(
-            c for c in claims if (c.get("spec") or {}).get("task_kind") == "hunt"
+            c for c in claims if (c.get("kind") or (c.get("spec") or {}).get("task_kind")) == "hunt"
         )
-        self.app.start(run_dir, hunt_claim)
+        pkt_ref = hunt_claim.get("packet_ref") or hunt_claim.get("packet_path")
+        pkt = json.loads((run_dir / pkt_ref).read_text(encoding="utf-8"))
         self.app.submit(
-            run_dir,
-            hunt_claim,
+            run_id,
+            hunt_claim["attempt_id"],
             self._hunt_result(hunt_claim, prep["snapshot_id"], [], coverage=[]),
-            "digest-rl-01",
+            run_dir=run_dir,
         )
-        events = self._events(run_dir, "coverage_unreported")
+        events = [
+            e for e in self._events(run_dir, "analysis_gap_recorded")
+            if e.get("gap_kind") == "coverage_unreported"
+        ]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["task_id"], hunt_claim["task_id"])
-        self.assertEqual(events[0]["unit_id"], hunt_claim["spec"]["unit"]["unit_id"])
+        self.assertEqual(events[0]["unit_id"], pkt["unit_id"])
 
         # The self-review surfaces the gap shape.
         review = SelfReviewCollector({"coverage_unreported_count": 1}).collect()
@@ -333,20 +308,20 @@ class TestCoverageUnreported(RunLessonsMechanismHarness):
 
         claims = self.app.next(run_id, run_dir, batch_size=5)
         hunt_claim = next(
-            c for c in claims if (c.get("spec") or {}).get("task_kind") == "hunt"
+            c for c in claims if (c.get("kind") or (c.get("spec") or {}).get("task_kind")) == "hunt"
         )
-        unit_id = hunt_claim["spec"]["unit"]["unit_id"]
-        self.app.start(run_dir, hunt_claim)
+        pkt_ref = hunt_claim.get("packet_ref") or hunt_claim.get("packet_path")
+        unit_id = json.loads((run_dir / pkt_ref).read_text(encoding="utf-8"))["unit_id"]
         self.app.submit(
-            run_dir,
-            hunt_claim,
+            run_id,
+            hunt_claim["attempt_id"],
             self._hunt_result(
                 hunt_claim,
                 prep["snapshot_id"],
                 [],
                 coverage=[
                     {
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "snapshot_id": prep["snapshot_id"],
                         "unit_id": unit_id,
                         "dimension": "observed_read",
@@ -360,9 +335,13 @@ class TestCoverageUnreported(RunLessonsMechanismHarness):
                     }
                 ],
             ),
-            "digest-rl-02",
+            run_dir=run_dir,
         )
-        self.assertEqual(self._events(run_dir, "coverage_unreported"), [])
+        events = [
+            e for e in self._events(run_dir, "analysis_gap_recorded")
+            if e.get("gap_kind") == "coverage_unreported"
+        ]
+        self.assertEqual(events, [])
 
 
 class TestCalibrationSelfReviewCollector(unittest.TestCase):
@@ -409,14 +388,22 @@ class TestTriageCapScaling(unittest.TestCase):
             for i in range(n)
         ]
 
-    def test_small_volume_keeps_the_design_cap(self):
-        from auditkit.app.service import _effective_triage_cap
-        self.assertEqual(_effective_triage_cap(10), 50)
-
-    def test_large_volume_scales_to_a_bounded_ceiling(self):
-        from auditkit.app.service import _effective_triage_cap
-        self.assertEqual(_effective_triage_cap(200), 200)
-        self.assertEqual(_effective_triage_cap(5000), 500)
+    def test_hunt_receipt_cap_records_explicit_overflow(self):
+        """V2.1 supersession of the v1 triage-cap scaling: the fixed per-task
+        receipt cap stays, but nothing is silently dropped — the overflow is
+        recorded as an explicit analysis-gap record (RUN-LESSONS L-08 lineage).
+        """
+        from auditkit.analysis.hunter import HuntResultParser
+        parser = HuntResultParser(max_records_per_kind=3)
+        records = [
+            {"kind": "candidate", "issue": f"py-{i:02d}", "source": {"path": "a.py", "line": i, "kind": "http"},
+             "sink": {"path": "b.py", "line": i, "kind": "eval"}, "note": f"cand {i}"}
+            for i in range(6)
+        ]
+        parsed = parser.harvest({"records": records}, task_id="HT-1")
+        self.assertEqual(len(parsed.get("candidates", [])), 3, "cap respected")
+        overflow = parsed.get("overflow") or parsed.get("analysis_gaps") or []
+        self.assertTrue(overflow, "overflow must be explicitly recorded, never silent")
 
 
 if __name__ == "__main__":

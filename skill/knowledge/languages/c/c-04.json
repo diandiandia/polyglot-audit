@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_04",
-      "pattern": "struct\\s+Data\\s+d;",
+      "pattern": "\\bstruct\\s+\\w+\\s+(\\w+)\\s*;[^\\n]*\\b(?:memcpy|send|write)\\s*\\([^;\\n]*&\\s*\\1\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-04"
+      "card_id": "c-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_10",
-      "pattern": "JSON\\.parse\\(jsonPayload\\)\\.id",
+      "pattern": "^(?!.*\\bJSONBig\\.parse\\b).*\\bJSON\\.parse\\s*\\([^)\\n]+\\)\\.\\w+",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-10"
+      "card_id": "ts-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

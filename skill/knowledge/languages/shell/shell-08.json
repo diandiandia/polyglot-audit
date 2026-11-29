@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_08",
-      "pattern": "curl\\s+-H\\s+\\\"Authorization:\\s+\\$TOKEN\\\"",
+      "pattern": "\\bcurl\\s+-H\\s+\\\"Authorization:\\s+\\$\\w+\\\"",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-08"
+      "card_id": "shell-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

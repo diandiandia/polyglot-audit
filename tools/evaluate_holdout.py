@@ -338,7 +338,6 @@ def evaluate(
             languages[lang]["signal_load_error"] = err
 
     # Cards whose language is absent from the corpus entirely.
-    covered_langs = set(languages.keys())
     for card in cards:
         lang = card["corpus_language"]
         if card["id"] not in languages.get(lang, {}).get("cards", {}):

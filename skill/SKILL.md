@@ -1,102 +1,57 @@
 ---
 name: polyglot-audit
-description: Universal source code security audit skill for multi-language repositories. Supports static taint-reachability analysis across 15 core languages without dynamic execution of untrusted target code.
+description: Universal source code security audit skill (v2.1) for multi-language repositories. Supports static taint-reachability analysis across 15 languages with optional OS-sandboxed S4 dynamic proof.
 ---
 
-# polyglot-audit: Universal Source Code Security Audit Skill
+# polyglot-audit (v2.1): Universal Source Code Security Audit Skill
 
-## 1. Overview & Modes
+## 1. Two Strictly Separated Modes
 
-`polyglot-audit` is a static, evidence-oriented source code security audit engine designed for multi-language repositories. It operates in two strictly separated modes:
+1. **`guide` Mode (Read-Only Q&A)**:
+   - Answers security methodology and language-catalog questions without creating `<run-dir>`, SQLite ledgers, or audit artifacts.
+   - Ambiguous requests (empty, too short, or lacking an actionable verb) return an explicit clarification prompt instead of launching an audit (`SWR21-017`).
+   - Command: `python3 -I skill/scripts/audit.py guide --query "<question>" [--language <lang>]`
 
-1. **`guide` Mode (Default / Interactive Q&A)**:
-   - For ad-hoc security questions or analyzing small code snippets.
-   - Strictly does **NOT** create a run directory, events database, or audit dossier.
-   - Responds using core methodology and catalog knowledge directly.
-   - Ambiguous requests (empty / very short / no request verb) are never executed: guide returns an explicit ambiguous state with clarification questions instead of silently launching an audit (DSR-032).
-   - Command: `python3 skill/scripts/audit.py guide --query "<question>" --language <lang>`
+2. **`audit` Mode (Formal Ledger-Backed Workflow)**:
+   - Requires three non-overlapping local POSIX directories (`target`, `skill/`, `<run-dir>`), explicit `RunConfig` (v2.1), and `safety_acceptance.user_approved: true`.
+   - Freezes an immutable content-addressed snapshot (or reuses a verified snapshot via `--snapshot-from`), builds a `synchronous=FULL` SQLite WAL ledger, enforces `G0..G4` gates, and tracks dual coverage denominators (`snapshot_total` vs `plan_scoped_total`) and three isolated budget buckets (`bucket_1_hunt`, `bucket_2_verify`, `bucket_3_escalate`).
 
-2. **`audit` Mode (Formal Audit Workflow)**:
-   - For formal, evidence-backed audits on repositories.
-   - Requires explicit three-root separation: target directory, skill payload, and output run directory.
-   - Requires explicit RunConfig with budget limits and user safety acceptance.
-   - Freezes content-addressed read-only snapshot, builds SQLite event ledger, performs Recon, Hunt, Verify, and produces a complete audit dossier with G0..G4 gates.
+## 2. Security & Sandboxing Boundaries
 
-## 2. Safety & Sandboxing Boundaries
+- **Untrusted Inputs Explicitly Delimited**: Worker packets wrap snapshot code in `<untrusted_code>` and model-derived context (notes, edge descriptions, hunter hypotheses) in `<untrusted_derived>`.
+- **Three-Root & Local POSIX Isolation**: Overlapping paths, traversal/symlink escapes (`PathEscapeError`), and non-local filesystems such as NFS/SMB (`FsUnsupportedError`) are refused before touching state.
+- **No Silent Sandbox Claims**: Driver and MCP transports are not OS sandboxes. Unverified isolation dimensions remain `unknown` (or `mitigated`) and require explicit acceptance. Optional S4 dynamic proof strictly verifies four OS sandbox preconditions before execution (`SandboxUnavailableError` leaves `E2` intact).
 
-- **Target Code is Untrusted**: Target code is never executed. Prompt packets encapsulate target snippets inside `<untrusted_code>` boundaries to resist prompt injection.
-- **Three-Root Path Isolation**: The target repository, skill payload, and run output directory must be distinct and non-overlapping. Traversal (`..`, symlink escapes) is strictly blocked.
-- **No Inherent OS Sandbox**: Prompts and MCP tools provide transport isolation, not operating system sandboxes. If OS-level execution/network isolation is unverified, `safety_acceptance.user_approved: true` is strictly required before starting.
+## 3. CLI Surface (12 Converged Commands)
 
-## 3. Workflow Progression & Commands
+Entry point: `python3 -I skill/scripts/audit.py <subcommand> [--format json|human]` (JSON default; credentials must NEVER pass via `argv`; CLI tokens/keys rejected).
 
-The audit CLI (`skill/scripts/audit.py`) provides full lifecycle commands:
+| Command | Summary |
+|---|---|
+| `guide` | Read-only security Q&A; asks one clarification question on ambiguous queries. |
+| `doctor` | Non-destructive capability probe (`enforced` / `mitigated` / `unknown`); declares MCP non-sandbox. |
+| `prepare` | Validates roots, freezes/mounts snapshot (`--snapshot-from`), plans S0 index & units, seeds 3 buckets, checks `G0`. Optional `--link-prior-run`, `--enable-s4`. |
+| `run` | Acquires `long` lock (`--host claude\|codex`) and runs AIMD dispatch + `control/` inbox; `--host session` activates `in_session` mode without spinning. |
+| `next` | Short-lock atomic per-bucket claim (`Verify > Hunt`), writes `0600 claim.json` + packet; token omitted from stdout DTO. |
+| `submit` | Single-transaction validation (`--attempt <id> <file\|->`, `--dry-run`), server SHA-256 recomputation, coverage & usage commit. |
+| `status` | Lock-free read-only projection of state, dual-denominator coverage, 3 buckets, and `unknown` capabilities. |
+| `pause` | Zero-hold pause: deposits into `control/` inbox if a `long` lock is active; otherwise transitions to `paused` and reports in-flight leases. |
+| `resume` | Verifies version, artifacts, and snapshot hash; `--salvage` replays events from `corrupt`; `--top-up <bucket>=<N>` expands budget (inbox-capable, keeps `paused`). |
+| `finalize` | Short-lock staged `G1/G2 -> B1/B2 -> G3/G4` atomic multi-generation publish; optional `--adjudicate <path>` for `E1 -> E2` external adjudication. |
+| `report` | Lock-free read of latest complete generation; supports `--export sarif\|csv\|portable\|chains`. |
+| `mcp` | Stdio JSON-RPC 2.0 server exposing `next`, `submit`, `status`, and strict `artifact_id`-only `read_artifact`. |
 
-| Command | Usage | Description |
-|---|---|---|
-| `doctor` | `audit doctor [--probe] [--json]` | Probes host environment, Python runtime, and CLI availability non-destructively. |
-| `prepare` | `audit prepare --target <DIR> --run-dir <DIR> --config <JSON>` | Validates roots and config, freezes snapshot, plans units, and evaluates G0. |
-| `run` | `audit run --run-dir <DIR> [--host claude\|codex\|session]` | Activates run and dispatches tasks. |
-| `next` | `audit next --run-dir <DIR> [--batch N]` | Claims next batch of tasks with secure random token. |
-| `start` | `audit start --run-dir <DIR>` (stdin credentials) | Marks claimed attempt as running. |
-| `submit` | `audit submit --run-dir <DIR>` (stdin result) | Idempotently submits verified worker result. |
-| `status` | `audit status --run-dir <DIR>` | Reports run state, revision, task counts, and budget status. |
-| `pause` | `audit pause --run-dir <DIR> [--reason TEXT]` | Pauses dispatch safely. |
-| `resume` | `audit resume --run-dir <DIR>` | Verifies snapshot and artifact integrity and restores paused run. |
-| `finalize` | `audit finalize --run-dir <DIR>` | Evaluates G1..G4 gates, reconciles ledger, and publishes all reports. |
-| `report` | `audit report --run-dir <DIR>` | Reads published `REPORT.md`. |
-| `mcp` | `audit mcp --run-dir <DIR>` | Launches stdio MCP candidate server with 4 tools: `next`, `submit`, `status`, `read_artifact`. |
-| `host-fail` | `audit host-fail --run-dir <DIR> [--task <ID>] [--retryable]` (stdin: claim + failure details) | Reports a host/worker failure for a claim: retryable failures requeue the task (generation+1); beyond the retry limit the task is quarantined with a coverage gap. |
+**Exit Codes**: `0` success, `1` internal / ledger or snapshot corruption, `2` usage / config / version mismatch (`VersionMismatchError`), `3` state / lock / conflict / budget exhausted, `4` schema / semantic / gate rejection (`validation.json` written, repairable up to 2 rounds), `5` environment / path / FS / probe / sandbox / host auth error, `130` interrupted (`SIGINT`).
 
-## 4. Deliverables in Run Directory
+## 4. Dossier Deliverables (`<run-dir>/`)
 
-Each formal audit run produces an isolated dossier under `<run-dir>/`:
-- `config.json`: Run configuration.
-- `events.db`: Append-only SQLite event ledger and task attempts.
-- `snapshot/manifest.json`: Content-addressed frozen snapshot manifest.
-- `report/REPORT.md`: Findings-first primary Markdown report.
-- `report/findings.json`: Structured machine-readable findings.
-- `report/NEEDS-VALIDATION.md`: Blockers and validation plans sorted by priority.
-- `report/COVERAGE.md` & `report/coverage.csv`: Multi-dimensional line coverage.
-- `report/AUDIT-TRAIL.md`: Event timeline and provenance graph.
-- `report/COST.md`: Resource consumption, tasks/kLOC, and token metrics.
-- `report/SKILL-REVIEW.md` & `report/skill-review.json`: Local review and sanitized export.
+- `run.json`, `config.json`, `events.db`, `snapshot/manifest.json`, `plan/plan.json`, `inventory/summary.json`
+- `tasks/<task_id>/{packet.json,result.json,validation.json,usage.json}`, `tasks/<task_id>/attempts/<attempt_id>/claim.json`
+- `report/{REPORT.md,findings.json,NEEDS-VALIDATION.md,COVERAGE.md,coverage.csv,AUDIT-TRAIL.md,COST.md}`, `skill-review/{SKILL-REVIEW.md,portable.json}`
+- `candidates/final.json`, `findings/<id>/{record,history}.json` (`prove/<id>.json` when `--enable-s4` runs)
 
-## 5. Troubleshooting & Diagnostics
+## 5. Dual Engines & Installation
 
-- **`PATH_UNSAFE`**: Ensure target, skill, and run directories do not overlap and do not contain symlinks escaping the root.
-- **`SNAPSHOT_INCONSISTENT`**: The target repository was modified while the snapshot was being collected. Ensure files are static and retry.
-- **`BUDGET_EXHAUSTED`**: The configured budget (tasks or time) has been reached. Review partial findings in `report/NEEDS-VALIDATION.md` or increase budget.
-- **`CORRUPT_RUN`**: An artifact referenced in the SQLite database was moved or modified. Run `audit resume` to inspect integrity.
-
-## 6. Installation & Uninstallation
-
-> **候选（CANDIDATE）— 实际支持由统一测试决定**: The host installation paths and configuration below are candidates. Which Claude Code / Codex CLI versions and combinations are actually supported is decided by unified testing (GATE-01) and recorded in `docs/RELEASE-CHECKLIST.md`. Unverified capabilities stay `unknown` and are never presented as supported.
-
-### 6.1 Prerequisites (both hosts)
-
-- Python >= 3.8 (candidate floor, confirmed by GATE-07 compatibility tests). Standard library only — zero third-party packages.
-- Place the repository anywhere; the skill payload root is `skill/`, the CLI entry point is `skill/scripts/audit.py`.
-- Three-root separation must hold: target repository, skill payload (`skill/`), and run output directory are mutually non-overlapping.
-- Verify with `python3 -I skill/scripts/audit.py doctor [--probe]` (read-only, creates nothing).
-
-### 6.2 Claude Code (candidate)
-
-- Install: copy/link this repository into the Claude Code skills path — user-level `~/.claude/skills/polyglot-audit` or project-level `.claude/skills/polyglot-audit`; entry point `skill/SKILL.md`.
-- Configuration: the host must allow spawning `python3` (for `skill/scripts/audit.py`). Claims and results are exchanged over stdin only; credentials never travel through argv.
-- Probe: `python3 -I skill/scripts/audit.py doctor --host claude --probe`.
-
-### 6.3 Codex CLI (candidate)
-
-- Install: drive the same CLI entry point as a subprocess (`--host codex`); optionally register the MCP candidate server `audit.py mcp --run-dir <DIR>` in the Codex CLI configuration.
-- Configuration: structured output, delegation, and read-only/execution/network capabilities must be probed with `doctor --probe` before use; unverified items remain `unknown` with no silent downgrade.
-- Probe: `python3 -I skill/scripts/audit.py doctor --host codex --probe`.
-
-### 6.4 Uninstall (both hosts)
-
-1. Stop running processes (`run` driver loop, `mcp` server); interruption exits with code 130.
-2. Optionally delete published run dossiers (each `<run-dir>/` contains `events.db`, `snapshot/`, `report/`).
-3. Remove the skill directory from the host skills path (Claude: delete `~/.claude/skills/polyglot-audit` or the project-level copy; Codex: remove the driver/MCP entries from the CLI configuration).
-4. Delete the repository. There are no global packages, caches, or registry entries to clean up.
-
-Full step-by-step operations, diagnostics/recovery, exit-code semantics, supported-version status, known limitations, and troubleshooting: see **docs/OPERATIONS.md**.
+- Requires Python 3.10+ (stdlib only). Verify readiness with `python3 -I skill/scripts/audit.py doctor [--probe]`.
+- Both `--host claude` / `--host codex` drivers isolate task working directories, strip `x-*` schema keys, pipe prompts via stdin, classify auth/timeout/rate-limit deterministically, and transition `active -> paused` cleanly on circuit breaker trips.
+- Version compatibility is checked on every run open (`2.1` schema / `2.x` skill & knowledge); mismatched runs fail fast with `VersionMismatchError` and are never silently migrated.

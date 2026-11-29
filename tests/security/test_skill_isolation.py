@@ -85,22 +85,17 @@ class SkillIsolationTestBase(unittest.TestCase):
     # ------------------------------------------------------------ lifecycle
     def make_config(self, run_dir: Path) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(self.target_dir),
             "run_dir": str(run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0",
-                "dimension": "tasks",
-                "mode": "enforced",
-                "limit": 20,
-                "settled": 0,
-                "reserved": 0,
-                "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -117,74 +112,92 @@ class SkillIsolationTestBase(unittest.TestCase):
         run_id = prep["run_id"]
         app.activate(run_id, run_dir)
 
-        # --- hunt pass -----------------------------------------------------
+        # --- recon + hunt + verify passes via unified next/submit -----------
+        hunt_task_ids = []
         claims = app.next(run_id, run_dir, batch_size=50)
         self.assertTrue(claims)
-        hunt_task_ids = []
-        for claim in claims:
-            hunt_task_ids.append(claim["task_id"])
-            app.start(run_dir, claim)
-            worker_result = {
-                "schema_version": "1.0",
-                "task_id": claim["task_id"],
-                "attempt_id": claim["attempt_id"],
-                "kind": "hunt",
-                "coverage": [{
-                    "schema_version": "1.0",
-                    "snapshot_id": prep["snapshot_id"],
-                    "unit_id": claim["spec"]["unit"]["unit_id"],
-                    "dimension": "observed_read",
-                    "source": "worker",
-                    "ranges": [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 3}],
-                    "confidence": "exact",
-                }],
-                "records": [{
-                    "schema_version": "1.0",
-                    "candidate_id": "cand-iso-01",
-                    "issue": "iso-01",
-                    "source": {"path": "app/handlers/upload.py", "line": 2, "symbol": "handle", "kind": "request_body", "control": "request['body']"},
-                    "sink": {"path": "app/storage/state.py", "line": 2, "symbol": "persist", "kind": "sink", "effect": "unvalidated payload persisted"},
-                    "steps": [
-                        {"path": "app/handlers/upload.py", "line": 2, "role": "source", "note": "raw request body"},
-                        {"path": "app/storage/state.py", "line": 2, "role": "sink", "note": "persist without validation"},
-                    ],
-                    "guard_analysis": "No validation on the upload path",
-                    "impact_claim": "Unvalidated payload persistence",
-                    "open_questions": [],
-                    "provenance": {"hunt_tasks": [claim["task_id"]]},
-                }],
-                "overflow": [],
-            }
-            app.submit(run_dir, claim, worker_result, "digest-iso-hunt")
-
-        # --- verify pass (verify tasks were enqueued by the hunt submit) ---
-        while True:
-            claims = app.next(run_id, run_dir, batch_size=50)
-            if not claims:
-                break
+        while claims:
             for claim in claims:
-                app.start(run_dir, claim)
-                worker_result = {
-                    "schema_version": "1.0",
-                    "task_id": claim["task_id"],
-                    "attempt_id": claim["attempt_id"],
-                    "kind": "verify",
-                    "coverage": [],
-                    "records": [{
-                        "schema_version": "1.0",
-                        "finding_id": "F-ISO-001",
-                        "candidate_refs": ["cand-iso-01"],
-                        "verdict": "unverified",
-                        "evidence_level": "E1",
-                        "unverified_reason": "deployment facts unavailable in static-only run",
-                        "provenance": {
-                            "hunt_tasks": list(hunt_task_ids),
-                            "verify_tasks": [claim["task_id"]],
-                        },
-                    }],
-                    "overflow": [],
-                }
-                app.submit(run_dir, claim, worker_result, "digest-iso-verify")
+                ckind = claim.get("kind") or "hunt"
+                pkt_rel = claim.get("packet_ref") or claim.get("packet_path")
+                pkt = {}
+                if pkt_rel and (run_dir / pkt_rel).is_file():
+                    pkt = json.loads((run_dir / pkt_rel).read_text(encoding="utf-8"))
+                pkt_unit = pkt.get("unit") or {}
+                unit_id = pkt_unit.get("unit_id") or claim.get("task_key") or "recon-1"
+                if ckind == "recon":
+                    worker_result = {
+                        "schema_version": "2.1",
+                        "task_id": claim["task_id"],
+                        "attempt_id": claim["attempt_id"],
+                        "kind": "recon",
+                        "coverage": [],
+                        "records": [],
+                        "overflow": [],
+                    }
+                elif ckind == "hunt":
+                    hunt_task_ids.append(claim["task_id"])
+                    worker_result = {
+                        "schema_version": "2.1",
+                        "task_id": claim["task_id"],
+                        "attempt_id": claim["attempt_id"],
+                        "kind": "hunt",
+                        "coverage": [{
+                            "schema_version": "2.1",
+                            "snapshot_id": prep["snapshot_id"],
+                            "unit_id": unit_id,
+                            "dimension": "observed_read",
+                            "source": "worker",
+                            "ranges": [{"path": "handlers/upload.py", "line_start": 6, "line_end": 10}],
+                            "confidence": "exact",
+                        }],
+                        "records": [{
+                            "schema_version": "2.1",
+                            "candidate_id": f"cand-iso-{len(hunt_task_ids):02d}",
+                            "issue": "iso-01",
+                            "source": {
+                                "path": "handlers/upload.py", "line": 6,
+                                "symbol": "handle_upload", "kind": "request_body", "control": "request_data['body']",
+                            },
+                            "sink": {
+                                "path": "storage/state.py", "line": 6,
+                                "symbol": "restore_state", "kind": "deserialization", "effect": "unvalidated pickle payload",
+                            },
+                            "steps": [
+                                {"path": "handlers/upload.py", "line": 6, "role": "source", "note": "raw request body"},
+                                {"path": "storage/state.py", "line": 6, "role": "sink", "note": "restore without validation"},
+                            ],
+                            "guard_analysis": "No validation on the upload path",
+                            "impact_claim": "Unvalidated payload persistence",
+                            "open_questions": [],
+                            "provenance": {"hunt_tasks": [claim["task_id"]]},
+                        }],
+                        "overflow": [],
+                    }
+                else:
+                    cand_id = ((pkt_unit.get("candidate") or {}).get("candidate_id")) or "cand-iso-01"
+                    worker_result = {
+                        "schema_version": "2.1",
+                        "task_id": claim["task_id"],
+                        "attempt_id": claim["attempt_id"],
+                        "kind": "verify",
+                        "coverage": [],
+                        "records": [{
+                            "schema_version": "2.1",
+                            "finding_id": f"F-ISO-{cand_id}",
+                            "candidate_refs": [cand_id],
+                            "verdict": "unverified",
+                            "evidence_level": "E1",
+                            "unverified_reason": "deployment facts unavailable in static-only run",
+                            "provenance": {
+                                "hunt_tasks": list(hunt_task_ids),
+                                "verify_tasks": [claim["task_id"]],
+                            },
+                        }],
+                        "overflow": [],
+                    }
+                app.submit(run_id, claim["attempt_id"], worker_result, run_dir=run_dir)
+            claims = app.next(run_id, run_dir, batch_size=50)
 
         fin = app.finalize(run_id, run_dir)
         return {
@@ -311,7 +324,7 @@ class TestExportFailureClosed(SkillIsolationTestBase):
         conn.execute(
             """
             INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES (?, 'snp-01', 'finalizing', '1.0', '0.1.0', '1.0', 'config.json', 1, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+            VALUES (?, 'snp-01', 'finalizing', '2.1', '2.1.0', '2.1', 'config.json', 1, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
             """,
             (run_id,),
         )
@@ -320,14 +333,13 @@ class TestExportFailureClosed(SkillIsolationTestBase):
         return ReportGenerator(run_id, "snp-01", "complete", art_mgr)
 
     def _assert_no_residuals(self, run_dir: Path):
-        report_dir = run_dir / "report"
-        if report_dir.exists():
-            leftovers = sorted(p.name for p in report_dir.iterdir())
-            self.assertEqual(
-                leftovers, [],
-                f"half-written report artifacts left behind: {leftovers}",
-            )
-        self.assertFalse((report_dir / "skill-review.json").exists())
+        for folder in (run_dir / "report", run_dir / "skill-review"):
+            if folder.exists():
+                leftovers = sorted(p.name for p in folder.iterdir())
+                self.assertEqual(
+                    leftovers, [],
+                    f"half-written artifacts left behind in {folder.name}: {leftovers}",
+                )
 
     def test_export_write_failure_raises_and_leaves_no_half_files(self):
         run_dir = self.temp_dir / "run_export_fail"
@@ -341,7 +353,6 @@ class TestExportFailureClosed(SkillIsolationTestBase):
             with self.assertRaises(StorageError):
                 generator.generate_all(
                     [], {"total_files": 0}, {"total_tasks": 0, "retries": 0}, [],
-                    export_skill_review=True,
                 )
 
         # No staged temp file and no published export survived the failure.
@@ -355,7 +366,7 @@ class TestExportFailureClosed(SkillIsolationTestBase):
         # run_stats carries keys outside the DSR-045/SWR-016 export whitelist;
         # the whitelist must reject them fail-closed before anything reaches disk.
         foreign_export = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "run_stats": {"total_tasks": 3, "finding_titles": ["t"]},
         }
         with self.assertRaises(InvalidInputError) as ctx:
@@ -365,12 +376,12 @@ class TestExportFailureClosed(SkillIsolationTestBase):
         # Nested and non-scalar violations are rejected as well.
         with self.assertRaises(InvalidInputError):
             ReportGenerator._enforce_export_whitelist({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "run_summary": {"run_state": "complete", "finding_paths": ["a.py"]},
             })
         with self.assertRaises(InvalidInputError):
             ReportGenerator._enforce_export_whitelist({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "run_summary": {"run_state": {"nested": "object"}},
             })
 
@@ -396,7 +407,6 @@ class TestExportFailureClosed(SkillIsolationTestBase):
             with self.assertRaises(InvalidInputError) as ctx:
                 generator.generate_all(
                     [], {"total_files": 0}, {"total_tasks": 0, "retries": 0}, [],
-                    export_skill_review=True,
                 )
         self.assertIn("run_stats", str(ctx.exception))
         self._assert_no_residuals(run_dir)

@@ -8,16 +8,13 @@
 #   └─ 对应系统需求 SR-015（路径别名/符号链接攻击与指令注入反例）与 SR-016（无自动回写通道）。
 # ==============================================================================
 
-import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 from auditkit.analysis.packets import PacketBuilder
-from auditkit.contracts.errors import PathUnsafeError
-from auditkit.reporting.generator import ReportGenerator
-from auditkit.reporting.secret_masker import mask_secrets
+from auditkit.contracts.errors import PathEscapeError
 from auditkit.snapshot.paths import validate_canonical_relpath, validate_three_roots
 
 
@@ -64,7 +61,7 @@ class TestSecurity(unittest.TestCase):
             "file\0nullbyte.txt",
         ]
         for t in traversals:
-            with self.assertRaises(PathUnsafeError, msg=f"Failed to reject traversal: {t}"):
+            with self.assertRaises(PathEscapeError, msg=f"Failed to reject traversal: {t}"):
                 validate_canonical_relpath(t)
 
     def test_target_directory_remains_unmodified(self):

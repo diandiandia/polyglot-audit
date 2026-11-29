@@ -31,7 +31,7 @@ import unittest
 
 from auditkit.analysis.rating import RatingEngine
 from auditkit.analysis.verifier import Verifier
-from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.errors import InvalidInputError, ValidationRejected
 from auditkit.contracts.semantic_validator import (
     SemanticValidator,
     calculate_severity,
@@ -157,7 +157,7 @@ class TestSWR011(unittest.TestCase):
                 "final_severity": "Critical", "final_urgency": "P0",
                 "adjustment": bad,
             }
-            with self.assertRaises(InvalidInputError, msg=str(bad)):
+            with self.assertRaises(ValidationRejected, msg=str(bad)):
                 self.validator.validate_rating(rating, is_confirmed=True)
 
     def test_adjustment_beyond_one_grade_rejected(self):
@@ -170,16 +170,16 @@ class TestSWR011(unittest.TestCase):
             "final_urgency": "P3",
             "adjustment": {"operator": "op", "reason": "r", "direction": "down"},
         }
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             self.validator.validate_rating(rating, is_confirmed=True)
-        self.assertIn("exactly 1 grade", str(ctx.exception))
+        self.assertIn("+/-1 grade", str(ctx.exception))
 
         wrong_direction = dict(rating)
         wrong_direction["final_severity"] = "Low"
         wrong_direction["adjustment"] = {
             "operator": "op", "reason": "r", "direction": "up"
         }
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             self.validator.validate_rating(wrong_direction, is_confirmed=True)
 
         bogus_direction = dict(rating)
@@ -188,7 +188,7 @@ class TestSWR011(unittest.TestCase):
         bogus_direction["adjustment"] = {
             "operator": "op", "reason": "r", "direction": "sideways"
         }
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             self.validator.validate_rating(bogus_direction, is_confirmed=True)
 
     def test_adjustment_bounds_at_both_ends(self):
@@ -242,7 +242,7 @@ class TestSWR011(unittest.TestCase):
                 "calculated_severity": "High", "calculated_urgency": "P1",
                 "final_severity": "High", "final_urgency": "P1",
             }
-            with self.assertRaises(InvalidInputError):
+            with self.assertRaises(ValidationRejected):
                 self.validator.validate_rating(rating, is_confirmed=True)
 
     def test_missing_factor_reasons_rejected(self):
@@ -338,8 +338,8 @@ class TestSWR011(unittest.TestCase):
         candidate = {
             "candidate_id": "cand-r-2",
             "issue": "py-01",
-            "source": {"path": "app/a.py", "line": 1, "kind": "http", "lang": "python"},
-            "sink": {"path": "app/b.py", "line": 2, "kind": "rce"},
+            "source": {"path": "app/a.py", "line": 1, "symbol": "handler", "kind": "http", "lang": "python"},
+            "sink": {"path": "app/b.py", "line": 2, "symbol": "os.system", "kind": "rce"},
             "steps": [
                 {"path": "app/a.py", "line": 1, "role": "source"},
                 {"path": "app/b.py", "line": 2, "role": "sink"},
@@ -362,8 +362,8 @@ class TestSWR011(unittest.TestCase):
         return {
             "candidate_id": "cand-r-10",
             "issue": "py-01",
-            "source": {"path": "app/a.py", "line": 1, "kind": "http", "lang": "python"},
-            "sink": {"path": "app/b.py", "line": 2, "kind": "rce"},
+            "source": {"path": "app/a.py", "line": 1, "symbol": "handler", "kind": "http", "lang": "python"},
+            "sink": {"path": "app/b.py", "line": 2, "symbol": "os.system", "kind": "rce"},
             "steps": [
                 {"path": "app/a.py", "line": 1, "role": "source"},
                 {"path": "app/b.py", "line": 2, "role": "sink"},
@@ -372,14 +372,6 @@ class TestSWR011(unittest.TestCase):
         }
 
     def test_confirmed_without_factor_reasons_is_demoted_not_canned(self):
-        """设计原文 '缺失因子或理由拒绝定级': the verifier used to grade a
-        reason-less confirmation with canned factor reasons ("Demonstrated
-        sensitive sink reachability" / "Attacker input unchecked") — that
-        fabricated the observed justification for the severity. Now the
-        claim degrades to needs_validation with the missing reason recorded
-        as the actual blocker (SR-008 pending semantics), never a canned
-        grade and never a hard crash that loses the finding.
-        """
         verifier = Verifier(enforce_attempt_gate=True)
         demoted = verifier.create_finding_from_candidate(
             self._candidate_with_trace(), "confirmed", "vt-r10",
@@ -389,20 +381,19 @@ class TestSWR011(unittest.TestCase):
         )
         self.assertEqual(demoted["verdict"], "needs_validation")
         self.assertEqual(demoted["evidence_level"], "E1")
-        self.assertIn(
-            "missing rating factor reason: impact_why", demoted["blockers"]
-        )
-        self.assertIn(
-            "missing rating factor reason: exploitability_why",
-            demoted["blockers"],
-        )
+        self.assertIn("insufficient_evidence", demoted["blockers"])
+        self.assertIn("missing rating factor reason: impact_why", demoted["validation_plan"])
+        self.assertIn("missing rating factor reason: exploitability_why", demoted["validation_plan"])
         self.assertNotIn("factor_reasons", demoted["rating"])
         self.assertNotIn("final_urgency", demoted["rating"])
         self.assertEqual(
             demoted["rating"]["validation_priority"],
             calculate_validation_priority(4, 4),
         )
-        self.assertEqual(demoted["demoted_from"]["claimed_verdict"], "confirmed")
+        self.assertTrue(any(
+            t["from_level"] == "E2" and t["to_level"] == "E1"
+            for t in demoted["evidence_history"]
+        ), demoted.get("evidence_history"))
         # The demoted finding satisfies the pending-finding contract.
         self.validator.validate_finding(demoted)
 
@@ -459,8 +450,8 @@ class TestSWR011(unittest.TestCase):
         candidate = {
             "candidate_id": "cand-r-20",
             "issue": "py-01",
-            "source": {"path": "app/a.py", "line": 1, "kind": "http", "lang": "python"},
-            "sink": {"path": "app/b.py", "line": 2, "kind": "rce"},
+            "source": {"path": "app/a.py", "line": 1, "symbol": "handler", "kind": "http", "lang": "python"},
+            "sink": {"path": "app/b.py", "line": 2, "symbol": "os.system", "kind": "rce"},
             "provenance": {"hunt_tasks": ["t1"]},
             "steps": [
                 {"path": "app/a.py", "line": 1, "role": "source"},
@@ -476,6 +467,8 @@ class TestSWR011(unittest.TestCase):
         )
         traced = verifier.create_finding_from_candidate(
             candidate, "confirmed", "vt-r21",
+            verify_attempt_id="att-v21",
+            hunt_attempt_id="att-h21",
             impact=4, exploitability=4,
             impact_why="observed arbitrary object restoration",
             exploitability_why="observed unauthenticated input path",

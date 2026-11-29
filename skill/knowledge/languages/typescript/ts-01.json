@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_01",
-      "pattern": "req\\.body\\s+as\\s+UserProfile",
+      "pattern": "\\breq\\.(?:body|query|params)\\s+as\\s+[A-Z]\\w*",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-01"
+      "card_id": "ts-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_10",
-      "pattern": "std::ptr::read\\(src\\)",
+      "pattern": "\\bstd::ptr::read\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-10"
+      "card_id": "rust-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

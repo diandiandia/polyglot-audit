@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_07",
-      "pattern": "baseDir\\.appendingPathComponent\\(userInput\\)",
+      "pattern": "^(?!.*lastPathComponent).*\\.\\s*appendingPathComponent\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-07"
+      "card_id": "swift-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -24,7 +24,7 @@ crashing on ``.get`` or dropping the record silently (DSR-059).
 
 from __future__ import annotations
 import uuid
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # Record kinds the hunt contract defines (DSR-025).
@@ -76,10 +76,96 @@ def _as_overflow_record(entry: Any, task_id: str) -> Dict[str, Any]:
 
 
 class HuntResultParser:
-    """Parses raw worker responses into structured hunt records."""
+    """Parses raw worker responses into structured hunt records and harvests sparse receipts."""
 
     def __init__(self, max_records_per_kind: int = 50) -> None:
         self.max_records = max_records_per_kind
+
+    def harvest(
+        self,
+        receipt: Dict[str, Any],
+        *,
+        task_id: str = "",
+        prior_skipped_retries: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, Any]:
+        """Harvest sparse hunt receipt (`SWR21-018` / `SD §4.7`):
+
+        - Drops bulk `cleared` tables instead of storing bloat.
+        - Preserves `cards_cited` (including `other:<tag>`).
+        - Allows at most 1 automatic retry for `skipped_ranges`; further skipped ranges
+          and ALL `unexamined_categories` emit unresolved `analysis_gaps` blocking `complete`.
+        - Keeps empty-finding receipts <= 1 KB.
+        """
+        eff_task_id = str(task_id or (receipt.get("task_id") if isinstance(receipt, dict) else "") or "hunt-task")
+        cands, fronts, probes, overflows = self.parse_worker_payload(receipt, eff_task_id)
+
+        raw = receipt if isinstance(receipt, dict) else {}
+        cards_cited = [
+            str(c) for c in (raw.get("cards_cited") or []) if isinstance(c, str) and c.strip()
+        ]
+        skipped = [r for r in (raw.get("skipped_ranges") or []) if isinstance(r, dict)]
+        unexamined: List[Dict[str, str]] = []
+        for c in raw.get("unexamined_categories") or []:
+            if isinstance(c, dict) and str(c.get("category") or "").strip():
+                unexamined.append({
+                    "category": str(c["category"]).strip(),
+                    "reason": str(c.get("reason") or "").strip(),
+                })
+            elif isinstance(c, str) and c.strip():
+                unexamined.append({"category": c.strip(), "reason": ""})
+
+        retries_map = dict(prior_skipped_retries or {})
+        retry_specs: List[Dict[str, Any]] = []
+        analysis_gaps: List[Dict[str, Any]] = []
+
+        for sr in skipped:
+            key = f"{sr.get('path', '')}:{sr.get('line_start', 1)}-{sr.get('line_end', 1)}"
+            used_retries = int(retries_map.get(key, 0))
+            if used_retries < 1:
+                retry_specs.append({
+                    "schema_version": "2.1",
+                    "task_kind": "hunt",
+                    "retry_for": "skipped_range",
+                    "retry_attempt": used_retries + 1,
+                    "range": dict(sr),
+                })
+            else:
+                analysis_gaps.append({
+                    "gap_kind": "skipped_range_exhausted",
+                    "range": dict(sr),
+                    "retry_count": used_retries,
+                    "reason": f"Skipped range {key} exceeded max 1 auto-retry; blocks complete",
+                    "blocking_complete": True,
+                })
+
+        for cat_obj in unexamined:
+            cat = cat_obj["category"]
+            reason_suffix = f" ({cat_obj['reason']})" if cat_obj["reason"] else ""
+            analysis_gaps.append({
+                "gap_kind": "unexamined_category",
+                "category": cat,
+                "reason": f"Category '{cat}' left unexamined{reason_suffix} (no automatic retry); blocks complete",
+                "blocking_complete": True,
+            })
+
+        out: Dict[str, Any] = {"schema_version": "2.1", "task_id": eff_task_id}
+        if cands:
+            out["candidates"] = cands
+        if fronts:
+            out["frontiers"] = fronts
+        if probes:
+            out["sink_probes"] = probes
+        if overflows:
+            out["overflow"] = overflows
+        if cards_cited:
+            out["cards_cited"] = cards_cited
+        if retry_specs:
+            out["retry_specs"] = retry_specs
+        if analysis_gaps:
+            out["analysis_gaps"] = analysis_gaps
+        if not cands and not fronts and not probes:
+            out["empty"] = True
+        return out
 
     def parse_worker_payload(
         self,
@@ -171,7 +257,7 @@ class HuntResultParser:
                     })
                     continue
                 c_id = rec.get("candidate_id") or f"cand-{uuid.uuid4().hex[:8]}"
-                rec["schema_version"] = "1.0"
+                rec["schema_version"] = "2.1"
                 rec["candidate_id"] = c_id
                 rec.setdefault("provenance", {"hunt_tasks": [task_id]})
                 candidates.append(rec)
@@ -185,7 +271,7 @@ class HuntResultParser:
                     })
                     continue
                 f_id = rec.get("frontier_id") or f"front-{uuid.uuid4().hex[:8]}"
-                rec["schema_version"] = "1.0"
+                rec["schema_version"] = "2.1"
                 rec["frontier_id"] = f_id
                 rec.setdefault("provenance", {"hunt_tasks": [task_id]})
                 frontiers.append(rec)
@@ -199,9 +285,12 @@ class HuntResultParser:
                     })
                     continue
                 p_id = rec.get("probe_id") or f"probe-{uuid.uuid4().hex[:8]}"
-                rec["schema_version"] = "1.0"
+                rec["schema_version"] = "2.1"
                 rec["probe_id"] = p_id
                 rec.setdefault("provenance", {"hunt_tasks": [task_id]})
                 sink_probes.append(rec)
 
         return candidates, frontiers, sink_probes, overflows
+
+
+Hunter = HuntResultParser

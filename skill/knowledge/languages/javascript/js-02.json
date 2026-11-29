@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_02",
-      "pattern": "eval\\(userCode\\)",
+      "pattern": "(?<![.\\w])\\beval\\s*\\(\\s*[A-Za-z_$]\\w*\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-02"
+      "card_id": "js-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

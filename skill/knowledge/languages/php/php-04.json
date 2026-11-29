@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_php_04",
-      "pattern": "system\\('ping.*\\$host",
+      "pattern": "\\bsystem\\s*\\((?:(?!escapeshellarg|escapeshellcmd)[^\\n])*\\$\\w+",
       "kind": "sink",
       "strength": 3,
-      "card_id": "php-04"
+      "card_id": "php-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

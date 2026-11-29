@@ -36,7 +36,6 @@ from pathlib import Path
 
 from auditkit.hosts.capabilities import Capability, FeatureState
 from auditkit.hosts.claude_adapter import ClaudeDriverAdapter
-from auditkit.hosts.codex_adapter import CodexDriverAdapter
 from auditkit.hosts.probes import probe_host_capabilities
 
 RECORDS_DIR = Path(__file__).resolve().parent / "records"

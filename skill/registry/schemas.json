@@ -1,0 +1,212 @@
+{
+  "registry_version": "2.1.0",
+  "max_schemas": 8,
+  "schemas": {
+    "run_config": {
+      "file": "run_config.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/run_config.schema.json",
+      "schema_version": "2.1",
+      "producer": "app.service.prepare / user config",
+      "consumers": [
+        "app.service",
+        "snapshot.collector",
+        "inventory.plan_run"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "scope",
+        "bucket_config",
+        "safety_acceptance"
+      ],
+      "untrusted_derived_paths": []
+    },
+    "run_state": {
+      "file": "run_state.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/run_state.schema.json",
+      "schema_version": "2.1",
+      "producer": "ledger.event_store / app.service",
+      "consumers": [
+        "app.service",
+        "contracts.gates",
+        "reporting.generator",
+        "hosts.session_adapter"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "denominator_counts",
+        "dual_denominators",
+        "language_fidelity",
+        "bucket_state",
+        "three_bucket_budget",
+        "capability_feature",
+        "capability",
+        "gate_check",
+        "gate_result",
+        "error"
+      ],
+      "untrusted_derived_paths": []
+    },
+    "snapshot_manifest": {
+      "file": "snapshot_manifest.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/snapshot_manifest.schema.json",
+      "schema_version": "2.1",
+      "producer": "snapshot.collector",
+      "consumers": [
+        "snapshot.manifest",
+        "inventory.slicer",
+        "reporting.coverage",
+        "contracts.gates"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "snapshot_file",
+        "excluded_entry",
+        "denominators",
+        "mount_info",
+        "source_control",
+        "snapshot_gap"
+      ],
+      "untrusted_derived_paths": []
+    },
+    "unit": {
+      "file": "unit.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/unit.schema.json",
+      "schema_version": "2.1",
+      "producer": "inventory.slicer / inventory.reconcile",
+      "consumers": [
+        "ledger.task_queue",
+        "analysis.packets",
+        "contracts.gates"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "line_range",
+        "symbol_ref"
+      ],
+      "untrusted_derived_paths": []
+    },
+    "task_spec": {
+      "file": "task_spec.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/task_spec.schema.json",
+      "schema_version": "2.1",
+      "producer": "app.service / analysis.guards / analysis.connector / analysis.verifier / analysis.prover",
+      "consumers": [
+        "ledger.task_queue",
+        "hosts.claude_adapter",
+        "hosts.codex_adapter",
+        "analysis.packets"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "line_range",
+        "anchor",
+        "packet_unit",
+        "claim",
+        "output_contract",
+        "recon_spec",
+        "hunt_spec",
+        "verify_input",
+        "verify_spec",
+        "sandbox_cfg",
+        "prove_spec"
+      ],
+      "untrusted_derived_paths": [
+        "falsification.hypothesis",
+        "falsification.mechanism",
+        "input",
+        "input.edge_descriptions[]",
+        "input.guard_analysis",
+        "input.hunter_notes",
+        "input.impact_claim",
+        "input.open_questions[]"
+      ]
+    },
+    "worker_result": {
+      "file": "worker_result.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/worker_result.schema.json",
+      "schema_version": "2.1",
+      "producer": "worker / hosts.claude_adapter / hosts.codex_adapter / analysis.prover",
+      "consumers": [
+        "ledger.task_queue.submit",
+        "analysis.hunter",
+        "analysis.verifier",
+        "contracts.semantic_validator"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "line_range",
+        "coverage_observation",
+        "step",
+        "candidate",
+        "frontier",
+        "sink_probe",
+        "connection",
+        "guard",
+        "signal_disposition",
+        "verify_decision",
+        "prove_record",
+        "recon_summary",
+        "overflow_item",
+        "skipped_range",
+        "unexamined_category",
+        "usage",
+        "validation_log"
+      ],
+      "untrusted_derived_paths": [
+        "records[].steps[].note",
+        "records[].guard_analysis",
+        "records[].impact_claim",
+        "records[].open_questions[]",
+        "records[].edge_description",
+        "records[].applicability",
+        "records[].exceptions[]",
+        "records[].rationale",
+        "records[].assumptions[]"
+      ]
+    },
+    "finding": {
+      "file": "finding.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/finding.schema.json",
+      "schema_version": "2.1",
+      "producer": "analysis.verifier / analysis.rating / analysis.prover",
+      "consumers": [
+        "contracts.semantic_validator",
+        "contracts.gates",
+        "reporting.generator",
+        "analysis.prover"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "anchor",
+        "endpoint",
+        "step",
+        "fingerprint",
+        "rating",
+        "provenance",
+        "prove_record",
+        "evidence_transition"
+      ],
+      "untrusted_derived_paths": []
+    },
+    "dossier_export": {
+      "file": "dossier_export.schema.json",
+      "schema_id": "https://polyglot-audit.internal/schemas/dossier_export.schema.json",
+      "schema_version": "2.1",
+      "producer": "reporting.generator / reporting.self_review",
+      "consumers": [
+        "app.service.report",
+        "app.service.prepare",
+        "contracts.gates"
+      ],
+      "validation_entry": "contracts.schema_validator.validate",
+      "defs": [
+        "chain_item",
+        "chain_export",
+        "nullable_metric",
+        "language_stat",
+        "portable_review"
+      ],
+      "untrusted_derived_paths": []
+    }
+  }
+}

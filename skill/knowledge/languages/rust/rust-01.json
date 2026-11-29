@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_rust_01",
-      "pattern": "slice::from_raw_parts\\(ptr,\\s*external_len\\)",
+      "pattern": "^(?!.*\\bif\\s+[^;{]*<=).*\\bslice::from_raw_parts(?:_mut)?\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "rust-01"
+      "card_id": "rust-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_06",
-      "pattern": "delete\\s+arr;",
+      "pattern": "new\\s+\\w+\\[[^\\]\\n]+\\][^\\n]*;\\s*\\bdelete\\s+\\w+\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-06"
+      "card_id": "cpp-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

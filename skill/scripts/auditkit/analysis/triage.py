@@ -98,7 +98,7 @@ class StrongSignalTriage:
                 )
 
             records.append({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "triage_id": f"tri-{len(records) + 1:04d}",
                 "signal_ref": key,
                 "path": hit.get("path", ""),
@@ -115,11 +115,82 @@ class StrongSignalTriage:
         stats["overflowed"] = len(hits) - len(records)
 
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "records": records,
             "overflow": overflow,
             "stats": stats,
         }
+
+    def process_s2_signals(
+        self,
+        signals: List[Dict[str, Any]],
+        *,
+        dispositions: Optional[Dict[str, str]] = None,
+        cards_cited: Optional[List[str]] = None,
+        skipped_ranges: Optional[List[Dict[str, Any]]] = None,
+        unexamined_categories: Optional[List[str]] = None,
+        prior_skipped_retries: Optional[Dict[str, int]] = None,
+        cleared: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        """Process S2 strong signals into sparse receipt (`SWR21-018` / `SD §4.7`).
+
+        Distinct from S0 T3 planning: drops bulk `cleared` tables cleanly, tracks
+        `cards_cited`, allows at most 1 retry for `skipped_ranges`, forbids retries
+        on `unexamined_categories`, and guarantees <= 1 KB when no dispositions emit.
+        """
+        _ = cleared  # Deliberately discarded; bulk cleared lists are abolished in V2.1
+        triaged = self.triage_signals(signals, dispositions) if signals else {"records": [], "overflow": [], "stats": {"total_hits": 0}}
+        retries_map = dict(prior_skipped_retries or {})
+        retry_specs: List[Dict[str, Any]] = []
+        analysis_gaps: List[Dict[str, Any]] = []
+
+        for sr in skipped_ranges or []:
+            if not isinstance(sr, dict):
+                continue
+            key = f"{sr.get('path', '')}:{sr.get('line_start', 1)}-{sr.get('line_end', 1)}"
+            used = int(retries_map.get(key, 0))
+            if used < 1:
+                retry_specs.append({
+                    "schema_version": "2.1",
+                    "task_kind": "hunt",
+                    "retry_for": "skipped_range",
+                    "retry_attempt": used + 1,
+                    "range": dict(sr),
+                })
+            else:
+                analysis_gaps.append({
+                    "gap_kind": "skipped_range_exhausted",
+                    "range": dict(sr),
+                    "retry_count": used,
+                    "reason": f"S2 skipped range {key} exceeded max 1 auto-retry",
+                    "blocking_complete": True,
+                })
+
+        for cat in unexamined_categories or []:
+            if isinstance(cat, str) and cat.strip():
+                analysis_gaps.append({
+                    "gap_kind": "unexamined_category",
+                    "category": cat,
+                    "reason": f"S2 category '{cat}' left unexamined (no automatic retry)",
+                    "blocking_complete": True,
+                })
+
+        out: Dict[str, Any] = {"schema_version": "2.1", "stage": "S2"}
+        if triaged.get("records"):
+            out["records"] = triaged["records"]
+        if triaged.get("overflow"):
+            out["overflow"] = triaged["overflow"]
+        if signals:
+            out["stats"] = triaged["stats"]
+        if cards_cited:
+            out["cards_cited"] = [str(c) for c in cards_cited if isinstance(c, str) and c.strip()]
+        if retry_specs:
+            out["retry_specs"] = retry_specs
+        if analysis_gaps:
+            out["analysis_gaps"] = analysis_gaps
+        if not signals and not analysis_gaps and not retry_specs:
+            out["empty"] = True
+        return out
 
     def set_disposition(self, record: Dict[str, Any], disposition: str) -> Dict[str, Any]:
         """Move a triage record to candidate_created / dismissed / pending.
@@ -200,3 +271,6 @@ def triage_strong_signals(
     Requirements: SWR-007(support) / DSR-060(便捷封装,support)
     """
     return StrongSignalTriage(max_records=max_records).triage_signals(hits, dispositions)
+
+
+Triage = StrongSignalTriage

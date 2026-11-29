@@ -89,7 +89,7 @@ class TestSWR023(unittest.TestCase):
         core = next(c for c in caps if c["adapter"] == "python_core")
         self.assertEqual(core["features"]["stdlib_offline"]["state"], ENFORCED)
         self.assertIn("sqlite3", core["features"]["stdlib_offline"]["evidence"])
-        self.assertIn("sqlite3.sqlite_version", core["features"]["sqlite_wal"]["method"])
+        self.assertIn("sqlite3", core["features"]["sqlite_wal"]["method"])
 
     # --------------------------------- Claude / Codex 独立探测互不推断
     def test_claude_and_codex_probed_independently_no_cross_inference(self):

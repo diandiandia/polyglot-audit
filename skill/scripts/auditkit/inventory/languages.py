@@ -21,25 +21,9 @@ Implements DSR-014 / DSR-038 / SD-02 / SR-003:
 
 from __future__ import annotations
 import os
-from typing import Dict, List, Optional, Set, Tuple
-
-CATALOG_LANGUAGES: Set[str] = {
-    "c",
-    "cpp",
-    "csharp",
-    "go",
-    "java",
-    "rust",
-    "python",
-    "javascript",
-    "typescript",
-    "kotlin",
-    "scala",
-    "php",
-    "ruby",
-    "swift",
-    "shell",
-}
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Optional
 
 EXTENSION_MAP: Dict[str, str] = {
     # C
@@ -140,19 +124,83 @@ def detect_language(path: str, header_bytes: bytes = b"") -> str:
     return "unknown"
 
 
-def get_base_languages(language: str, platform_is_jvm: bool = True) -> List[str]:
-    """Return applicable base languages for a given language.
+def get_base_languages(
+    language: str,
+    platform_is_jvm: Optional[bool] = True,
+    cpp_c_signals: bool = True,
+) -> List[str]:
+    """Return applicable base languages for a given primary language.
 
     - TypeScript always includes JavaScript.
-    - C++ always includes C.
-    - Kotlin and Scala only include Java when platform is JVM.
-
-    Requirements: SWR-003(基座语言平台条件) / DSR-038(TS/JS、Kotlin/Scala条件).
+    - C++ includes C only when C/raw-memory interface signals are present.
+    - Kotlin and Scala include Java only when JVM build evidence is present.
     """
-    if language == "typescript":
+    low = (language or "").strip().lower()
+    if low == "typescript":
         return ["javascript"]
-    elif language == "cpp":
-        return ["c"]
-    elif language in ("kotlin", "scala"):
+    if low == "cpp":
+        return ["c"] if cpp_c_signals else []
+    if low in ("kotlin", "scala"):
         return ["java"] if platform_is_jvm else []
     return []
+
+
+class LanguageResolver:
+    """Resolves conditional platform matrices per S0 manifest and build evidence (SWR21-009)."""
+
+    JVM_BUILD_FILES = frozenset({"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"})
+    C_INTERFACE_RE = r'(extern\s+"C"|malloc\s*\(|calloc\s*\(|realloc\s*\(|strcpy\s*\(|memcpy\s*\()'
+
+    def resolve(
+        self,
+        manifest: Any,
+        *,
+        snapshot_root: Optional[str | os.PathLike] = None,
+    ) -> Dict[str, Any]:
+        """Compute conditional base language matrix and explicit `platform_unknown` tags."""
+        files = list(getattr(manifest, "files", None) or (manifest.get("files", []) if isinstance(manifest, dict) else []))
+        langs_present = {
+            str(f.get("language", "unknown")).lower()
+            for f in files
+            if not f.get("is_binary") and f.get("language", "unknown") != "unknown"
+        }
+
+        has_jvm_evidence = False
+        has_c_interface_signals = "c" in langs_present
+        for f in files:
+            p = str(f.get("path") or "")
+            base = os.path.basename(p)
+            if base in self.JVM_BUILD_FILES or str(f.get("language", "")).lower() == "java":
+                has_jvm_evidence = True
+            if snapshot_root and not f.get("is_binary") and f.get("language") in ("cpp", "c"):
+                try:
+                    txt = (Path(snapshot_root) / p).read_text(encoding="utf-8", errors="replace")
+                    if re.search(self.C_INTERFACE_RE, txt) or p.endswith((".h", ".c")):
+                        has_c_interface_signals = True
+                except OSError:
+                    pass
+
+        matrix: Dict[str, Dict[str, Any]] = {}
+        for lang in sorted(langs_present):
+            if lang == "typescript":
+                matrix[lang] = {"base_languages": ["javascript"], "platform_base": "javascript", "platform_unknown": False}
+            elif lang == "cpp":
+                bases = ["c"] if has_c_interface_signals else []
+                matrix[lang] = {
+                    "base_languages": bases,
+                    "platform_base": "c" if bases else "cpp_standalone",
+                    "platform_unknown": False,
+                }
+            elif lang in ("kotlin", "scala"):
+                if has_jvm_evidence:
+                    matrix[lang] = {"base_languages": ["java"], "platform_base": "java", "platform_unknown": False}
+                else:
+                    matrix[lang] = {"base_languages": [], "platform_base": "platform_unknown", "platform_unknown": True}
+            else:
+                matrix[lang] = {"base_languages": [], "platform_base": lang, "platform_unknown": False}
+
+        return {
+            "languages": matrix,
+            "has_jvm_evidence": has_jvm_evidence,
+            "has_c_interface_signals": has_c_interface_signals,
+        }

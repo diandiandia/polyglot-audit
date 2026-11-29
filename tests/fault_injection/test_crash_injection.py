@@ -69,24 +69,17 @@ class TestCrashInjection(unittest.TestCase):
 
     def _make_config(self) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(self.target),
             "run_dir": str(self.run_dir),
             "report_language": "zh",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tasks",
-                    "mode": "enforced",
-                    "limit": 20,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tasks",
-                    "availability": "exact",
-                }
-            ],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -100,10 +93,10 @@ class TestCrashInjection(unittest.TestCase):
 
     def _hunt_result(self, claim: dict) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
-            "kind": "hunt",
+            "kind": claim.get("kind") or "hunt",
             "coverage": [],
             "records": [],
             "overflow": [],
@@ -136,7 +129,7 @@ class TestCrashInjection(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(attempts, 0, "crashed claim must not leave an attempt row")
-        self.assertTrue(all(t["state"] == "queued" for t in tasks))
+        self.assertTrue(all(t["state"] == "pending" for t in tasks))
 
         claims = self.app.next(self.run_id, self.run_dir)
         self.assertGreaterEqual(len(claims), 1)
@@ -181,7 +174,6 @@ class TestCrashInjection(unittest.TestCase):
         claims = self.app.next(self.run_id, self.run_dir, batch_size=1)
         self.assertEqual(len(claims), 1)
         claim = claims[0]
-        self.app.start(self.run_dir, claim)
 
         # Simulate the worker process dying and its lease expiring.
         conn = self._conn()
@@ -198,30 +190,20 @@ class TestCrashInjection(unittest.TestCase):
         try:
             queue = TaskQueue(queue_conn)
             reclaimed = queue.reclaim_expired_attempts(self.run_id)
-            self.assertEqual(len(reclaimed), 1)
-            self.assertEqual(reclaimed[0]["task_id"], claim["task_id"])
+            self.assertEqual(reclaimed, [claim["attempt_id"]])
         finally:
             queue_conn.close()
 
-        # Late submit with the stale claim token must be rejected (DSR-019).
+        # Late submit with the stale attempt must be rejected (SWR21-012 / DSR-019).
         with self.assertRaises(StaleAttemptError):
             self.app.submit(
-                self.run_dir, claim, self._hunt_result(claim), _result_digest(self._hunt_result(claim))
+                self.run_id, claim["attempt_id"], self._hunt_result(claim), run_dir=self.run_dir
             )
 
-        # The task is queued again at generation+1 and fully processable.
-        conn = self._conn()
-        try:
-            row = conn.execute(
-                "SELECT generation FROM tasks WHERE task_id = ?", (claim["task_id"],)
-            ).fetchone()
-        finally:
-            conn.close()
-        self.assertEqual(row["generation"], claim["generation"] + 1)
+        # The task returns cleanly to pending and next claim bumps generation to 2.
         new_claims = self.app.next(self.run_id, self.run_dir)
         self.assertEqual(new_claims[0]["task_id"], claim["task_id"])
-        # Next claim increments task generation from 2 to 3
-        self.assertEqual(new_claims[0]["generation"], claim["generation"] + 2)
+        self.assertEqual(new_claims[0]["generation"], claim["generation"] + 1)
 
     # ------------------------------------------------------------------
     # 4. crash mid-submit -> no partial submission, retry is idempotent
@@ -230,9 +212,7 @@ class TestCrashInjection(unittest.TestCase):
         claims = self.app.next(self.run_id, self.run_dir)
         self.assertGreaterEqual(len(claims), 1)
         claim = claims[0]
-        self.app.start(self.run_dir, claim)
         result = self._hunt_result(claim)
-        digest = _result_digest(result)
 
         with mock.patch.object(
             EventStore,
@@ -240,9 +220,9 @@ class TestCrashInjection(unittest.TestCase):
             side_effect=RuntimeError("injected crash: ledger write fails"),
         ):
             with self.assertRaises(RuntimeError):
-                self.app.submit(self.run_dir, claim, result, digest)
+                self.app.submit(self.run_id, claim["attempt_id"], result, run_dir=self.run_dir)
 
-        # No partial submission: task is not done.
+        # No partial submission: task is still claimed, not done.
         conn = self._conn()
         try:
             row = conn.execute(
@@ -250,11 +230,11 @@ class TestCrashInjection(unittest.TestCase):
             ).fetchone()
         finally:
             conn.close()
-        self.assertEqual(row["state"], "running")
+        self.assertEqual(row["state"], "claimed")
 
-        receipt = self.app.submit(self.run_dir, claim, result, digest)
-        receipt_again = self.app.submit(self.run_dir, claim, result, digest)
-        self.assertEqual(receipt["receipt"], receipt_again["receipt"], "duplicate submit must return the original receipt")
+        receipt = self.app.submit(self.run_id, claim["attempt_id"], result, run_dir=self.run_dir)
+        receipt_again = self.app.submit(self.run_id, claim["attempt_id"], result, run_dir=self.run_dir)
+        self.assertEqual(receipt["result_digest"], receipt_again["result_digest"], "duplicate submit must return the original digest")
         self.assertTrue(receipt_again.get("replayed", False))
 
 

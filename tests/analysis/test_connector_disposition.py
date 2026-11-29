@@ -164,6 +164,26 @@ class TestConnectorDisposition(unittest.TestCase):
         self.assertEqual(len(conns), 1)
         self.assertEqual(len(cands), 1)
 
+    def test_stitch_callgraph_20k_batches_and_tail_attachments_zero_sub20k(self):
+        """SWR21-019: Connector.stitch emits >=20k batch clusters and folds small residue into Verify attachments."""
+        from auditkit.analysis.connector import Connector
+
+        conn = Connector()
+        # Small unpaired items (< 20k) -> zero standalone tasks, folded as Verify attachments
+        small_f = {"frontier_id": "f-small", "source": {"path": "a.py", "symbol": "f1"}, "boundary": "b1", "estimated_tokens": 3000}
+        small_p = {"probe_id": "p-small", "sink": {"path": "z.py", "symbol": "p1"}, "boundary": "b2", "estimated_tokens": 2000}
+        small_res = conn.stitch([small_f], [small_p], graph={"f1": ["helper"]}, min_batch_tokens=20000)
+        self.assertEqual(small_res["clusters"], [])
+        self.assertEqual(small_res["stats"]["sub_20k_tasks_emitted"], 0)
+        self.assertEqual(len(small_res["attachments"]), 2)
+
+        # Large items totaling >= 20k -> batched connect cluster with >=20k tokens
+        big_f1 = {"frontier_id": "f-b1", "source": {"path": "a1.py", "symbol": "fb1"}, "boundary": "x", "estimated_tokens": 12000}
+        big_f2 = {"frontier_id": "f-b2", "source": {"path": "a2.py", "symbol": "fb2"}, "boundary": "x", "estimated_tokens": 10000}
+        big_res = conn.stitch([big_f1, big_f2], [], min_batch_tokens=20000)
+        self.assertEqual(len(big_res["clusters"]), 1)
+        self.assertGreaterEqual(big_res["clusters"][0]["estimated_tokens"], 20000)
+
 
 if __name__ == "__main__":
     unittest.main()

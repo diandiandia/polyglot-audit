@@ -13,11 +13,7 @@ import subprocess
 import unittest
 
 from auditkit.hosts.capabilities import FeatureState
-from auditkit.hosts.probes import (
-    PROBE_LEVEL_HEADLESS,
-    probe_cli_version,
-    probe_headless_invocation,
-)
+from auditkit.hosts.probes import probe_cli_version, probe_headless_invocation
 
 CLAUDE_BIN = shutil.which("claude")
 CODEX_BIN = shutil.which("codex")

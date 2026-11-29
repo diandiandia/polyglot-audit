@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_05",
-      "pattern": "io\\.ReadAll\\(req\\.Body\\)",
+      "pattern": "^(?!.*\\bio\\.LimitReader\\b).*\\bio\\.ReadAll\\s*\\(\\s*[\\w.]+Body\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-05"
+      "card_id": "go-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

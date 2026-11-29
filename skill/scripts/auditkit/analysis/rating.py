@@ -17,15 +17,14 @@ Implements DSR-028 / SD-05 / IFC-02:
 #
 
 from __future__ import annotations
-from typing import Any, Dict, Optional, Tuple
+import copy
+from typing import Any, Dict, List, Optional
 
-from auditkit.contracts.errors import InvalidInputError
+from auditkit.contracts.errors import InvalidInputError, SnapshotDriftError
 from auditkit.contracts.semantic_validator import (
     SEVERITY_ORDER,
-    URGENCY_ORDER,
     calculate_severity,
     calculate_urgency,
-    calculate_validation_priority,
 )
 
 
@@ -94,7 +93,7 @@ class RatingEngine:
             final_urg = calculate_urgency(final_sev, exploitability)
 
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "impact": impact,
             "exploitability": exploitability,
             "factor_reasons": {
@@ -105,5 +104,72 @@ class RatingEngine:
             "calculated_urgency": calc_urg,
             "final_severity": final_sev,
             "final_urgency": final_urg,
-            "adjustment": adjustment,
+            **({"adjustment": adjustment} if adjustment is not None else {}),
         }
+
+    @classmethod
+    def apply(
+        cls,
+        finding: Dict[str, Any],
+        *,
+        impact: Optional[int] = None,
+        exploitability: Optional[int] = None,
+        impact_why: Optional[str] = None,
+        exploitability_why: Optional[str] = None,
+        adjustment: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Apply I(1..4)xX(1..4) rating & bounded +/-1 adjustment to a finding (`SD §4.7`, `SWR21-020`)."""
+        if not isinstance(finding, dict):
+            raise InvalidInputError("finding must be a dict")
+        existing = finding.get("rating") or {}
+        reasons = existing.get("factor_reasons") if isinstance(existing.get("factor_reasons"), dict) else {}
+        eff_impact = int(impact if impact is not None else existing.get("impact") or 0)
+        eff_expl = int(exploitability if exploitability is not None else existing.get("exploitability") or 0)
+        eff_i_why = (impact_why if impact_why is not None else reasons.get("impact_why") or "").strip()
+        eff_x_why = (exploitability_why if exploitability_why is not None else reasons.get("exploitability_why") or "").strip()
+        eff_adj = adjustment if adjustment is not None else existing.get("adjustment")
+        computed = cls.compute_rating(
+            eff_impact,
+            eff_expl,
+            eff_i_why,
+            eff_x_why,
+            adjustment=eff_adj,
+        )
+        updated = copy.deepcopy(finding)
+        updated["rating"] = computed
+        return updated
+
+    @staticmethod
+    def link_prior_run_chains(
+        records: List[Dict[str, Any]],
+        prior_chain_export: Dict[str, Any],
+        *,
+        current_snapshot_id: str,
+    ) -> List[Dict[str, Any]]:
+        """Carry forward prior `chain-export.json` items strictly on identical `snapshot_id` (`SWR21-020`)."""
+        if not isinstance(prior_chain_export, dict):
+            raise InvalidInputError("prior_chain_export must be a dict")
+        prior_snap = str(prior_chain_export.get("snapshot_id") or "")
+        if not prior_snap or prior_snap != str(current_snapshot_id or ""):
+            raise SnapshotDriftError(
+                f"--link-prior-run rejected: prior snapshot '{prior_snap}' != current snapshot '{current_snapshot_id}'"
+            )
+        prior_run_id = str(prior_chain_export.get("run_id") or "prior-run")
+        prior_items = list(prior_chain_export.get("chains") or prior_chain_export.get("findings") or [])
+        prior_by_fp = {
+            str((item.get("fingerprint") or {}).get("digest") or item.get("fingerprint") or ""): item
+            for item in prior_items
+            if isinstance(item, dict)
+        }
+        linked: List[Dict[str, Any]] = []
+        for rec in records:
+            item = copy.deepcopy(rec)
+            fp_raw = item.get("fingerprint")
+            fp_digest = fp_raw.get("digest", "") if isinstance(fp_raw, dict) else str(fp_raw or "")
+            if fp_digest and fp_digest in prior_by_fp:
+                item.setdefault("provenance", {})["prior_run_ref"] = f"{prior_run_id}:{prior_snap}"
+            linked.append(item)
+        return linked
+
+
+Rating = RatingEngine

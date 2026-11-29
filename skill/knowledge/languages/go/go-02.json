@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_02",
-      "pattern": "valid,\\s*_\\s*:=\\s*verifyToken\\(token\\)",
+      "pattern": "\\b[A-Za-z_]\\w*\\s*,\\s*_\\s*:=\\s*(?:verify|check|validate)\\w*\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-02"
+      "card_id": "go-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

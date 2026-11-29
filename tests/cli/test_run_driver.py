@@ -84,14 +84,14 @@ def make_fake_host(directory: Path, name: str) -> Path:
         "    return m.group(1) if m else default\n"
         "\n"
         "print(json.dumps({\n"
-        "    'schema_version': '1.0',\n"
+        "    'schema_version': '2.1',\n"
         "    'task_id': grab('task_id', 'task-x'),\n"
         "    'attempt_id': grab('attempt_id', 'att-x'),\n"
-        "    'kind': grab('task_kind', 'hunt'),\n"
-        "    'coverage': [{'schema_version': '1.0', 'snapshot_id': 'snp-drv',\n"
+        "    'kind': grab('kind', grab('task_kind', 'hunt')),\n"
+        "    'coverage': [{'schema_version': '2.1', 'snapshot_id': grab('snapshot_id', 'snp-drv'),\n"
         "                  'unit_id': grab('unit_id', 'unit-drv'),\n"
         "                  'dimension': 'observed_read',\n"
-        "                  'ranges': [{'path': 'src/app.py', 'line_start': 1, 'line_end': 2}]}],\n"
+        "                  'ranges': [{'path': 'app/handlers/upload.py', 'line_start': 1, 'line_end': 1}]}],\n"
         "    'records': [],\n"
         "    'overflow': [],\n"
         "    'usage': {'input_tokens': 12, 'output_tokens': 8, 'availability': 'exact'},\n"
@@ -122,17 +122,17 @@ class DriverLoopTestCase(unittest.TestCase):
         self.run_dir = Path(self.tmp) / "run"
         self.config_path = Path(self.tmp) / "config.json"
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(self.target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -189,7 +189,7 @@ class TestRunDriverLoop(DriverLoopTestCase):
         self.assertGreaterEqual(res["concurrency"], 2)
 
         st = self.cli_ok(["status", "--run-dir", str(self.run_dir)])
-        self.assertEqual(st["tasks"].get("queued", 0), 0)
+        self.assertEqual(st["tasks"].get("pending", 0), 0)
         self.assertEqual(st["tasks"].get("done", 0), res["dispatch"]["submitted"])
 
         fin = self.cli_ok(["finalize", "--run-dir", str(self.run_dir)])
@@ -267,7 +267,7 @@ class TestRunDriverLoop(DriverLoopTestCase):
         st = self.cli_ok(["status", "--run-dir", str(self.run_dir)])
         self.assertEqual(st["run_id"], run_id)
         self.assertEqual(st["tasks"].get("done", 0), 0)
-        self.assertGreaterEqual(st["tasks"].get("queued", 0), 1)
+        self.assertGreaterEqual(st["tasks"].get("pending", 0), 1)
 
     def test_missing_codex_cli_exits_nonzero(self):
         self.prepared_run_id()
@@ -302,7 +302,7 @@ class TestRunSessionMode(DriverLoopTestCase):
         self.assertEqual(res["state"], "active")
         self.assertEqual(res["mode"], "session")
         guidance = " ".join(res["next_steps"])
-        for step in ("next", "start", "submit"):
+        for step in ("next", "submit"):
             self.assertIn(step, guidance)
         self.assertIn("finalize", guidance)
 
@@ -314,7 +314,7 @@ class TestRunSessionMode(DriverLoopTestCase):
         # Guidance only: no task was dispatched or executed by the CLI itself.
         self.assertEqual(st["tasks"].get("done", 0), 0)
         self.assertEqual(st["tasks"].get("claimed", 0), 0)
-        self.assertGreaterEqual(st["tasks"].get("queued", 0), 1)
+        self.assertGreaterEqual(st["tasks"].get("pending", 0), 1)
 
     def test_session_mode_resumes_paused_run(self):
         self.prepared_run_id()
@@ -366,6 +366,7 @@ class TestPauseContract(DriverLoopTestCase):
 
     def test_pause_reason_at_limit_exits_zero(self):
         self.prepared_run_id()
+        self.cli_ok(["run", "--run-dir", str(self.run_dir)])
         res = self.cli_ok(
             ["pause", "--run-dir", str(self.run_dir), "--reason", "y" * 256]
         )
@@ -409,6 +410,92 @@ class TestReportContract(DriverLoopTestCase):
         # Header fallback still resolves the published generation marker.
         self.assertTrue(res["generation_id"])
         self.assertIn(res["generation_id"], res["report_md"].splitlines()[5])
+
+
+class TestV21DriverAndControlContracts(DriverLoopTestCase):
+    """V2.1 driver breaker isolation, ControlInbox under long lock, and --salvage."""
+
+    def test_circuit_open_pauses_cleanly_without_mass_quarantine(self):
+        from auditkit.app.service import AuditService
+        from auditkit.contracts.errors import CircuitOpenError
+        from auditkit.ledger.db import get_db_connection
+
+        run_id = self.prepared_run_id()
+        svc = AuditService(REPO_ROOT / "skill")
+        svc.activate(run_id, self.run_dir)
+
+        def _trip_breaker(_claim):
+            raise CircuitOpenError("simulated repeated host outage")
+
+        summary = svc.run_dispatch_loop(run_id, self.run_dir, _trip_breaker, sleep_fn=lambda _s: None)
+        self.assertGreaterEqual(summary["failed"], 1)
+
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            run_state = conn.execute(
+                "SELECT state FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()["state"]
+            quarantined = conn.execute(
+                "SELECT count(*) AS c FROM tasks WHERE run_id = ? AND state = 'quarantined'",
+                (run_id,),
+            ).fetchone()["c"]
+        self.assertEqual(run_state, "paused")
+        self.assertEqual(quarantined, 0)
+
+    def test_control_inbox_pause_and_top_up_under_long_lock(self):
+        from auditkit.app.service import AuditService
+        from auditkit.ledger.db import get_db_connection
+        from auditkit.ledger.locks import ControlInbox, RunLock
+
+        run_id = self.prepared_run_id()
+        self.cli_ok(["run", "--run-dir", str(self.run_dir)])
+        with RunLock(self.run_dir, lock_kind="long", command="run"):
+            p_res = self.cli_ok(["pause", "--run-dir", str(self.run_dir), "--reason", "inbox-check"])
+            self.assertTrue(p_res["queued_to_inbox"])
+            t_res = self.cli_ok(["resume", "--run-dir", str(self.run_dir), "--top-up", "bucket_1_hunt=5"])
+            self.assertTrue(t_res["queued_to_inbox"])
+            self.assertEqual(t_res["bucket"], "bucket_1_hunt")
+            self.assertEqual(t_res["amount"], 5)
+
+        pending = ControlInbox(self.run_dir).pending()
+        self.assertEqual([m["kind"] for m in pending], ["pause", "top-up"])
+
+        # Driver dispatch loop consumes inbox messages cleanly without crashing:
+        # top-up increases bucket_1_hunt limit (+5) and pause stops claiming and sets state='paused'.
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            before_limit = conn.execute(
+                "SELECT limit_val FROM budget_dimensions WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
+                (run_id,),
+            ).fetchone()["limit_val"]
+
+        AuditService(REPO_ROOT / "skill").run_dispatch_loop(
+            run_id, self.run_dir, lambda _claim: {}, sleep_fn=lambda _s: None
+        )
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            after_limit = conn.execute(
+                "SELECT limit_val FROM budget_dimensions WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
+                (run_id,),
+            ).fetchone()["limit_val"]
+            final_state = conn.execute(
+                "SELECT state FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()["state"]
+        self.assertEqual(after_limit, before_limit + 5)
+        self.assertEqual(final_state, "paused")
+
+    def test_resume_salvage_recovers_corrupt_run_to_incomplete(self):
+        from auditkit.ledger.db import get_db_connection
+        from auditkit.ledger.event_store import EventStore
+
+        run_id = self.prepared_run_id()
+        self.cli_ok(["run", "--run-dir", str(self.run_dir)])
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            EventStore(conn).transition_state(run_id, "corrupt", reason="test_injected_corruption")
+
+        fin_proc = run_cli(["finalize", "--run-dir", str(self.run_dir)])
+        self.assertEqual(fin_proc.returncode, 3)
+
+        sal = self.cli_ok(["resume", "--run-dir", str(self.run_dir), "--salvage"])
+        self.assertEqual(sal["state"], "incomplete")
+        self.assertTrue(sal["salvaged_from_corrupt"])
 
 
 if __name__ == "__main__":

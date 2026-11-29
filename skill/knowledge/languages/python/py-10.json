@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_10",
-      "pattern": "request\\.raw\\.read\\(\\)",
+      "pattern": "\\.raw\\.read\\s*\\(\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-10"
+      "card_id": "py-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

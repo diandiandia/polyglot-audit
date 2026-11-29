@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_ruby_10",
-      "pattern": "rand\\(100000\\.\\.999999\\)",
+      "pattern": "\\brand\\s*\\(\\s*\\d+\\.\\.\\d+\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ruby-10"
+      "card_id": "ruby-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

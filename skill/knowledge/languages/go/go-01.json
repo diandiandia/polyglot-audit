@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_01",
-      "pattern": "go\\s+func\\(\\)\\s*\\{\\s*m\\[key\\]",
+      "pattern": "\\bgo\\s+func\\s*\\([^)]*\\)\\s*\\{[^\\n]*\\b\\w+\\s*\\[[^\\]]+\\]\\s*=",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-01"
+      "card_id": "go-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

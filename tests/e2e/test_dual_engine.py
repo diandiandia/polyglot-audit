@@ -41,7 +41,6 @@ for p in (str(SKILL_SCRIPTS), str(HOSTS_TEST_DIR)):
 from auditkit.app.service import AuditAppService  # noqa: E402
 from auditkit.hosts.claude_adapter import ClaudeDriverAdapter  # noqa: E402
 from auditkit.hosts.codex_adapter import CodexDriverAdapter  # noqa: E402
-from auditkit.ledger.task_queue import sha256_text  # noqa: E402
 
 REPO_SKILL_DIR = REPO_ROOT / "skill"
 
@@ -121,14 +120,14 @@ def assemble_worker_result(parsed, claim):
 # --------------------------------------------------------------------- payloads
 # One synthetic case: python request body reaching an unvalidated persist sink.
 HUNT_RECORD = {
-    "schema_version": "1.0",
+    "schema_version": "2.1",
     "candidate_id": "cand-dual-01",
     "issue": "py-01",
-    "source": {"path": "app/handlers/upload.py", "line": 4, "symbol": "handle_upload", "kind": "http_body", "control": "request_data body field", "lang": "python"},
-    "sink": {"path": "app/storage/state.py", "line": 4, "symbol": "restore_state", "kind": "deserialization", "effect": "unvalidated payload restored"},
+    "source": {"path": "app/handlers/upload.py", "line": 6, "symbol": "handle_upload", "kind": "http_body", "control": "request_data body field", "lang": "python"},
+    "sink": {"path": "app/storage/state.py", "line": 6, "symbol": "restore_state", "kind": "deserialization", "effect": "unvalidated payload restored"},
     "steps": [
-        {"path": "app/handlers/upload.py", "line": 4, "role": "source", "note": "raw request body read"},
-        {"path": "app/storage/state.py", "line": 4, "role": "sink", "note": "restore_state without validation"},
+        {"path": "app/handlers/upload.py", "line": 6, "role": "source", "note": "raw request body read"},
+        {"path": "app/storage/state.py", "line": 6, "role": "sink", "note": "restore_state without validation"},
     ],
     "guard_analysis": "No input validation on the upload path",
     "impact_claim": "Unvalidated payload persistence",
@@ -137,7 +136,7 @@ HUNT_RECORD = {
 }
 
 VERIFY_RECORD = {
-    "schema_version": "1.0",
+    "schema_version": "2.1",
     "finding_id": "F-DUAL-001",
     "candidate_refs": ["cand-dual-01"],
     "verdict": "confirmed",
@@ -157,7 +156,7 @@ VERIFY_RECORD = {
     "attacker": "remote_unauth",
     "preconditions": ["Default configuration"],
     "rating": {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "impact": 3,
         "exploitability": 3,
         "factor_reasons": {"impact_why": "Sensitive payload persisted", "exploitability_why": "Remote unauthenticated input"},
@@ -167,7 +166,7 @@ VERIFY_RECORD = {
         "final_urgency": "P1",
     },
     "remediation": {
-        "where": "app/storage/state.py:4",
+        "where": "app/storage/state.py:6",
         "change": "Validate payload shape before persisting",
         "regression_test": "Reject malformed payloads",
     },
@@ -177,15 +176,15 @@ VERIFY_RECORD = {
 def hunt_payload(kind_shell):
     """Fixed hunt output; `kind_shell` carries only host-shell differences."""
     payload = {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "kind": "hunt",
         "coverage": [{
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "snapshot_id": "__SNAPSHOT__",
             "unit_id": "__UNIT__",
             "dimension": "observed_read",
             "source": "worker",
-            "ranges": [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 7}],
+            "ranges": [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 11}],
             "confidence": "exact",
         }],
         "records": [dict(HUNT_RECORD)],
@@ -196,7 +195,7 @@ def hunt_payload(kind_shell):
 
 
 VERIFY_PAYLOAD = {
-    "schema_version": "1.0",
+    "schema_version": "2.1",
     "kind": "verify",
     "coverage": [],
     "records": [dict(VERIFY_RECORD)],
@@ -218,7 +217,6 @@ class TestDualEngineEquivalence(unittest.TestCase):
             "session_id": "sess-claude-fixed",
             "model": "claude-fixed",
         }
-        claude_verify_shell = {"usage": {"input_tokens": 90, "output_tokens": 30}}
         claude_hunt_line = (
             "audit result: ```json"
             + json.dumps(hunt_payload(claude_hunt_shell), ensure_ascii=False)
@@ -253,22 +251,17 @@ class TestDualEngineEquivalence(unittest.TestCase):
     # ------------------------------------------------------------- engine run
     def _make_config(self, target_dir: Path, run_dir: Path) -> dict:
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target_dir),
             "run_dir": str(run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0",
-                "dimension": "tasks",
-                "mode": "enforced",
-                "limit": 20,
-                "settled": 0,
-                "reserved": 0,
-                "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 5,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -297,56 +290,58 @@ class TestDualEngineEquivalence(unittest.TestCase):
         app.activate(run_id, run_dir)
 
         normalized_hunt_results = []
-        # --- hunt pass through the engine adapter -------------------------
+        normalized_verify_results = []
+        hunt_usage = None
         hunt_task_ids = []
         claims = app.next(run_id, run_dir, batch_size=50)
-        self.assertTrue(claims, f"{engine}: no hunt tasks dispatched")
-        for claim in claims:
-            app.start(run_dir, claim)
-            parsed, hunt_usage = adapter.execute_worker(
-                prompt=f"hunt {claim['task_id']}",
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-            )
-            # The adapter output may carry host metadata; it must not enter
-            # the contract boundary.
-            worker_result = assemble_worker_result(parsed, claim)
-            worker_result["coverage"][0]["snapshot_id"] = prep["snapshot_id"]
-            worker_result["coverage"][0]["unit_id"] = claim["spec"]["unit"]["unit_id"]
-            worker_result["records"][0]["provenance"]["hunt_tasks"] = [claim["task_id"]]
-            digest = sha256_text(json.dumps(worker_result, sort_keys=True, ensure_ascii=False))
-            app.submit(run_dir, claim, worker_result, digest)
-            hunt_task_ids.append(claim["task_id"])
-            normalized_hunt_results.append(normalize(worker_result))
-
-        # --- verify pass through the same engine --------------------------
-        normalized_verify_results = []
-        while True:
-            claims = app.next(run_id, run_dir, batch_size=50)
-            if not claims:
-                break
+        self.assertTrue(claims, f"{engine}: no tasks dispatched")
+        while claims:
             for claim in claims:
-                app.start(run_dir, claim)
-                parsed, _verify_usage = verify_adapter.execute_worker(
-                    prompt=f"verify {claim['task_id']}",
-                    task_id=claim["task_id"],
-                    attempt_id=claim["attempt_id"],
-                )
-                worker_result = assemble_worker_result(parsed, claim)
-                rec = worker_result["records"][0]
-                rec["provenance"]["hunt_tasks"] = list(hunt_task_ids)
-                rec["provenance"]["verify_tasks"] = [claim["task_id"]]
-                rec["provenance"]["verify_attempt_id"] = claim["attempt_id"]
-                digest = sha256_text(json.dumps(worker_result, sort_keys=True, ensure_ascii=False))
-                app.submit(run_dir, claim, worker_result, digest)
-                normalized_verify_results.append(normalize(worker_result))
+                ckind = claim.get("kind") or "hunt"
+                pkt_rel = claim.get("packet_ref") or claim.get("packet_path")
+                pkt = json.loads((run_dir / pkt_rel).read_text(encoding="utf-8")) if pkt_rel else {}
+                unit_id = ((pkt.get("unit") or {}).get("unit_id")) or claim.get("task_key") or "recon-1"
+                if ckind == "recon":
+                    worker_result = {
+                        "schema_version": "2.1",
+                        "task_id": claim["task_id"],
+                        "attempt_id": claim["attempt_id"],
+                        "kind": "recon",
+                        "coverage": [],
+                        "records": [],
+                        "overflow": [],
+                    }
+                    app.submit(run_id, claim["attempt_id"], worker_result, run_dir=run_dir)
+                elif ckind == "hunt":
+                    parsed, hunt_usage = adapter.execute_worker(
+                        prompt=f"hunt {claim['task_id']}",
+                        attempt_id=claim["attempt_id"],
+                    )
+                    worker_result = assemble_worker_result(parsed, claim)
+                    worker_result["coverage"][0]["snapshot_id"] = prep["snapshot_id"]
+                    worker_result["coverage"][0]["unit_id"] = unit_id
+                    worker_result["records"][0]["provenance"]["hunt_tasks"] = [claim["task_id"]]
+                    app.submit(run_id, claim["attempt_id"], worker_result, run_dir=run_dir)
+                    hunt_task_ids.append(claim["task_id"])
+                    normalized_hunt_results.append(normalize(worker_result))
+                else:
+                    parsed, _verify_usage = verify_adapter.execute_worker(
+                        prompt=f"verify {claim['task_id']}",
+                        attempt_id=claim["attempt_id"],
+                    )
+                    worker_result = assemble_worker_result(parsed, claim)
+                    rec = worker_result["records"][0]
+                    rec["provenance"]["hunt_tasks"] = list(hunt_task_ids)
+                    rec["provenance"]["verify_tasks"] = [claim["task_id"]]
+                    rec["provenance"]["verify_attempt_id"] = claim["attempt_id"]
+                    app.submit(run_id, claim["attempt_id"], worker_result, run_dir=run_dir)
+                    normalized_verify_results.append(normalize(worker_result))
+            claims = app.next(run_id, run_dir, batch_size=50)
 
         fin = app.finalize(run_id, run_dir)
         status = app.status(run_id, run_dir)
 
-        findings = []
-        for vf_path in sorted(run_dir.glob("findings/verified-*.json")):
-            findings.extend(json.loads(vf_path.read_text(encoding="utf-8")))
+        findings = json.loads((run_dir / "report" / "findings.json").read_text(encoding="utf-8"))
 
         return {
             "engine": engine,

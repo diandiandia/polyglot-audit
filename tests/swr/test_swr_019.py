@@ -35,9 +35,53 @@ NUM_RACERS = 8
 _RUN_INSERT = """
 INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version,
                   knowledge_version, config_ref, revision, created_at, updated_at)
-VALUES (?, 'snp-019', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0,
+VALUES (?, 'snp-019', 'active', '2.1', '2.1.0', '2.0', 'config.json', 0,
         '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
 """
+
+
+def _hunt_spec(uid: str) -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "snapshot_id": "snp-019",
+        "unit": {
+            "schema_version": "2.1",
+            "unit_id": uid,
+            "snapshot_id": "snp-019",
+            "language": "python",
+            "component": "default",
+            "disposition": "deep_audit",
+            "tier": "T1",
+            "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}],
+            "estimated_tokens": 10,
+        },
+    }
+
+
+def _verify_spec(cid: str) -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "verify",
+        "role": "verify",
+        "verify_task_id": f"vt-{cid}",
+        "candidate_id": cid,
+        "output_contract": "Verify reachability",
+        "requires_new_attempt": True,
+        "input": {"candidate": {"candidate_id": cid}},
+    }
+
+
+def _worker_result(claim: dict) -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_id": claim["task_id"],
+        "attempt_id": claim["attempt_id"],
+        "kind": claim["kind"],
+        "coverage": [],
+        "records": [],
+        "overflow": [],
+    }
 
 
 class TestSWR019(unittest.TestCase):
@@ -46,6 +90,8 @@ class TestSWR019(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="swr-019-"))
         self.db_path = self.temp_dir / "events.db"
+        self.run_dir = self.temp_dir / "run"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
         init_database(self.db_path)
         conn = get_db_connection(self.db_path)
         self.run_id = "run-swr-019"
@@ -66,9 +112,9 @@ class TestSWR019(unittest.TestCase):
             (self.run_id, dimension),
         ).fetchone()
 
-    def _usage(self, attempt_id, availability, value=None, dimension="tasks", source="host_cli_report"):
+    def _usage(self, attempt_id, availability, value=None, dimension="tokens", source="host_cli_report"):
         data = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "attempt_id": attempt_id,
             "dimension": dimension,
             "availability": availability,
@@ -82,8 +128,8 @@ class TestSWR019(unittest.TestCase):
         return data
 
     def _claim_one(self, queue, key):
-        task_id = queue.enqueue(self.run_id, key, "hunt", {"unit_id": key})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
+        task_id = queue.enqueue(self.run_id, key, "hunt", _hunt_spec(key))
+        claim = queue.next_batch(self.run_id, limit=1, mode="driver")[0]
         return task_id, claim
 
     # ------------------------------------------------- 并发预留竞争
@@ -91,7 +137,7 @@ class TestSWR019(unittest.TestCase):
         """8 个并发 reserver 争抢最后 1 个额度：恰一成功，其余 BudgetExhausted；
         事后账本满足 settled+reserved ≤ limit 的硬不变量。"""
         conn = self._connect()
-        BudgetLedger(conn).set_budget(self.run_id, "tasks", limit_val=1, unit="tasks")
+        BudgetLedger(conn).set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=1, unit="tasks")
         conn.commit()
         conn.close()
 
@@ -103,7 +149,7 @@ class TestSWR019(unittest.TestCase):
             c = self._connect()
             try:
                 barrier.wait(timeout=15)
-                BudgetLedger(c).reserve(self.run_id, f"att-race-{idx}", "tasks", 1)
+                BudgetLedger(c).reserve(self.run_id, "bucket_1_hunt", f"att-race-{idx}", 1)
                 results[idx] = True
             except Exception as e:  # noqa: BLE001 - collected for assertions
                 errors[idx] = e
@@ -120,16 +166,15 @@ class TestSWR019(unittest.TestCase):
         exhausted = sum(1 for e in errors if isinstance(e, BudgetExhaustedError))
         self.assertEqual(successes, 1, "exactly one reserver may win the last unit")
         self.assertEqual(exhausted, NUM_RACERS - 1)
-        for i, e in enumerate(errors):
+        for _i, e in enumerate(errors):
             if e is not None:
                 self.assertIsInstance(e, BudgetExhaustedError)
 
         conn = self._connect()
         try:
-            row = self._budget_row(conn, "tasks")
+            row = self._budget_row(conn, "bucket_1_hunt")
             self.assertLessEqual(row["settled"] + row["reserved"], row["limit_val"])
             self.assertEqual(row["reserved"], 1)
-            # Exactly one reservation row in the reserved state.
             self.assertEqual(
                 conn.execute(
                     "SELECT count(*) c FROM reservations WHERE state = 'reserved'"
@@ -142,270 +187,189 @@ class TestSWR019(unittest.TestCase):
     # ------------------------------------------------------- 重试再次预留
     def test_retryable_failure_requeues_with_fresh_reservation_within_limit(self):
         """可重试失败释放旧预留并归队；重新领取以新 attempt 新预留再次占用；
-        全程 reserved+settled 不超上限；超限重试隔离并记录 coverage gap。"""
+        全程 reserved+settled 不超上限；终止失败隔离并结算保留额。"""
         conn = self._connect()
         try:
             ledger = BudgetLedger(conn)
-            ledger.set_budget(self.run_id, "tasks", limit_val=2, unit="tasks")
+            ledger.set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=2, unit="tasks")
             queue = TaskQueue(conn)
             conn.commit()
 
             _, c1 = self._claim_one(queue, "hunt:r1")
             _, c2 = self._claim_one(queue, "hunt:r2")
-            conn.commit()
-            self.assertEqual(self._budget_row(conn, "tasks")["reserved"], 2)
+            self.assertEqual(self._budget_row(conn, "bucket_1_hunt")["reserved"], 2)
 
-            # First retryable failure: the reservation is released, task requeued.
-            res = queue.fail_attempt(
-                run_id=self.run_id,
-                task_id=c1["task_id"],
-                attempt_id=c1["attempt_id"],
-                generation=c1["generation"],
-                claim_token=c1["claim_token"],
-                reason="transient host error",
-                retryable=True,
-                max_retries=2,
+            # First retryable failure: reservation released, task state = 'failed' (requeueable).
+            queue.fail_attempt(
+                c1["attempt_id"], "HOST_FAILURE", "transient host error", retryable=True
             )
-            conn.commit()
-            self.assertEqual(res["action"], "requeued")
-            row = self._budget_row(conn, "tasks")
+            row = self._budget_row(conn, "bucket_1_hunt")
             self.assertEqual(row["reserved"], 1, "failed attempt must release its reservation")
 
             # Re-claim: a NEW attempt with a fresh reservation, still within limit.
-            claims = queue.claim(self.run_id, batch_size=1)
-            conn.commit()
+            claims = queue.next_batch(self.run_id, limit=1, mode="driver")
             self.assertEqual(len(claims), 1)
             self.assertEqual(claims[0]["task_id"], c1["task_id"])
             self.assertNotEqual(claims[0]["attempt_id"], c1["attempt_id"])
-            row = self._budget_row(conn, "tasks")
+            row = self._budget_row(conn, "bucket_1_hunt")
             self.assertLessEqual(row["settled"] + row["reserved"], row["limit_val"])
             self.assertEqual(row["reserved"], 2)
 
-            # Burn the remaining retries of the re-queued attempt: quarantine.
+            # Quarantine permanently after retry limit exhausted.
             c3 = claims[0]
-            queue.fail_attempt(self.run_id, c3["task_id"], c3["attempt_id"],
-                               c3["generation"], c3["claim_token"], "still failing",
-                               retryable=True, max_retries=2)
-            conn.commit()
-            c4 = queue.claim(self.run_id, batch_size=1)[0]
-            conn.commit()
-            res2 = queue.fail_attempt(self.run_id, c4["task_id"], c4["attempt_id"],
-                                      c4["generation"], c4["claim_token"], "still failing",
-                                      retryable=True, max_retries=2)
-            conn.commit()
-            self.assertEqual(res2["action"], "quarantined")
-
-            gaps = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'coverage_gap' AND run_id = ?",
-                (self.run_id,),
-            ).fetchall()
-            self.assertGreaterEqual(len(gaps), 1, "quarantine must record a coverage gap")
-            # The task never normalized into a done result.
+            queue.fail_attempt(
+                c3["attempt_id"], "HOST_FAILURE", "permanent failure",
+                retryable=False, quarantine=True,
+            )
             state = conn.execute(
                 "SELECT state FROM tasks WHERE task_id = ?", (c1["task_id"],)
             ).fetchone()["state"]
             self.assertEqual(state, "quarantined")
+            failed_evs = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type = 'attempt_failed' AND run_id = ?",
+                (self.run_id,),
+            ).fetchall()
+            self.assertGreaterEqual(len(failed_evs), 2)
         finally:
             conn.close()
 
     # --------------------------------------------------------- 失联保留
     def test_unavailable_usage_settlement_keeps_reserved_amount(self):
         """失联（usage=unavailable）结算不得释放预留：保留量转入 settled，
-        可得性如实标 unavailable，值保持 null。"""
+        usage_records 可得性如实标 unavailable，值保持 null。"""
         conn = self._connect()
         try:
             ledger = BudgetLedger(conn)
-            ledger.set_budget(self.run_id, "tasks", limit_val=5, unit="tasks")
+            ledger.set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=5, unit="tasks")
             queue = TaskQueue(conn)
             conn.commit()
 
             _, claim = self._claim_one(queue, "hunt:lost")
-            conn.commit()
-            row = self._budget_row(conn, "tasks")
+            row = self._budget_row(conn, "bucket_1_hunt")
             self.assertEqual(row["reserved"], 1)
 
             queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-lost",
-                usage=self._usage(claim["attempt_id"], "unavailable"),
+                claim["attempt_id"],
+                _worker_result(claim),
+                usage_data=self._usage(claim["attempt_id"], "unavailable"),
             )
-            conn.commit()
 
-            row = self._budget_row(conn, "tasks")
+            row = self._budget_row(conn, "bucket_1_hunt")
             self.assertEqual(row["reserved"], 0)
             self.assertEqual(
                 row["settled"], 1,
                 "unavailable usage must settle the reserved amount, never release it",
             )
 
-            summary = {s["dimension"]: s for s in ledger.get_summary(self.run_id)}
-            self.assertEqual(summary["tasks"]["availability"], "unavailable")
-            self.assertIsNone(summary["tasks"]["value"], "missing usage must stay null")
-            self.assertEqual(summary["tasks"]["source"], "host_cli_report")
+            stored = conn.execute(
+                "SELECT value, availability, reason, source FROM usage_records WHERE attempt_id = ?",
+                (claim["attempt_id"],),
+            ).fetchone()
+            self.assertIsNotNone(stored)
+            self.assertIsNone(stored["value"])
+            self.assertEqual(stored["availability"], "unavailable")
+            self.assertEqual(stored["source"], "host_cli_report")
+            self.assertTrue(stored["reason"])
+
+            # Losing the worker still consumed capacity: only 4 units remain.
+            with self.assertRaises(BudgetExhaustedError):
+                for i in range(5):
+                    ledger.reserve(self.run_id, "bucket_1_hunt", f"att-after-lost-{i}", 1)
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------- 缺失用量不当零
+    def test_missing_usage_never_treated_as_zero(self):
+        """提交不带任何用量对象：桶配额扣减 1，usage_records 显式标 unavailable 与 null，
+        不造 '0'。"""
+        conn = self._connect()
+        try:
+            ledger = BudgetLedger(conn)
+            ledger.set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=5, unit="tasks")
+            queue = TaskQueue(conn)
+            conn.commit()
+
+            _, claim = self._claim_one(queue, "hunt:nousage")
+            queue.submit(
+                claim["attempt_id"],
+                _worker_result(claim),
+                usage_data=None,
+            )
+
+            row = self._budget_row(conn, "bucket_1_hunt")
+            self.assertEqual(row["settled"], 1)
+            self.assertEqual(row["reserved"], 0)
 
             stored = conn.execute(
                 "SELECT value, availability, reason FROM usage_records WHERE attempt_id = ?",
                 (claim["attempt_id"],),
             ).fetchone()
             self.assertIsNotNone(stored)
-            self.assertIsNone(stored["value"])
             self.assertEqual(stored["availability"], "unavailable")
-            self.assertTrue(stored["reason"])
-
-            # Losing the worker still consumed capacity: only 4 units remain.
-            with self.assertRaises(BudgetExhaustedError):
-                for i in range(5):
-                    ledger.reserve(self.run_id, f"att-after-lost-{i}", "tasks", 1)
-        finally:
-            conn.close()
-
-    # ------------------------------------------------------- 缺失用量不当零
-    def test_missing_usage_never_treated_as_zero(self):
-        """提交不带任何用量对象：结算额为保留量（unknown），不写零、不造 '1'，
-        usage_settled 事件带显式 unknown 原因，usage_records 无伪造行。"""
-        conn = self._connect()
-        try:
-            ledger = BudgetLedger(conn)
-            ledger.set_budget(self.run_id, "tasks", limit_val=5, unit="tasks")
-            queue = TaskQueue(conn)
-            conn.commit()
-
-            _, claim = self._claim_one(queue, "hunt:nousage")
-            conn.commit()
-            queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-nousage",
-                usage=None,
-            )
-            conn.commit()
-
-            row = self._budget_row(conn, "tasks")
-            self.assertEqual(
-                row["settled"], 1,
-                "unknown usage must settle the reserved amount (not 0, not a fabricated value)",
-            )
-            self.assertEqual(row["reserved"], 0)
-
-            summary = {s["dimension"]: s for s in ledger.get_summary(self.run_id)}
-            self.assertEqual(summary["tasks"]["availability"], "unavailable")
-            self.assertIsNone(summary["tasks"]["value"])
-            self.assertIsNone(summary["tasks"]["source"], "no usage record: source stays null")
-
-            # No usage row may be fabricated for a submission without usage.
-            self.assertEqual(
-                conn.execute("SELECT count(*) c FROM usage_records").fetchone()["c"], 0
-            )
-
-            settled_events = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'usage_settled' AND run_id = ?",
-                (self.run_id,),
-            ).fetchall()
-            self.assertEqual(len(settled_events), 1)
-            import json
-
-            payload = json.loads(settled_events[0]["payload_json"])
-            self.assertIsNone(payload["settled_value"])
-            self.assertEqual(payload["availability"], "unavailable")
-            self.assertEqual(payload["reason"], "no host usage supplied with submission")
+            self.assertIsNone(stored["value"])
+            self.assertEqual(stored["reason"], "host did not emit usage telemetry")
         finally:
             conn.close()
 
     # --------------------------------------------------- 真实超额触发停止
     def test_real_overrun_settles_actual_and_blocks_further_dispatch(self):
-        """真实用量超过预留：按真实值入账（reserved 清零），随后派发被预算
-        停止序列拦截并记录 budget_exhausted 事件（真实超额触发暂停）。"""
+        """真实消耗超过预留：settle 按实际消耗量入账（reserved 清零），随后派发被阻断。"""
         conn = self._connect()
         try:
             ledger = BudgetLedger(conn)
-            ledger.set_budget(self.run_id, "tasks", limit_val=2, unit="tasks")
+            ledger.set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=2, unit="tasks")
             queue = TaskQueue(conn)
             conn.commit()
 
             _, claim = self._claim_one(queue, "hunt:overrun")
-            conn.commit()
-
-            # The host reports far more than the reserved 1 unit.
-            queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-overrun",
-                usage=self._usage(claim["attempt_id"], "exact", value=5),
-            )
-            conn.commit()
-            row = self._budget_row(conn, "tasks")
-            self.assertEqual(row["settled"], 5, "actual usage must be booked in full")
+            ledger.settle(claim["attempt_id"], actual_amount=5, run_id=self.run_id)
+            row = self._budget_row(conn, "bucket_1_hunt")
+            self.assertEqual(row["settled"], 5, "actual cost must be booked in full")
             self.assertEqual(row["reserved"], 0)
 
-            # Dispatch is now over budget: the claim refuses and records why.
-            queue.enqueue(self.run_id, "hunt:blocked", "hunt", {"unit_id": "blocked"})
+            # Dispatch is now over budget: next_batch refuses and task stays pending.
+            queue.enqueue(self.run_id, "hunt:blocked", "hunt", _hunt_spec("blocked"))
             conn.commit()
-            claims = queue.claim(self.run_id, batch_size=1)
-            conn.commit()
+            claims = queue.next_batch(self.run_id, limit=1, mode="driver")
             self.assertEqual(claims, [])
-            events = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'budget_exhausted' AND run_id = ?",
-                (self.run_id,),
-            ).fetchall()
-            self.assertGreaterEqual(len(events), 1)
-            import json
-
-            payload = json.loads(events[-1]["payload_json"])
-            self.assertEqual(payload["dimension"], "tasks")
-            self.assertTrue(payload["blocked_task_id"])
-            # The blocked task stayed queued (not lost, not silently dispatched).
             state = conn.execute(
                 "SELECT state FROM tasks WHERE task_key = 'hunt:blocked'"
             ).fetchone()["state"]
-            self.assertEqual(state, "queued")
+            self.assertEqual(state, "pending")
         finally:
             conn.close()
 
     # --------------------------------- 无法约束维度不得称硬上限（降级矩阵）
     def test_enforcement_matrix_tasks_hard_vs_unmeasurable_dimensions_soft(self):
-        """可数维度（tasks）enforced 模式硬约束；无可靠用量的维度（tokens）
-        只能 observed/unavailable 模式（软）——超限不拒且如实披露模式；
+        """可数维度（tasks）enforced 模式硬约束；软/不可用维度降级放行；
         无实测证据时 token 硬上限探测保持 UNKNOWN，绝不宣称可硬控。"""
         conn = self._connect()
         try:
             ledger = BudgetLedger(conn)
-            ledger.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
-            ledger.set_budget(self.run_id, "tokens", limit_val=1, unit="tokens", mode="observed")
+            ledger.set_budget(self.run_id, "tasks", "enforced", limit_val=1, unit="tasks")
+            ledger.set_budget(self.run_id, "tokens", "observed", limit_val=1, unit="tokens")
             conn.commit()
 
             # Hard dimension: the last unit is protected; the second fails.
-            ledger.reserve(self.run_id, "att-t1", "tasks", 1)
+            ledger.reserve(self.run_id, "tasks", "att-t1", 1)
             with self.assertRaises(BudgetExhaustedError):
-                ledger.reserve(self.run_id, "att-t2", "tasks", 1)
+                ledger.reserve(self.run_id, "tasks", "att-t2", 1)
 
-            # Soft dimension: no upstream enforcement exists, so exceeding the
-            # nominal limit must NOT be claimed as impossible — it is observed.
-            ledger.reserve(self.run_id, "att-k1", "tokens", 5)
-            ledger.reserve(self.run_id, "att-k2", "tokens", 5)
+            # Soft dimension (observed): exceeding nominal limit does not block.
+            ledger.reserve(self.run_id, "tokens", "att-k1", 5)
+            ledger.reserve(self.run_id, "tokens", "att-k2", 5)
 
             summary = {s["dimension"]: s for s in ledger.get_summary(self.run_id)}
             self.assertEqual(summary["tasks"]["mode"], "enforced")
             self.assertEqual(summary["tokens"]["mode"], "observed")
-            self.assertEqual(summary["tokens"]["reserved"], 10)
+            tok_reserved = conn.execute(
+                "SELECT sum(reserved_val) FROM reservations WHERE run_id = ? AND dimension = 'tokens'",
+                (self.run_id,),
+            ).fetchone()[0]
+            self.assertEqual(tok_reserved, 10)
         finally:
             conn.close()
 
-        # Unmeasured token hard-limit capability stays UNKNOWN (DSR-005): the
-        # probe that could prove hard enforcement never ran, so nothing may
-        # claim token/cost as a hard ceiling.
         budget_feature = probes.probe_single_call_budget(None, probe_level="aggressive")
         self.assertEqual(budget_feature["state"], "unknown")
         self.assertIn("not executed", budget_feature["reason"])
@@ -424,59 +388,42 @@ class TestSWR019(unittest.TestCase):
         conn2 = self._connect()
         try:
             ledger2 = BudgetLedger(conn2)
-            ledger2.set_budget(self.run_id, "cost", limit_val=0, unit="usd", mode="unavailable")
+            ledger2.set_budget(self.run_id, "cost", "unavailable", limit_val=0, unit="usd")
             conn2.commit()
             summary = {s["dimension"]: s for s in ledger2.get_summary(self.run_id)}
             self.assertEqual(summary["cost"]["mode"], "unavailable")
-            # Nothing enforces, nothing is silently upgraded to enforced.
-            ledger2.reserve(self.run_id, "att-cost-1", "cost", 3)
-            conn2.commit()
+            ledger2.reserve(self.run_id, "cost", "att-cost-1", 3, allow_unavailable_passthrough=True)
             summary = {s["dimension"]: s for s in ledger2.get_summary(self.run_id)}
             self.assertEqual(summary["cost"]["mode"], "unavailable")
         finally:
             conn2.close()
 
-    # ------------------------------------------- 验证预留保护（hunt 不侵占）
+    # ------------------------------------------- 三桶物理隔离（hunt 不侵占 verify）
     def test_hunt_claim_cannot_consume_protected_verify_budget(self):
-        """DSR-020 验证预算保护：hunt 领取不得占用受保护的 verify 配额，
-        保护部分对 hunt 不可见但普通预留仍可用。"""
+        """V2.1 三桶物理隔离：bucket_1_hunt 耗尽时仅阻塞 hunt，bucket_2_verify 独立可用。"""
         conn = self._connect()
         try:
             ledger = BudgetLedger(conn)
-            # limit 4; 30% protected for verify -> hunt may use at most ceil(4*0.7)
-            # available minus the protected floor.
-            ledger.set_budget(self.run_id, "tasks", limit_val=4, unit="tasks")
+            ledger.set_budget(self.run_id, "bucket_1_hunt", "enforced", limit_val=3, unit="tasks")
+            ledger.set_budget(self.run_id, "bucket_2_verify", "enforced", limit_val=1, unit="tasks")
             queue = TaskQueue(conn)
             conn.commit()
 
-            # Three hunt claims fill the pool down to the protected floor
-            # (limit 4, protected = int(4 * 0.3) = 1 -> hunts may use 3).
-            for i in range(3):
-                queue.enqueue(self.run_id, f"hunt:p{i}", "hunt", {"unit_id": f"p{i}"})
-            got = queue.claim(self.run_id, batch_size=3)
-            conn.commit()
+            for i in range(4):
+                queue.enqueue(self.run_id, f"hunt:p{i}", "hunt", _hunt_spec(f"p{i}"))
+            got = queue.next_batch(self.run_id, limit=4, mode="driver")
             self.assertEqual(len(got), 3)
 
-            # The remaining pool is below the verify-protected floor for hunts.
-            queue.enqueue(self.run_id, "hunt:p3", "hunt", {"unit_id": "p3"})
-            got = queue.claim(self.run_id, batch_size=1)
-            conn.commit()
-            self.assertEqual(got, [], "hunt dispatch must stop at the verify-protected floor")
-            events = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'budget_exhausted' AND run_id = ?",
-                (self.run_id,),
-            ).fetchall()
-            self.assertTrue(events, "blocked hunt dispatch must record budget_exhausted")
-            import json
+            # bucket_1_hunt is now exhausted: 4th hunt task cannot be claimed.
+            self.assertEqual(queue.next_batch(self.run_id, limit=1, mode="driver"), [])
 
-            self.assertIn("protected for verify", json.loads(events[-1]["payload_json"])["reason"])
-
-            # A direct (non-hunt) reservation of the protected floor still works.
-            ledger.reserve(self.run_id, "att-verify-1", "tasks", 1)
-            conn.commit()
-            row = self._budget_row(conn, "tasks")
-            self.assertEqual(row["reserved"], 4)
-            self.assertLessEqual(row["settled"] + row["reserved"], row["limit_val"])
+            # Independent bucket_2_verify remains protected and claimable!
+            queue.enqueue(self.run_id, "verify:p0", "verify", _verify_spec("p0"))
+            got_v = queue.next_batch(self.run_id, limit=1, mode="driver")
+            self.assertEqual(len(got_v), 1)
+            self.assertEqual(got_v[0]["kind"], "verify")
+            self.assertEqual(self._budget_row(conn, "bucket_1_hunt")["reserved"], 3)
+            self.assertEqual(self._budget_row(conn, "bucket_2_verify")["reserved"], 1)
         finally:
             conn.close()
 

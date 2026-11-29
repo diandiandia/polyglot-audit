@@ -7,20 +7,14 @@ exhaustion into quarantine.
 
 from __future__ import annotations
 
-import os
 import shutil
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from auditkit.contracts.errors import (
-    CorruptRunError,
-    StaleAttemptError,
-)
+from auditkit.contracts.errors import CorruptRunError
 from auditkit.ledger.artifacts import ArtifactManager
 from auditkit.ledger.db import get_db_connection, init_database
-from auditkit.ledger.event_store import EventStore
 from auditkit.ledger.task_queue import TaskQueue
 from auditkit.ledger.budget import BudgetLedger
 
@@ -45,7 +39,7 @@ class TestFaultInjection(unittest.TestCase):
         conn.execute(
             """
             INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES (?, 'snp-f01', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+            VALUES (?, 'snp-f01', 'active', '2.1', '2.1.0', '2.1.0', 'config.json', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
             """,
             (self.run_id,),
         )
@@ -56,7 +50,13 @@ class TestFaultInjection(unittest.TestCase):
         """DSR-019: Injected crash/exception before DB commit leaves no partial state."""
         conn = get_db_connection(self.db_path)
         tq = TaskQueue(conn)
-        tq.enqueue(self.run_id, "hunt:t1", "hunt", {"target": "auth.py"}, priority=10)
+        tq.enqueue(
+            self.run_id,
+            "hunt:t1",
+            "hunt",
+            {"schema_version": "2.1", "task_kind": "hunt", "snapshot_id": "snp-f01", "unit": {"unit_id": "t1", "ranges": []}},
+            priority=10,
+        )
 
         # Simulate a crash inside a transactional block
         try:
@@ -82,7 +82,7 @@ class TestFaultInjection(unittest.TestCase):
         # Record artifact metadata in DB
         rel_path = "evidence/trace_01.json"
         content = b'{"sample": "data"}'
-        receipt = am.publish_artifact(self.run_id, "evidence", rel_path, content)
+        am.publish_artifact(self.run_id, "evidence", rel_path, content)
 
         # Physically delete the file on disk
         target_file = self.run_dir / rel_path
@@ -99,15 +99,15 @@ class TestFaultInjection(unittest.TestCase):
         """DSR-064: When host process cannot confirm termination, budget is retained."""
         conn = get_db_connection(self.db_path)
         budget = BudgetLedger(conn)
-        budget.set_budget(self.run_id, "tasks", 5, "tasks", "enforced")
+        budget.set_budget(self.run_id, "bucket_1_hunt", "enforced", 5, "tasks")
 
         # Reserve budget (reserve() returns None; state lives in budget_dimensions)
-        budget.reserve(self.run_id, "attempt-x1", "tasks", 2)
+        budget.reserve(self.run_id, "bucket_1_hunt", "attempt-x1", 2)
 
-        # Unconfirmed termination: do NOT release/release the reservation, retain as quarantined
+        # Unconfirmed termination: do NOT release the reservation, retain as reserved
         summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}
-        self.assertEqual(summary["tasks"]["reserved"], 2, "uncconfirmed termination must retain the reservation")
-        self.assertEqual(summary["tasks"]["settled"], 0)
+        self.assertEqual(summary["bucket_1_hunt"]["reserved"], 2, "unconfirmed termination must retain the reservation")
+        self.assertEqual(summary["bucket_1_hunt"]["settled"], 0)
 
         conn.close()
 

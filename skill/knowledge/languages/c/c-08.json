@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_08",
-      "pattern": "access\\(.*W_OK\\)",
+      "pattern": "\\baccess\\s*\\([^,\\n]+,\\s*W_OK\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-08"
+      "card_id": "c-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

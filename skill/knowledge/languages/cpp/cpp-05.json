@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_05",
-      "pattern": "static_cast<Derived\\*>",
+      "pattern": "\\bstatic_cast<\\s*\\w+\\s*\\*>",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-05"
+      "card_id": "cpp-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

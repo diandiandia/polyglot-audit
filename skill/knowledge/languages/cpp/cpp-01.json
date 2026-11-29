@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_01",
-      "pattern": "std::string_view.*std::string\\(",
+      "pattern": "\\bstd::string_view\\b[^=\\n]*=\\s*(?:std::)?string\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-01"
+      "card_id": "cpp-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -67,17 +67,17 @@ class TestSWR001(unittest.TestCase):
     def _audit_config(self, target: Path) -> dict:
         """A fully-conditions-satisfied audit config (explicit scope+budgets)."""
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.temp_dir / "run"),
             "report_language": "en",
-            "profile": "quick",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": []},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 10, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 10,
+                "bucket_2_verify": 5,
+                "bucket_3_escalate": 2,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,

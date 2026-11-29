@@ -30,17 +30,24 @@ import json
 import unittest
 from pathlib import Path
 
-from auditkit.contracts.errors import InvalidInputError, UnsupportedSchemaError
-from auditkit.contracts.schema_validator import SchemaValidator
+from auditkit.contracts.errors import SchemaLoadError, ValidationRejected
+from auditkit.contracts.schema_validator import AUTHORITATIVE_SCHEMA_NAMES, SchemaValidator
 from auditkit.contracts.semantic_validator import SemanticValidator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS_DIR = REPO_ROOT / "skill" / "schemas"
 
 
+def _err_text(exc: BaseException) -> str:
+    msgs = [str(exc)]
+    for v in (getattr(exc, "details", None) or {}).get("violations", []) or []:
+        msgs.append(f"{v.get('path', '')}: {v.get('message', '')}")
+    return " | ".join(msgs)
+
+
 def _candidate_document():
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "candidate_id": "cand-1",
         "issue": "py-01",
         "source": {
@@ -49,11 +56,11 @@ def _candidate_document():
         },
         "sink": {
             "path": "app/storage/state.py", "line": 10,
-            "symbol": "restore_state", "kind": "deserialization",
+            "symbol": "restore_state", "kind": "deserialization", "effect": "rce",
         },
         "steps": [
-            {"path": "app/handlers/upload.py", "line": 8, "role": "source"},
-            {"path": "app/storage/state.py", "line": 10, "role": "sink"},
+            {"path": "app/handlers/upload.py", "line": 8, "role": "source", "note": "s"},
+            {"path": "app/storage/state.py", "line": 10, "role": "sink", "note": "k"},
         ],
         "guard_analysis": "no validation",
         "impact_claim": "rce",
@@ -67,7 +74,10 @@ class TestSWR025(unittest.TestCase):
     # -- versioned schemas ----------------------------------------------------
     def test_every_production_schema_is_versioned_and_declared(self):
         schema_files = sorted(SCHEMAS_DIR.glob("*.schema.json"))
-        self.assertGreaterEqual(len(schema_files), 20)
+        self.assertEqual(
+            {p.name.replace(".schema.json", "") for p in schema_files},
+            set(AUTHORITATIVE_SCHEMA_NAMES),
+        )
         for path in schema_files:
             schema = json.loads(path.read_text(encoding="utf-8"))
             self.assertIn("$schema", schema, path.name)
@@ -75,19 +85,35 @@ class TestSWR025(unittest.TestCase):
             self.assertTrue(schema["$id"].endswith(path.name), path.name)
 
     def test_data_contracts_pin_schema_version_const(self):
-        """The contract version is pinned, not just declared."""
-        for name in ("candidate", "finding", "rating", "anchor", "connection"):
+        """The contract version is pinned to 2.1 across the 8 authoritative schemas."""
+        for name in AUTHORITATIVE_SCHEMA_NAMES:
             schema = json.loads((SCHEMAS_DIR / f"{name}.schema.json").read_text(encoding="utf-8"))
-            version_schema = schema.get("properties", {}).get("schema_version", {})
+            if "oneOf" in schema:
+                for idx, variant in enumerate(schema["oneOf"]):
+                    target = variant
+                    if "$ref" in target and target["$ref"].startswith("#/$defs/"):
+                        target = schema["$defs"][target["$ref"].split("/")[-1]]
+                    self.assertEqual(
+                        target.get("properties", {}).get("schema_version", {}).get("const"),
+                        "2.1",
+                        f"{name}.schema.json oneOf[{idx}] must pin schema_version to 2.1",
+                    )
+            else:
+                version_schema = schema.get("properties", {}).get("schema_version", {})
+                self.assertEqual(
+                    version_schema.get("const"), "2.1",
+                    f"{name}.schema.json must pin schema_version to 2.1",
+                )
+        wr = json.loads((SCHEMAS_DIR / "worker_result.schema.json").read_text(encoding="utf-8"))
+        for sub in ("candidate", "connection", "guard", "frontier", "sink_probe"):
             self.assertEqual(
-                version_schema.get("const"), "1.0",
-                f"{name}.schema.json must pin schema_version to 1.0",
+                wr["$defs"][sub]["properties"]["schema_version"].get("const"), "2.1",
+                f"worker_result.$defs.{sub} must pin schema_version to 2.1",
             )
 
     def _candidate_validator(self):
-        return SchemaValidator(
-            json.loads((SCHEMAS_DIR / "candidate.schema.json").read_text(encoding="utf-8"))
-        )
+        wr = json.loads((SCHEMAS_DIR / "worker_result.schema.json").read_text(encoding="utf-8"))
+        return SchemaValidator({"$defs": wr["$defs"], **wr["$defs"]["candidate"]})
 
     # -- type counterexamples with field paths --------------------------------
     def test_type_counterexamples_fail_with_field_path(self):
@@ -97,20 +123,20 @@ class TestSWR025(unittest.TestCase):
         base["source"]["line"] = "eight"  # string where integer required
         errors = validator.validate(base)
         self.assertTrue(errors)
-        self.assertIn("#/source/line", [e.path for e in errors])
+        self.assertIn("$.source.line", [e.path for e in errors])
         self.assertIn("type", [e.keyword for e in errors])
 
         nested_list = _candidate_document()
         nested_list["provenance"] = {"hunt_tasks": "task-1"}  # not an array
         errors2 = validator.validate(nested_list)
         self.assertTrue(errors2)
-        self.assertIn("#/provenance/hunt_tasks", [e.path for e in errors2])
+        self.assertIn("$.provenance.hunt_tasks", [e.path for e in errors2])
 
         wrong_top = _candidate_document()
         wrong_top["steps"] = {"0": "step"}  # object where array required
         errors3 = validator.validate(wrong_top)
         self.assertTrue(errors3)
-        self.assertIn("#/steps", [e.path for e in errors3])
+        self.assertIn("$.steps", [e.path for e in errors3])
 
     def test_boolean_is_not_an_integer(self):
         validator = self._candidate_validator()
@@ -118,7 +144,7 @@ class TestSWR025(unittest.TestCase):
         doc["source"]["line"] = True  # bool is an int subclass in Python
         errors = validator.validate(doc)
         self.assertTrue(
-            any(e.path == "#/source/line" and e.keyword == "type" for e in errors),
+            any(e.path == "$.source.line" and e.keyword == "type" for e in errors),
             [(e.path, e.keyword) for e in errors],
         )
 
@@ -158,23 +184,23 @@ class TestSWR025(unittest.TestCase):
     def test_conditional_verdict_fields_fail_on_semantic_side(self):
         """Conditional requirements (verdict -> fields) are enforced."""
         validator = SemanticValidator()
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             validator.validate_finding({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "finding_id": "F-1",
                 "verdict": "needs_validation",
                 "evidence_level": "E1",
                 # missing blockers + validation_plan
             })
-        self.assertIn("blockers", str(ctx.exception))
-        with self.assertRaises(InvalidInputError) as ctx2:
+        self.assertIn("blockers", _err_text(ctx.exception))
+        with self.assertRaises(ValidationRejected) as ctx2:
             validator.validate_finding({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "finding_id": "F-2",
                 "verdict": "rejected",
                 "evidence_level": "E1",
             })
-        self.assertIn("counter_evidence", str(ctx2.exception))
+        self.assertIn("counter_evidence", _err_text(ctx2.exception))
 
     # -- additionalProperties counterexamples ----------------------------------
     def test_additional_property_counterexamples_fail_at_key_path(self):
@@ -183,13 +209,13 @@ class TestSWR025(unittest.TestCase):
         doc["remediation_hint"] = "trust me, it is fine"  # not in the contract
         errors = validator.validate(doc)
         self.assertTrue(errors)
-        self.assertIn("#/remediation_hint", [e.path for e in errors])
+        self.assertIn("$.remediation_hint", [e.path for e in errors])
         self.assertIn("additionalProperties", [e.keyword for e in errors])
 
         nested_extra = _candidate_document()
         nested_extra["source"]["bypass"] = True
         errors2 = validator.validate(nested_extra)
-        self.assertIn("#/source/bypass", [e.path for e in errors2])
+        self.assertIn("$.source.bypass", [e.path for e in errors2])
 
     # -- limit counterexamples --------------------------------------------------
     def test_limit_counterexamples_fail_with_keyword_and_path(self):
@@ -210,15 +236,15 @@ class TestSWR025(unittest.TestCase):
         doc = {"id": "toolongidentifier", "tags": [], "score": 1, "name": "abc"}
         errors = validator.validate(doc)
         self.assertIn("maxLength", [e.keyword for e in errors])
-        self.assertIn("#/id", [e.path for e in errors])
+        self.assertIn("$.id", [e.path for e in errors])
         self.assertIn("minItems", [e.keyword for e in errors])
-        self.assertIn("#/tags", [e.path for e in errors])
+        self.assertIn("$.tags", [e.path for e in errors])
 
         doc2 = {"id": "ok", "tags": ["a", "b", "c"], "score": 5, "name": "abc"}
         errors2 = validator.validate(doc2)
         self.assertIn("maxItems", [e.keyword for e in errors2])
         self.assertIn("maximum", [e.keyword for e in errors2])
-        self.assertIn("#/score", [e.path for e in errors2])
+        self.assertIn("$.score", [e.path for e in errors2])
 
         doc3 = {"id": "ok", "tags": ["a"], "score": 0, "name": "UPPER"}
         errors3 = validator.validate(doc3)
@@ -242,9 +268,9 @@ class TestSWR025(unittest.TestCase):
                 "calculated_severity": "High", "calculated_urgency": "P1",
                 "final_severity": "High", "final_urgency": "P1",
             }
-            with self.assertRaises(InvalidInputError) as ctx:
+            with self.assertRaises(ValidationRejected) as ctx:
                 validator.validate_rating(rating, is_confirmed=True)
-            self.assertIn("rating.impact", str(ctx.exception))
+            self.assertIn("rating.impact", _err_text(ctx.exception))
 
     # -- unknown keywords fail closed -------------------------------------------
     def test_unknown_schema_keyword_fails_at_construction(self):
@@ -253,7 +279,7 @@ class TestSWR025(unittest.TestCase):
                 "type": "object",
                 "properties": {"a": {"type": "string", keyword: True}},
             }
-            with self.assertRaises(UnsupportedSchemaError) as ctx:
+            with self.assertRaises(SchemaLoadError) as ctx:
                 SchemaValidator(schema)
             self.assertIn(keyword, str(ctx.exception))
 
@@ -264,20 +290,20 @@ class TestSWR025(unittest.TestCase):
                 "child": {"type": "object", "unevaluatedProperties": False},
             },
         }
-        with self.assertRaises(UnsupportedSchemaError) as ctx:
+        with self.assertRaises(SchemaLoadError) as ctx:
             SchemaValidator(schema)
         details = getattr(ctx.exception, "details", None) or {}
         self.assertIn("unevaluatedProperties", str(details) + str(ctx.exception))
         self.assertIn("child", str(details) + str(ctx.exception))
 
     def test_only_local_refs_are_supported(self):
-        """Non-local $ref fails closed (resolution happens at validate time)."""
-        validator = SchemaValidator({"$ref": "https://elsewhere.invalid/schema.json"})
-        with self.assertRaises(UnsupportedSchemaError) as ctx:
+        """Non-local or dangling $ref fails closed at construction/resolution."""
+        with self.assertRaises(SchemaLoadError) as ctx:
+            validator = SchemaValidator({"$ref": "https://elsewhere.invalid/schema.json"})
             validator.validate({"a": 1})
-        self.assertIn("Only local references", str(ctx.exception))
-        dangling = SchemaValidator({"$ref": "#/does/not/exist"})
-        with self.assertRaises(UnsupportedSchemaError):
+        self.assertIn("external", str(ctx.exception).lower())
+        with self.assertRaises(SchemaLoadError):
+            dangling = SchemaValidator({"$ref": "#/does/not/exist"})
             dangling.validate({"a": 1})
 
     # -- no silent repair --------------------------------------------------------
@@ -294,13 +320,13 @@ class TestSWR025(unittest.TestCase):
         self.assertEqual(validator.schema, schema_snapshot, "schema must not be mutated")
         self.assertEqual(doc["source"]["line"], "eight")
 
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             validator.validate_or_raise(doc)
 
         # A verdict that cannot be interpreted is refused, not coerced.
-        with self.assertRaises(InvalidInputError):
+        with self.assertRaises(ValidationRejected):
             SemanticValidator().validate_finding({
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "finding_id": "F-9",
                 "verdict": "probably",
                 "evidence_level": "E2",
@@ -327,26 +353,26 @@ class TestSWR025(unittest.TestCase):
     def test_anchor_counterexamples_fail_with_field_position(self):
         validator = SemanticValidator(manifest=self.MANIFEST)
 
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             validator.validate_anchor(self._anchor(line_start=0))
-        self.assertIn("line_start", str(ctx.exception))
+        self.assertIn("line_start", _err_text(ctx.exception))
 
-        with self.assertRaises(InvalidInputError) as ctx2:
+        with self.assertRaises(ValidationRejected) as ctx2:
             validator.validate_anchor(self._anchor(line_start=20, line_end=10))
-        self.assertIn("line_end", str(ctx2.exception))
+        self.assertIn("line_end", _err_text(ctx2.exception))
 
-        with self.assertRaises(InvalidInputError) as ctx3:
+        with self.assertRaises(ValidationRejected) as ctx3:
             validator.validate_anchor(self._anchor(path="absent/file.py"))
-        self.assertIn("does not exist in snapshot manifest", str(ctx3.exception))
-        self.assertIn("absent/file.py", str(ctx3.exception))
+        self.assertIn("not found in snapshot manifest", _err_text(ctx3.exception))
+        self.assertIn("absent/file.py", _err_text(ctx3.exception))
 
-        with self.assertRaises(InvalidInputError) as ctx4:
+        with self.assertRaises(ValidationRejected) as ctx4:
             validator.validate_anchor(self._anchor(file_sha256="c" * 64))
-        self.assertIn("mismatch", str(ctx4.exception))
+        self.assertIn("sha256", _err_text(ctx4.exception).lower())
 
-        with self.assertRaises(InvalidInputError) as ctx5:
+        with self.assertRaises(ValidationRejected) as ctx5:
             validator.validate_anchor(self._anchor(line_end=41))
-        self.assertIn("exceeds file line count", str(ctx5.exception))
+        self.assertIn("exceeds file line_count", _err_text(ctx5.exception))
 
     def test_valid_anchor_passes_and_cross_run_refs_fail_located(self):
         validator = SemanticValidator(
@@ -354,14 +380,14 @@ class TestSWR025(unittest.TestCase):
         )
         validator.validate_anchor(self._anchor())  # must not raise
 
-        with self.assertRaises(InvalidInputError) as ctx:
+        with self.assertRaises(ValidationRejected) as ctx:
             validator.validate_run_references(
                 {"finding_id": "F-1", "run_id": "run-old"}, path="finding"
             )
-        self.assertIn("run-old", str(ctx.exception))
-        self.assertIn("finding.run_id", str(ctx.exception))
-        details = getattr(ctx.exception, "details", None) or {}
-        self.assertEqual(details.get("path"), "finding.run_id")
+        self.assertIn("run-old", _err_text(ctx.exception))
+        self.assertIn("finding.run_id", _err_text(ctx.exception))
+        violations = (getattr(ctx.exception, "details", None) or {}).get("violations") or []
+        self.assertTrue(violations and violations[0].get("path") == "finding.run_id")
 
     def test_semantic_validator_without_manifest_checks_bounds_only(self):
         validator = SemanticValidator()

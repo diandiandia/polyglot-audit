@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_06",
-      "pattern": "UserDefaults\\.standard\\.set\\(secretToken",
+      "pattern": "\\bUserDefaults\\.standard\\.set\\s*\\([^,\\n]+,\\s*forKey:",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-06"
+      "card_id": "swift-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

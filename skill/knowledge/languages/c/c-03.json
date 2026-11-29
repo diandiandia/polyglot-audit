@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_03",
-      "pattern": "free\\(ptr\\)",
+      "pattern": "\\bfree\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)\\s*;(?:(?!\\1\\s*=\\s*NULL)[^\\n])*\\bfree\\s*\\(\\s*\\1\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-03"
+      "card_id": "c-03",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

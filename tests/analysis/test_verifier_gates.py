@@ -82,16 +82,48 @@ class TestE2AttemptGate(unittest.TestCase):
             finding["provenance"]["verify_attempt_id"], "attempt-verify-1"
         )
 
-    def test_legacy_callers_without_gate_still_work(self):
-        """Back-compat: without the gate, missing attempt id is still accepted
-        until app/service.py wiring lands (documented TODO)."""
+    def test_v21_default_gate_requires_verify_attempt_id(self):
+        """SWR21-020: V2.1 Verifier enforces verify_attempt_id by default."""
         verifier = Verifier()
-        finding = verifier.create_finding_from_candidate(
-            _candidate(), "confirmed", "t-v1", impact=4, exploitability=4,
-            impact_why="Unauthenticated query execution on attacker data",
-            exploitability_why="HTTP parameter reaches the sink unchecked",
-        )
-        self.assertEqual(finding["verdict"], "confirmed")
+        with self.assertRaises(InvalidInputError):
+            verifier.create_finding_from_candidate(
+                _candidate(), "confirmed", "t-v1", impact=4, exploitability=4,
+                impact_why="Unauthenticated query execution on attacker data",
+                exploitability_why="HTTP parameter reaches the sink unchecked",
+            )
+
+    def test_adjudicate_soft_caps_and_external_promotion(self):
+        verifier = Verifier()
+        many_hops_cand = dict(_candidate())
+        many_hops_cand["steps"] = [
+            {"path": "app.py", "line": i + 1, "role": "hop", "note": f"h{i}"}
+            for i in range(10)
+        ]
+        res = verifier.adjudicate({
+            "candidate": many_hops_cand,
+            "verdict": "confirmed",
+            "verify_attempt_id": "att-v1",
+            "impact_why": "x",
+            "exploitability_why": "y",
+            "soft_caps": {"max_hops": 4},
+        })
+        self.assertEqual(res["finding"]["verdict"], "needs_validation")
+        self.assertIn("soft_cap_truncated", res["finding"]["blockers"])
+        self.assertEqual(res["gaps"][0]["gap_kind"], "soft_cap_truncated")
+
+        promoted = verifier.adjudicate({
+            "finding": res["finding"],
+            "external_adjudication": {
+                "verdict": "confirmed",
+                "impact": 4,
+                "exploitability": 4,
+                "impact_why": "Confirmed via external trace",
+                "exploitability_why": "Directly reachable without auth",
+            },
+            "verify_attempt_id": "att-adj-99",
+        })
+        self.assertEqual(promoted["finding"]["verdict"], "confirmed")
+        self.assertEqual(promoted["finding"]["evidence_level"], "E2")
 
 
 class TestSecondOpinionGate(unittest.TestCase):
@@ -170,13 +202,16 @@ class TestFactorReasonDemotion(unittest.TestCase):
         )
         self.assertEqual(finding["verdict"], "needs_validation")
         self.assertEqual(finding["evidence_level"], "E1")
-        self.assertIn(
-            "missing rating factor reason: impact_why", finding["blockers"]
-        )
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("impact_why", finding["validation_plan"])
         self.assertNotIn("factor_reasons", finding["rating"])
         self.assertNotIn("calculated_urgency", finding["rating"])
         self.assertNotIn("final_urgency", finding["rating"])
-        self.assertEqual(finding["demoted_from"]["claimed_verdict"], "confirmed")
+        self.assertTrue(any(
+            t["from_level"] == "E2" and t["to_level"] == "E1"
+            for t in finding["evidence_history"]
+        ), finding.get("evidence_history"))
         # The observed trace is carried into the pending item, not fabricated.
         self.assertEqual(finding["steps"], _candidate()["steps"])
         # A demoted pending item must satisfy the finding contract.
@@ -184,19 +219,19 @@ class TestFactorReasonDemotion(unittest.TestCase):
         SemanticValidator().validate_finding(finding)
 
     def test_confirmed_without_exploitability_why_demotes(self):
-        verifier = Verifier()
+        verifier = Verifier(enforce_attempt_gate=False)
         finding = verifier.create_finding_from_candidate(
             _candidate(), "confirmed", "t-v1", impact=3, exploitability=3,
             impact_why="Session data overwritten on the host",
         )
         self.assertEqual(finding["verdict"], "needs_validation")
-        self.assertIn(
-            "missing rating factor reason: exploitability_why", finding["blockers"]
-        )
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("exploitability_why", finding["validation_plan"])
 
     def test_confirmed_without_steps_demotes_with_trace_blocker(self):
         """SWR-009: E2 requires per-hop evidence; no canned trace is built."""
-        verifier = Verifier()
+        verifier = Verifier(enforce_attempt_gate=False)
         cand = _candidate()
         del cand["steps"]
         finding = verifier.create_finding_from_candidate(
@@ -204,29 +239,29 @@ class TestFactorReasonDemotion(unittest.TestCase):
             impact_why="observed impact", exploitability_why="observed reach",
         )
         self.assertEqual(finding["verdict"], "needs_validation")
-        self.assertTrue(
-            any("per-hop trace steps" in b for b in finding["blockers"])
-        )
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("per-hop trace steps", finding["validation_plan"])
 
     def test_blank_reasons_are_treated_as_missing(self):
-        verifier = Verifier()
+        verifier = Verifier(enforce_attempt_gate=False)
         finding = verifier.create_finding_from_candidate(
             _candidate(), "confirmed", "t-v1", impact=2, exploitability=2,
             impact_why="   ", exploitability_why="",
         )
         self.assertEqual(finding["verdict"], "needs_validation")
-        self.assertIn("missing rating factor reason: impact_why", finding["blockers"])
-        self.assertIn("missing rating factor reason: exploitability_why", finding["blockers"])
+        self.assertIn("insufficient_evidence", finding["blockers"])
+        self.assertIn("missing rating factor reason: impact_why", finding["validation_plan"])
+        self.assertIn("exploitability_why", finding["validation_plan"])
 
     def test_declared_adjustment_on_demotion_is_recorded_not_silently_dropped(self):
-        verifier = Verifier()
+        verifier = Verifier(enforce_attempt_gate=False)
         finding = verifier.create_finding_from_candidate(
             _candidate(), "confirmed", "t-v1", impact=3, exploitability=3,
             adjustment={"operator": "op", "reason": "asset criticality", "direction": "up"},
         )
         self.assertEqual(finding["verdict"], "needs_validation")
-        self.assertTrue(
-            any("adjustment not applied" in b for b in finding["blockers"]),
+        self.assertIn(
+            "adjustment not applied", finding["validation_plan"],
             "a declared operator adjustment must be recorded as unapplied, "
             "never silently ignored (SR-011)",
         )
@@ -326,6 +361,7 @@ class TestBoundedVariantSearch(unittest.TestCase):
             _candidate(), "confirmed", "t-v1", impact=4, exploitability=4,
             impact_why="Unauthenticated query execution on attacker data",
             exploitability_why="HTTP parameter reaches the sink unchecked",
+            verify_attempt_id="att-v1",
         )
         self.assertEqual(finding["variants"], [])
 
@@ -349,6 +385,7 @@ class TestConfirmedObservationFields(unittest.TestCase):
             exploitability=3,
             impact_why="observed impact on the studied path",
             exploitability_why="observed reachability without a guard",
+            verify_attempt_id="att-v1",
         )
         base.update(kwargs)
         return Verifier().create_finding_from_candidate(

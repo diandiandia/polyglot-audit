@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_js_01",
-    "pattern": "target\\[key\\]\\s*=\\s*source\\[key\\]",
+    "pattern": "^(?!.*!==\\s*['\\\"]__proto__['\\\"]).*\\b\\w+\\s*\\[\\s*\\w+\\s*\\]\\s*=\\s*\\w+\\s*\\[\\s*\\w+\\s*\\]",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-01"
+    "card_id": "js-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_02",
-    "pattern": "eval\\(userCode\\)",
+    "pattern": "(?<![.\\w])\\beval\\s*\\(\\s*[A-Za-z_$]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-02"
+    "card_id": "js-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_03",
-    "pattern": "child_process\\.exec\\(`ping",
+    "pattern": "\\bchild_process\\.exec\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-03"
+    "card_id": "js-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_04",
-    "pattern": "element\\.innerHTML\\s*=\\s*userComment",
+    "pattern": "\\.innerHTML\\s*=",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-04"
+    "card_id": "js-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_05",
-    "pattern": "token\\s*==\\s*expectedToken",
+    "pattern": "\\bif\\s*\\(\\s*[A-Za-z_$]*(?:token|sig|secret|hash)\\w*\\s*==\\s*[A-Za-z_$]\\w*",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-05"
+    "card_id": "js-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_06",
-    "pattern": "fs\\.readFile\\(path\\.resolve\\(",
+    "pattern": "^(?!.*\\bpath\\.basename\\b).*\\bfs\\.readFile\\s*\\(\\s*path\\.resolve\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-06"
+    "card_id": "js-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_07",
-    "pattern": "\\^.*a-zA-Z.*exec",
+    "pattern": "/\\^?\\([^)]+\\)\\+?\\*\\$/?\\.exec\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-07"
+    "card_id": "js-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_08",
-    "pattern": "if\\s*\\(!checkAuth\\(req\\)\\)",
+    "pattern": "^(?!.*\\bawait\\b).*\\bif\\s*\\(\\s*!\\s*(?:check|verify|is)\\w*\\s*\\([^)\\n]*\\)\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-08"
+    "card_id": "js-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_09",
-    "pattern": "new\\s+Function\\('return\\s*'\\s*\\+\\s*rawJson\\)",
+    "pattern": "\\bnew\\s+Function\\s*\\(\\s*['\\\"]return\\s*['\\\"]\\s*\\+",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-09"
+    "card_id": "js-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_js_10",
-    "pattern": "Math\\.random\\(\\)\\.toString\\(36\\)",
+    "pattern": "\\bMath\\.random\\s*\\(\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "js-10"
+    "card_id": "js-10",
+    "status": "active"
   }
 ]

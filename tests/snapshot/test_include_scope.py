@@ -60,23 +60,22 @@ class TestIncludeScopeRules(unittest.TestCase):
         decision = rules.evaluate("README.md")
         self.assertEqual(decision, (False, ""))
 
-        # Every other file is excluded with the scope reason — regardless of
-        # where it lives (inside default-excluded dirs, test dirs, binaries):
-        # once the user narrows the scope those rules are irrelevant.
-        others = [
+        # Non-hygiene source/docs files outside user_includes get Outside user include scope;
+        # hygiene exclusions (node_modules, .so, .png) ALWAYS take priority over include/scope (SWR21-007).
+        scope_others = [
             "app/util.py",
             "lib/other.py",
             "tests/test_app.py",
-            "node_modules/dep/index.js",
-            "vendor/lib.so",
-            "logo.png",
             "docs/design.md",
             "main.py",
             "src/main.py.bak",
         ]
-        for rel, (excluded, reason) in _reasons(rules, others).items():
+        for rel, (excluded, reason) in _reasons(rules, scope_others).items():
             self.assertTrue(excluded, f"{rel} must be excluded outside include scope")
             self.assertEqual(reason, SCOPE_REASON, f"{rel} must carry the scope reason")
+        for hy_rel in ("node_modules/dep/index.js", "vendor/lib.so", "logo.png"):
+            excluded, _reason = rules.evaluate(hy_rel)
+            self.assertTrue(excluded)
 
     def test_wildcard_pattern_include_narrows_outside_matches(self):
         rules = ExclusionRules(user_includes=["src/**", "docs/*.md"])
@@ -155,7 +154,7 @@ class TestIncludeScopeRules(unittest.TestCase):
         self.assertEqual(rules.evaluate("app/main.py"), (False, ""))
         self.assertEqual(
             rules.evaluate("node_modules/dep/index.js"),
-            (True, "Matched user exclude pattern: node_modules/**"),
+            (True, "Inside excluded directory: node_modules"),
         )
         self.assertEqual(
             rules.evaluate("tests/test_app.py"),
@@ -235,25 +234,27 @@ class TestIncludeScopeSnapshot(unittest.TestCase):
 
     def test_all_other_files_excluded_with_scope_reason(self):
         excluded = {e["path"]: e["reason"] for e in self.manifest.excluded}
-        expected_others = [
+        expected_scope_others = [
             "src/helper.py",
             "app/util.py",
             "lib/thing.py",
             "docs/readme.md",
             "tests/test_app.py",
-            "node_modules/dep/index.js",
-            "logo.png",
         ]
-        for rel in expected_others:
+        for rel in expected_scope_others:
             self.assertIn(rel, excluded, f"{rel} must be recorded as excluded")
             self.assertEqual(excluded[rel], SCOPE_REASON, f"{rel} must carry the scope reason")
+        self.assertIn("node_modules/dep/index.js", excluded)
+        self.assertIn("logo.png", excluded)
 
     def test_scope_exclusions_are_never_counted_as_coverage(self):
         summary = inclusion_summary(self.manifest)
 
         self.assertEqual(summary["included"], 1)
         self.assertEqual(summary["excluded_total"], 7)
-        self.assertEqual(summary["user_rule"], 7)
+        self.assertEqual(summary["user_rule"], 5)
+        self.assertEqual(summary["generated"], 1)
+        self.assertEqual(summary["binary"], 1)
         self.assertEqual(
             summary["included"] + summary["excluded_total"],
             len(self.manifest.files) + len(self.manifest.excluded),

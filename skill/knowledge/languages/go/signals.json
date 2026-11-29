@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_go_01",
-    "pattern": "go\\s+func\\(\\)\\s*\\{\\s*m\\[key\\]",
+    "pattern": "\\bgo\\s+func\\s*\\([^)]*\\)\\s*\\{[^\\n]*\\b\\w+\\s*\\[[^\\]]+\\]\\s*=",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-01"
+    "card_id": "go-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_02",
-    "pattern": "valid,\\s*_\\s*:=\\s*verifyToken\\(token\\)",
+    "pattern": "\\b[A-Za-z_]\\w*\\s*,\\s*_\\s*:=\\s*(?:verify|check|validate)\\w*\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-02"
+    "card_id": "go-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_03",
-    "pattern": "req\\.Body\\.\\(string\\)",
+    "pattern": "^(?!.*\\b\\w+\\s*,\\s*\\w+\\s*:=).*\\b\\w+\\s*:=\\s*[\\w.]+\\.\\s*\\(\\s*(?:string|int\\w*|bool|\\[\\]byte)\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-03"
+    "card_id": "go-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_04",
-    "pattern": "shortIdx\\s*:=\\s*int16\\(idx\\)",
+    "pattern": "^(?!.*(?:if\\s+[\\w.]+\\s*[<>]|math\\.)).*\\b(?:int8|int16|uint8|uint16)\\s*\\(\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-04"
+    "card_id": "go-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_05",
-    "pattern": "io\\.ReadAll\\(req\\.Body\\)",
+    "pattern": "^(?!.*\\bio\\.LimitReader\\b).*\\bio\\.ReadAll\\s*\\(\\s*[\\w.]+Body\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-05"
+    "card_id": "go-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_06",
-    "pattern": "fmt\\.Sprintf\\(\\\"SELECT.*name\\s*=",
+    "pattern": "\\bfmt\\.Sprintf\\s*\\(\\s*\\\"[^\\\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\\\"]*%[sv]",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-06"
+    "card_id": "go-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_07",
-    "pattern": "filepath\\.Join\\(baseDir,\\s*userInput\\)",
+    "pattern": "^(?!.*\\b(?:filepath\\.Clean|filepath\\.Base|HasPrefix)\\b).*\\bfilepath\\.Join\\s*\\([^,\\n]+,\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-07"
+    "card_id": "go-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_08",
-    "pattern": "unsafe\\.String\\(",
+    "pattern": "\\bunsafe\\.(?:String|Slice)\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-08"
+    "card_id": "go-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_09",
-    "pattern": "InsecureSkipVerify:\\s*true",
+    "pattern": "\\bInsecureSkipVerify\\s*:\\s*true\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-09"
+    "card_id": "go-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_go_10",
-    "pattern": "json\\.Unmarshal\\(data,\\s*&adminObj\\)",
+    "pattern": "\\bjson\\.Unmarshal\\s*\\(\\s*[^,\\n]+,\\s*&\\s*[A-Za-z_]\\w*\\s*\\)",
     "kind": "sink",
     "strength": 3,
-    "card_id": "go-10"
+    "card_id": "go-10",
+    "status": "active"
   }
 ]

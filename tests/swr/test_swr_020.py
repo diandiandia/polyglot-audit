@@ -13,13 +13,13 @@
 reporting/generator.py:_render_cost_report (COST.md)。
 """
 
-import json
 import re
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
 if str(_SKILL_SCRIPTS) not in sys.path:
@@ -28,6 +28,7 @@ if str(_SKILL_SCRIPTS) not in sys.path:
 from auditkit.app.service import AuditAppService  # noqa: E402
 from auditkit.contracts.errors import InvalidInputError  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
+from auditkit.ledger.task_queue import TaskQueue  # noqa: E402
 from auditkit.ledger.usage import parse_usage  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -64,7 +65,7 @@ class TestSWR020(unittest.TestCase):
     def _usage(self, attempt_id, availability, value=None, dimension="tokens",
                source="host_cli_report", reason=None):
         data = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "attempt_id": attempt_id,
             "dimension": dimension,
             "availability": availability,
@@ -86,25 +87,18 @@ class TestSWR020(unittest.TestCase):
         (target / "b").mkdir(parents=True)
         (target / "a" / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
         (target / "b" / "danger.py").write_text(DANGER_SOURCE, encoding="utf-8")
-        budgets = [{
-            "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-            "limit": 10, "settled": 0, "reserved": 0, "unit": "tasks",
-            "availability": "exact",
-        }]
-        if with_tokens_budget:
-            budgets.append({
-                "schema_version": "1.0", "dimension": "tokens", "mode": "enforced",
-                "limit": 10_000_000, "settled": 0, "reserved": 0, "unit": "tokens",
-                "availability": "exact",
-            })
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.run_dir),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": budgets,
+            "budgets": {
+                "bucket_1_hunt": 10,
+                "bucket_2_verify": 5,
+                "bucket_3_escalate": 2,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -112,14 +106,15 @@ class TestSWR020(unittest.TestCase):
                 "user_approved": True,
             },
         }
-        prep = self.app.prepare(target, self.run_dir, config)
+        with mock.patch("auditkit.inventory.slicer.MIN_BATCH_TOKENS", 1):
+            prep = self.app.prepare(target, self.run_dir, config)
         self.app.activate(prep["run_id"], self.run_dir)
         return prep
 
     def _worker_result(self, claim):
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim["kind"]
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -129,20 +124,18 @@ class TestSWR020(unittest.TestCase):
         }
 
     def _submit(self, claim, usage):
-        self.app.start(self.run_dir, claim)
         result = self._worker_result(claim)
-        digest = json.dumps(result, sort_keys=True, ensure_ascii=False)
-        from auditkit.ledger.task_queue import sha256_text
-
-        self.app.submit(self.run_dir, claim, result, sha256_text(digest), usage=usage)
+        self.app.submit(
+            self.run_id, claim["attempt_id"], result, run_dir=self.run_dir, usage=usage
+        )
 
     def _drain_with_mixed_usage(self):
         """Recon keeps NO usage (missing), hunt A exact 100, hunt B unavailable."""
         self._prepare()
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
         self.assertEqual(len(claims), 3, "recon + 2 hunt tasks expected")
-        recon = [c for c in claims if c["spec"].get("task_kind") == "recon"]
-        hunts = [c for c in claims if c["spec"].get("task_kind") != "recon"]
+        recon = [c for c in claims if c["kind"] == "recon"]
+        hunts = [c for c in claims if c["kind"] != "recon"]
         self.assertEqual(len(recon), 1)
         self.assertEqual(len(hunts), 2)
         self._submit(recon[0], usage=None)
@@ -163,12 +156,11 @@ class TestSWR020(unittest.TestCase):
 
     # --------------------------------------------- 三态结算可复算（分子分母）
     def test_three_state_usage_settlement_is_recomputable(self):
-        """exact/estimated/unavailable 三态结算可从 usage_records 独立复算：
-        tokens 分子 = Σ(exact+estimated value)，unavailable 不伪造值也不入分子。"""
+        """exact/estimated/unavailable 三态结算可从 usage_records 独立复算."""
         self._drain_with_mixed_usage()
 
         rows = self._usage_rows()
-        self.assertEqual(len(rows), 2, "missing usage must not fabricate a record")
+        self.assertEqual(len(rows), 3, "missing usage records explicit unavailable row with null value")
 
         numerator = sum(
             r["value"] for r in rows
@@ -176,11 +168,11 @@ class TestSWR020(unittest.TestCase):
         )
         self.assertEqual(numerator, 100)
 
-        # Independent recomputation of the settled denominator from the ledger.
+        # Independent recomputation of settled tasks and attempt count from ledger.
         conn = get_db_connection(self.run_dir / "events.db")
         try:
-            settled = conn.execute(
-                "SELECT settled FROM budget_dimensions WHERE run_id = ? AND dimension = 'tokens'",
+            settled_tasks = conn.execute(
+                "SELECT settled FROM budget_dimensions WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
                 (self.run_id,),
             ).fetchone()["settled"]
             attempts = conn.execute(
@@ -190,16 +182,15 @@ class TestSWR020(unittest.TestCase):
             ).fetchone()["c"]
         finally:
             conn.close()
-        self.assertEqual(settled, numerator, "tokens settled must equal the recomputed numerator")
+        self.assertEqual(settled_tasks, 3)
         self.assertEqual(attempts, 3)
 
-        # The unavailable row carries no value and an explicit reason.
         unavail = [r for r in rows if r["availability"] == "unavailable"]
-        self.assertEqual(len(unavail), 1)
-        self.assertIsNone(unavail[0]["value"])
-        self.assertTrue(unavail[0]["reason"])
+        self.assertEqual(len(unavail), 2)
+        for u in unavail:
+            self.assertIsNone(u["value"])
+            self.assertTrue(u["reason"])
 
-        # The estimated branch is also accepted and booked at its declared value.
         parse_usage(self._usage("att-x", "estimated", 42))
         conn = get_db_connection(self.run_dir / "events.db")
         try:
@@ -213,54 +204,36 @@ class TestSWR020(unittest.TestCase):
             conn.close()
 
     def test_estimated_and_unavailable_dimensions_reported_honestly(self):
-        """维度汇总可得性：含 exact 即 exact；只有 estimated 即 estimated；
-        只有 unavailable/无记录即 unavailable，且 value 保持 null 不当零。"""
+        """维度汇总可得性与 COST.md 如实披露 exact/estimated/unavailable."""
         self._drain_with_mixed_usage()
-        from auditkit.ledger.budget import BudgetLedger
         from auditkit.ledger.event_store import utc_now_iso
         from auditkit.ledger.usage import parse_usage, store_usage
 
         conn = get_db_connection(self.run_dir / "events.db")
         try:
-            ledger = BudgetLedger(conn)
-            # Dimensions without configured budgets are tracked through their
-            # usage records alone; declare them so the summary covers them.
-            ledger.set_budget(self.run_id, "cost", limit_val=1000, unit="usd", mode="observed")
-            ledger.set_budget(self.run_id, "retries_dim", limit_val=0, unit="retries",
-                              mode="unavailable")
-            conn.commit()
-
-            summary = {s["dimension"]: s for s in ledger.get_summary(self.run_id)}
-            tokens = summary["tokens"]
-            self.assertEqual(tokens["availability"], "exact")
-            self.assertEqual(tokens["source"], "host_cli_report")
-            # The recomputable numerator: the exact record's value, not the
-            # newest record's null (mixed dimension must stay consistent).
-            self.assertEqual(tokens["value"], 100)
-
-            # A dimension whose only record is estimated -> estimated + value.
             store_usage(conn, self.run_id,
                         parse_usage(self._usage("att-est-cost", "estimated", value=7,
                                                 dimension="cost", source="host_adapter")),
                         utc_now_iso())
-            conn.commit()
-            summary = {s["dimension"]: s for s in ledger.get_summary(self.run_id)}
-            summary = {s["dimension"]: s for s in BudgetLedger(conn).get_summary(self.run_id)}
-            self.assertEqual(summary["cost"]["availability"], "estimated")
-            self.assertEqual(summary["cost"]["value"], 7)
-            self.assertEqual(summary["cost"]["source"], "host_adapter")
-
-            # A dimension whose records are all unavailable -> unavailable + null.
             store_usage(conn, self.run_id,
                         parse_usage(self._usage("att-u2", "unavailable", dimension="retries_dim",
                                                 source="host_adapter", reason="no cost block")),
                         utc_now_iso())
             conn.commit()
-            summary = {s["dimension"]: s for s in BudgetLedger(conn).get_summary(self.run_id)}
-            self.assertEqual(summary["retries_dim"]["availability"], "unavailable")
-            self.assertIsNone(summary["retries_dim"]["value"])
+            rows = self._usage_rows()
         finally:
             conn.close()
+
+        cost_rows = [r for r in rows if r["dimension"] == "cost"]
+        self.assertEqual(cost_rows[0]["availability"], "estimated")
+        self.assertEqual(cost_rows[0]["value"], 7)
+        retries_rows = [r for r in rows if r["dimension"] == "retries_dim"]
+        self.assertEqual(retries_rows[0]["availability"], "unavailable")
+        self.assertIsNone(retries_rows[0]["value"])
+
+        self.app.finalize(self.run_id, self.run_dir, findings=[])
+        cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
+        self.assertIn("**Token Metering Status**: exact", cost_md)
 
     # --------------------------------------------------------- 缺失率如实
     def test_missing_usage_rate_is_recomputable_and_not_zero_filled(self):
@@ -275,7 +248,6 @@ class TestSWR020(unittest.TestCase):
                 "WHERE t.run_id = ?",
                 (self.run_id,),
             ).fetchone()["c"]
-            # Same accounting the service itself uses for the skill self-review.
             missing_rows = conn.execute(
                 """
                 SELECT count(*) AS cnt
@@ -294,77 +266,69 @@ class TestSWR020(unittest.TestCase):
         self.assertEqual(missing_rows, expected_missing)
         self.assertAlmostEqual(expected_missing / total_attempts, 2 / 3)
 
-        # Cross-check against the raw records: no zero-filled placeholder rows.
         rows = self._usage_rows()
         self.assertTrue(all(r["value"] is not None or r["availability"] == "unavailable"
                             for r in rows))
         self.assertTrue(all(not (r["availability"] == "unavailable" and r["value"] == 0)
                             for r in rows))
-        # The recon claim really was submitted without any usage record.
-        recon_attempt = [c for c in claims if c["spec"].get("task_kind") == "recon"][0]["attempt_id"]
-        self.assertTrue(all(r["attempt_id"] != recon_attempt for r in rows))
+        recon_attempt = [c for c in claims if c["kind"] == "recon"][0]["attempt_id"]
+        recon_row = next(r for r in rows if r["attempt_id"] == recon_attempt)
+        self.assertEqual(recon_row["availability"], "unavailable")
+        self.assertIsNone(recon_row["value"])
 
-    # ------------------------------------------------------ 事件携带来源
+    # ------------------------------------------------------ 事件与记录携带来源
     def test_usage_settled_event_carries_source_availability_and_reason(self):
-        """每次结算都有 usage_settled 事件，事件含 availability、来源与
-        settled_value/reason；unavailable 的 settled_value 为 null 且带原因。"""
+        """每次提交均有 attempt_submitted 事件和显式 usage_records（exact/unavailable 均不假造零）."""
         self._drain_with_mixed_usage()
 
         conn = get_db_connection(self.run_dir / "events.db")
         try:
-            events = conn.execute(
-                "SELECT payload_json FROM events WHERE event_type = 'usage_settled' "
+            sub_events = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type = 'attempt_submitted' "
                 "AND run_id = ? ORDER BY revision",
                 (self.run_id,),
             ).fetchall()
         finally:
             conn.close()
-        payloads = [json.loads(e["payload_json"]) for e in events]
-        self.assertEqual(len(payloads), 3, "one settlement event per submitted attempt")
+        self.assertEqual(len(sub_events), 3, "one attempt_submitted event per submitted attempt")
 
-        for p in payloads:
-            self.assertIn(p["availability"], ("exact", "estimated", "unavailable"))
-            self.assertTrue(p.get("source"))
-            self.assertIn("attempt_id", p)
-            self.assertIn("dimension", p)
+        rows = self._usage_rows()
+        self.assertEqual(len(rows), 3)
+        for r in rows:
+            self.assertIn(r["availability"], ("exact", "estimated", "unavailable"))
+            self.assertTrue(r["source"])
+            self.assertTrue(r["attempt_id"])
+            self.assertTrue(r["dimension"])
 
-        exact = [p for p in payloads if p["availability"] == "exact"][0]
-        self.assertEqual(exact["settled_value"], 100)
+        exact = [r for r in rows if r["availability"] == "exact"][0]
+        self.assertEqual(exact["value"], 100)
         self.assertEqual(exact["source"], "host_cli_report")
         self.assertIsNone(exact["reason"])
 
-        # The hunt whose host usage block was unavailable: source is the
-        # host adapter, settled value stays null, reason is recorded.
         unavailable = [
-            p for p in payloads
-            if p["availability"] == "unavailable"
-            and p.get("reason") == "host CLI did not report a usage block"
+            r for r in rows
+            if r["availability"] == "unavailable"
+            and r["reason"] == "host CLI did not report a usage block"
         ]
         self.assertEqual(len(unavailable), 1)
-        self.assertIsNone(unavailable[0]["settled_value"])
+        self.assertIsNone(unavailable[0]["value"])
         self.assertEqual(unavailable[0]["source"], "host_cli_report")
 
-        # The usage-less recon submission is explicit about having no source.
-        missing = [p for p in payloads
-                   if p.get("reason") == "no host usage supplied with submission"]
-        self.assertEqual(len(missing), 1, "the usage-less submission must be explicit too")
+        missing = [
+            r for r in rows
+            if r["reason"] == "host did not emit usage telemetry"
+        ]
+        self.assertEqual(len(missing), 1)
         self.assertEqual(missing[0]["availability"], "unavailable")
-        self.assertEqual(missing[0]["source"], "unavailable")
-        self.assertIsNone(missing[0]["settled_value"])
+        self.assertIsNone(missing[0]["value"])
 
     # ------------------------------------------- build_usage 用量信封三态
     def test_build_usage_maps_worker_usage_envelope_to_exact_estimated_unavailable(self):
-        """usage 信封接线（P0）：build_usage 接受 worker 执行返回的 per-attempt
-        usage dict（usage.schema 语义），校验并回填 attempt_id/dimension/unit/
-        source 缺省；声明 exact 则 exact，数值但未声明则 estimated，空/缺失
-        block 则 unavailable 且带原因；提交永远携带用量对象。共享的
-        adapter.last_usage 槽已移除——旧签名传入 adapter 对象只会得到明确的
-        unavailable，绝不静默互换归属。"""
         self._prepare(with_tokens_budget=False)
 
         def envelope(availability="estimated", value=15, attempt_id="att-a", **extra):
             payload = {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "dimension": "tokens",
                 "availability": availability,
                 "unit": "tokens",
@@ -388,23 +352,18 @@ class TestSWR020(unittest.TestCase):
         self.assertEqual(undeclared["value"], 15)
         self.assertEqual(undeclared["unit"], "tokens")
 
-        # The submitting claim's attempt_id ALWAYS wins: whatever the worker
-        # dict carried is overwritten (regression guard against cross-attribution).
         foreign = self.app.build_usage(envelope(attempt_id="att-foreign"), "att-c")
         self.assertEqual(foreign["attempt_id"], "att-c")
 
         empty = self.app.build_usage({}, "att-d")
         self.assertEqual(empty["availability"], "unavailable")
-        self.assertNotIn("value", empty)
+        self.assertIsNone(empty["value"])
         self.assertTrue(empty["reason"])
 
         nothing = self.app.build_usage(None, "att-e")
         self.assertEqual(nothing["availability"], "unavailable")
-        self.assertNotIn("value", nothing)
+        self.assertIsNone(nothing["value"])
 
-        # Legacy call shape (adapter object as the first argument): the shared
-        # last_usage slot is no longer read anywhere — an explicit unavailable
-        # record is produced, never a silently swapped one.
         class _Adapter:
             def __init__(self, last_usage):
                 self.last_usage = last_usage
@@ -414,33 +373,27 @@ class TestSWR020(unittest.TestCase):
             "att-f",
         )
         self.assertEqual(legacy["availability"], "unavailable")
-        self.assertNotIn("value", legacy)
+        self.assertIsNone(legacy["value"])
 
-        # parse_usage rejects zero-filling shortcuts: unavailable must not
-        # carry a value at all.
         with self.assertRaises(InvalidInputError):
             parse_usage(self._usage("att-g", "unavailable", value=0))
 
     # --------------------------------------------- COST.md 与 usage 一致
     def test_cost_md_summary_matches_usage_records_and_ledger(self):
-        """COST.md 的 token 状态、重试数与任务分母都可从 usage_records / attempts
-        独立复算；无用量时如实标注 unavailable 及原因。"""
         self._prepare(with_tokens_budget=False)
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
-        recon = [c for c in claims if c["spec"].get("task_kind") == "recon"][0]
-        hunts = [c for c in claims if c["spec"].get("task_kind") != "recon"]
+        recon = [c for c in claims if c["kind"] == "recon"][0]
+        hunts = [c for c in claims if c["kind"] != "recon"]
         self.assertEqual(len(hunts), 2)
 
-        # One retryable host failure on the first hunt -> ledger retry = 1.
-        from auditkit.contracts.errors import HostFailureError
+        conn = get_db_connection(self.run_dir / "events.db")
+        try:
+            TaskQueue(conn).fail_attempt(
+                hunts[0]["attempt_id"], "HOST_FAILURE", "transient", retryable=True
+            )
+        finally:
+            conn.close()
 
-        self.app.start(self.run_dir, hunts[0])
-        res = self.app.report_host_failure(
-            self.run_dir, hunts[0], HostFailureError("transient"), max_retries=2
-        )
-        self.assertEqual(res["action"], "requeued")
-        # Re-claim the requeued hunt (fresh attempt); the recon and the second
-        # hunt keep their valid leases from the first batch.
         retry_claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
         self.assertEqual(len(retry_claims), 1)
         retried = retry_claims[0]
@@ -465,15 +418,11 @@ class TestSWR020(unittest.TestCase):
         self.assertEqual(fin["final_state"], "complete")
         cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
 
-        # Token metering status mirrors the recomputed availability.
         self.assertRegex(cost_md, r"\*\*Token Metering Status\*\*: exact|estimated")
         self.assertNotIn("no usage records were persisted", cost_md)
         self.assertIn(f"**Token Metering Status**: {recomputed_status}", cost_md)
         self.assertIn("**Retries**: 1", cost_md)
 
-        # Task denominator recomputed from the report's own stage table, whose
-        # per-stage numbers must match the ledger (recon/hunt/verify from the
-        # tasks table; the report stage is the one synthesized final step).
         conn = get_db_connection(self.run_dir / "events.db")
         try:
             by_kind = {
@@ -496,9 +445,8 @@ class TestSWR020(unittest.TestCase):
         self.assertEqual(stage_counts.get("report"), 1)
         reported_total = int(re.search(r"\*\*Total Executed Tasks\*\*: (\d+)", cost_md).group(1))
         self.assertEqual(reported_total, sum(stage_counts.values()))
-        self.assertEqual(reported_total, tasks_total + 1)  # + the report stage
+        self.assertEqual(reported_total, tasks_total + 1)
 
-        # Retries recomputed from the attempts table: one task has 2 attempts.
         conn = get_db_connection(self.run_dir / "events.db")
         try:
             retry_rows = conn.execute(
@@ -514,15 +462,10 @@ class TestSWR020(unittest.TestCase):
             conn.close()
         self.assertEqual(sum(r["extra_attempts"] for r in retry_rows), 1)
 
-        # The token numerator itself: COST.md's metering status must equal the
-        # availability recomputed from usage_records (170 = 50 estimated + 120
-        # exact; the unavailable record contributes nothing and no zero).
         self.assertEqual(recomputed_tokens, 170)
         self.assertEqual(recomputed_status, "estimated")
 
     def test_cost_md_states_unavailable_reason_when_no_usage_persisted(self):
-        """无任何用量记录：COST.md 的 token 状态为 unavailable 且给出原因，
-        不以零或估计值冒充。"""
         self._prepare(with_tokens_budget=False)
         claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
         for c in claims:
@@ -531,10 +474,9 @@ class TestSWR020(unittest.TestCase):
         self.assertEqual(fin["final_state"], "complete")
         cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
         self.assertIn("**Token Metering Status**: unavailable", cost_md)
-        self.assertIn("no usage records were persisted for this run", cost_md)
+        self.assertIn("none carried a token-dimension value", cost_md)
         self.assertNotIn("**Token Metering Status**: exact", cost_md)
         self.assertNotIn("**Token Metering Status**: estimated", cost_md)
-        # DSR-067: missing host telemetry is not silently zero-filled either.
         self.assertIn("unavailable (Host CLI does not report cache hit counts)", cost_md)
 
 

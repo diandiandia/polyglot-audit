@@ -35,12 +35,13 @@ Behavioral rules (DSR-051):
 #
 
 from __future__ import annotations
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from auditkit.contracts.errors import InvalidInputError
-from auditkit.contracts.gates import GateCheck, GateResult
+from auditkit.contracts.gates import GATE_STATUSES, GateCheck
 
 # Evidence entry: either an inline dict or a path to a JSON evidence file.
 EvidenceEntry = Union[Dict[str, Any], str, Path, None]
@@ -48,6 +49,61 @@ EvidenceEntry = Union[Dict[str, Any], str, Path, None]
 VALID_ENTRY_STATUSES = ("pass", "fail", "unknown", "not_applicable")
 
 GATE_IDS = ("GATE-01", "GATE-02", "GATE-03", "GATE-04", "GATE-05", "GATE-06", "GATE-07")
+
+L1_L5_LAYERS = (
+    "L1_deterministic",
+    "L2_fault_recovery",
+    "L3_security_adversarial",
+    "L4_holdout_scale",
+    "L5_real_cli",
+)
+
+NON_CERTIFICATION_NOTICE = (
+    "门禁通过仅证明流程完整与账实自洽，不构成零漏洞证明或安全合规认证（gate pass != zero bugs）；"
+    "任何必需能力或验证层级未实测（unknown）时强制阻断对应支持声明。"
+)
+
+
+@dataclass
+class ReleaseGateVerdict:
+    """Release gate result structure for GATE-01..GATE-07 (compatible with GateVerdict dict shape)."""
+
+    gate_id: str
+    status: str
+    checks: List[GateCheck] = field(default_factory=list)
+    revision: int = 0
+    reason: Optional[str] = None
+    evidence_refs: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.gate_id not in GATE_IDS:
+            raise InvalidInputError(f"Unknown release gate '{self.gate_id}'; must be one of {list(GATE_IDS)}")
+        if self.status not in GATE_STATUSES:
+            raise InvalidInputError(
+                f"Gate '{self.gate_id}' has invalid status '{self.status}'; must be one of {list(GATE_STATUSES)}"
+            )
+        if self.status == "not_applicable" and not (self.reason or "").strip():
+            raise InvalidInputError(
+                f"Gate '{self.gate_id}' is not_applicable and must carry an explicit non-empty reason"
+            )
+        if not self.evidence_refs:
+            self.evidence_refs = [c.evidence_ref for c in self.checks if c.evidence_ref]
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {
+            "gate_id": self.gate_id,
+            "status": self.status,
+            "checks": [c.to_dict() for c in self.checks],
+            "revision": self.revision,
+        }
+        if self.reason:
+            d["reason"] = self.reason
+        if self.evidence_refs:
+            d["evidence_refs"] = list(self.evidence_refs)
+        return d
+
+
+GateResult = ReleaseGateVerdict
 
 GATE_DESCRIPTIONS: Dict[str, str] = {
     "GATE-01": "明确受支持的 Claude/Codex 版本，并在真实宿主验证结构化结果、配置加载、委派、只读/执行/网络和认证。",
@@ -297,20 +353,52 @@ class ReleaseGateEvaluator:
             combined = " — ".join(part for part in (reason, detail) if part) or res.status
             blocking.append(f"{res.gate_id}: {res.status} — {combined}")
 
-        release_allowed = not blocking
+        blocked_capabilities: List[str] = []
+        cap_matrix = (
+            (self._gate_evidence("GATE-01").get("capability_matrix"))
+            or self.evidence.get("capability_matrix")
+            or {}
+        )
+        for host, caps in sorted(cap_matrix.items()) if isinstance(cap_matrix, dict) else ():
+            if not isinstance(caps, dict):
+                blocked_capabilities.append(f"{host}:invalid")
+                continue
+            for cap, st in sorted(caps.items()):
+                st_s = str(st).lower()
+                if st_s not in ("verified", "pass", "enforced", "supported"):
+                    blocked_capabilities.append(f"{host}.{cap}={st_s}")
+
+        l1_l5_summary: Dict[str, Dict[str, Any]] = {}
+        l1_l5_input = self.evidence.get("l1_l5_layers")
+        if isinstance(l1_l5_input, dict):
+            for layer in L1_L5_LAYERS:
+                item = l1_l5_input.get(layer) or {"status": "unknown"}
+                st = str(item.get("status", "unknown")).lower()
+                l1_l5_summary[layer] = {
+                    "status": st if st in ("pass", "fail", "unknown") else "unknown",
+                    "summary": str(item.get("summary") or ""),
+                }
+                if l1_l5_summary[layer]["status"] != "pass":
+                    blocking.append(f"{layer}: {l1_l5_summary[layer]['status']} — 未验证层阻断支持声明")
+
+        release_allowed = not blocking and not blocked_capabilities
         verdict = (
             "release_allowed"
             if release_allowed
             else "release_blocked"
         )
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "verdict": verdict,
             "release_allowed": release_allowed,
+            "support_claims_blocked": bool(blocked_capabilities or not release_allowed),
+            "blocked_capabilities": blocked_capabilities,
             "gates": [res.to_dict() for res in gate_results],
+            "l1_l5_summary": l1_l5_summary,
             "blocking": blocking,
+            "disclaimer": NON_CERTIFICATION_NOTICE,
             "conclusion": (
-                "全部发布门禁通过，允许发布。"
+                "全部发布门禁通过，允许发布（注意：门禁通过≠零漏洞或安全认证）。"
                 if release_allowed
                 else "发布被阻止：存在 fail/unknown 门禁或未验证（unknown）必需能力；相应组合不标受支持。"
             ),

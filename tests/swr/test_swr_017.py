@@ -17,7 +17,7 @@
 - 非 Git：如实记录 non_git（不猜测、不阻塞）；
 - 同大小同 mtime 改写：内容级 SHA-256 复查（authoritative）必检出——
   mtime/大小永不作为稳定性证明；record 模式下冻结副本仍是原内容；
-- 采集中变化：新增/删除文件 → SnapshotInconsistentError（不能确保一致时
+- 采集中变化：新增/删除文件 → SnapshotDriftError（不能确保一致时
   拒绝继续，不产出快照）；record 模式如实记 drift gap；
 - 磁盘不足：存储写入失败 → 不产出快照目标、不留半成品临时目录；
 - 内容寻址：相同内容 → 相同 root_hash/snapshot_id；不同内容 → 不同；
@@ -41,7 +41,7 @@ SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
 if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
-from auditkit.contracts.errors import SnapshotInconsistentError
+from auditkit.contracts.errors import SnapshotDriftError
 from auditkit.snapshot.collector import GAP_DRIFT_DETECTED, SnapshotCollector, check_git_status
 from auditkit.snapshot.manifest import SnapshotManifest, compute_root_hash
 
@@ -113,7 +113,7 @@ class TestSWR017(unittest.TestCase):
         refusing = SnapshotCollector(
             self.target, self.run_dir / "snapshot", reject_dirty_git=True
         )
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             refusing.collect()
         # Refusal happened before freezing anything.
         self.assertFalse((self.run_dir / "snapshot").exists())
@@ -201,7 +201,7 @@ class TestSWR017(unittest.TestCase):
             os.utime(self.main_file, (st.st_atime, st.st_mtime))
 
         self._two_phase_scanner(collector, mutate, after_scan=2)
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
         self.assertFalse((self.run_dir / "snapshot").exists())
 
@@ -213,7 +213,7 @@ class TestSWR017(unittest.TestCase):
         self._two_phase_scanner(
             collector, lambda: (self.target / "injected.py").write_bytes(b"late = 1\n")
         )
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
         self.assertFalse((self.run_dir / "snapshot").exists())
 
@@ -221,7 +221,7 @@ class TestSWR017(unittest.TestCase):
         """删除文件发生在采集窗口内 → 拒绝继续（不产出半截快照）。"""
         collector = SnapshotCollector(self.target, self.run_dir / "snapshot")
         self._two_phase_scanner(collector, self.second_file.unlink)
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
         self.assertFalse((self.run_dir / "snapshot").exists())
 
@@ -256,11 +256,14 @@ class TestSWR017(unittest.TestCase):
                 raise OSError(28, "No space left on device")
             return real_open(path, mode, *args, **kwargs)
 
+        from auditkit.contracts.errors import SnapshotDriftError
+
         collector = SnapshotCollector(self.target, dest)
         with mock.patch("builtins.open", side_effect=disk_full_open):
-            with self.assertRaises(OSError) as ctx:
+            with self.assertRaises(SnapshotDriftError) as ctx:
                 collector.collect()
-        self.assertEqual(ctx.exception.errno, 28)
+        self.assertIsInstance(ctx.exception.__cause__, OSError)
+        self.assertEqual(ctx.exception.__cause__.errno, 28)
 
         # 阻止 ready: no snapshot destination, no half-written temp dir.
         self.assertFalse(dest.exists())

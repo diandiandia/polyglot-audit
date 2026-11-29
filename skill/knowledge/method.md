@@ -11,11 +11,11 @@ A candidate vulnerability exists when untrusted input flows from an external ent
 3. **Guards**: Defensive mechanisms encountered along the path. A guard must be verified in the specific context of the path. Registered middleware does not grant universal immunity.
 4. **Sink**: A sensitive API or operation capable of adverse security impact (Code Execution, Injection, Path Traversal, Memory Corruption, State Manipulation).
 
-## 2. Evidence Standards: E1 vs E2
+## 2. Evidence Standards: E1 vs E2 vs E3
 
 - **E1 (Incomplete Static Evidence)**: A credible taint flow identified, but missing critical runtime, environmental, or deployment context. Results in `needs_validation`.
-- **E2 (Independent Static Proof)**: Full static path from source to sink verified with code anchors, unbroken parameter passing, absence or failure of guards, and clear preconditions. Results in `confirmed`.
-- **E3**: Dynamic reproduction / exploit proof (prohibited in v1; static audit only).
+- **E2 (Independent Static Proof)**: Full static path from source to sink verified by an independent verifier attempt (`verify_attempt_id != hunt_attempt_id`) with code anchors, unbroken parameter passing, absence or failure of guards, and clear preconditions. Results in `confirmed`.
+- **E3 (Sandboxed Dynamic Verification)**: Optional post-E2 proof produced solely by `ProveRunner` under `--enable-s4` when all four OS sandbox constraints (`no_network`, `readonly_target`, `tmpdir_only`, `resource_caps`) pass preflight and `prove/<id>.json` is persisted. Prohibited outside S4.
 
 ## 3. Disqualification (What is NOT a candidate)
 

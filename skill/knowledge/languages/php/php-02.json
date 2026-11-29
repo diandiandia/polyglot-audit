@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_php_02",
-      "pattern": "unserialize\\(\\$_COOKIE",
+      "pattern": "\\bunserialize\\s*\\(\\s*\\$_(?:COOKIE|GET|POST|REQUEST)\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "php-02"
+      "card_id": "php-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

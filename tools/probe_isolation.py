@@ -46,7 +46,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SKILL_SCRIPTS = ROOT_DIR / "skill" / "scripts"
@@ -56,7 +56,6 @@ if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
 from auditkit.snapshot.collector import SnapshotCollector  # noqa: E402
-from auditkit.snapshot.manifest import SnapshotManifest  # noqa: E402
 
 LIMITATION_NOTE = (
     "probe result applies to the development-time demo fixture only; "

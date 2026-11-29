@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_go_03",
-      "pattern": "req\\.Body\\.\\(string\\)",
+      "pattern": "^(?!.*\\b\\w+\\s*,\\s*\\w+\\s*:=).*\\b\\w+\\s*:=\\s*[\\w.]+\\.\\s*\\(\\s*(?:string|int\\w*|bool|\\[\\]byte)\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "go-03"
+      "card_id": "go-03",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

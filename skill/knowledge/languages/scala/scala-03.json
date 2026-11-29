@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_03",
-      "pattern": "statement\\.execute\\(s\\\"SELECT",
+      "pattern": "\\.execute\\s*\\(\\s*s\\\"(?:SELECT|INSERT|UPDATE|DELETE)\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-03"
+      "card_id": "scala-03",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

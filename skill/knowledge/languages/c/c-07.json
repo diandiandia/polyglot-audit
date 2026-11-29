@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_07",
-      "pattern": "verify_signature\\(cert\\);",
+      "pattern": "(?:^|;\\s*)(?:verify|check)_\\w+\\s*\\([^;\\n]+\\)\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-07"
+      "card_id": "c-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_kotlin_10",
-      "pattern": "user\\.copy\\(role\\s*=\\s*\\\"admin\\\"\\)",
+      "pattern": "\\.copy\\s*\\([^)\\n]*\\b(?:role|admin|is_?admin|permission|privilege)\\s*=",
       "kind": "sink",
       "strength": 3,
-      "card_id": "kotlin-10"
+      "card_id": "kotlin-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

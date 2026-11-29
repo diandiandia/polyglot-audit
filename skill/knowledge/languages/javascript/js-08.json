@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_08",
-      "pattern": "if\\s*\\(!checkAuth\\(req\\)\\)",
+      "pattern": "^(?!.*\\bawait\\b).*\\bif\\s*\\(\\s*!\\s*(?:check|verify|is)\\w*\\s*\\([^)\\n]*\\)\\s*\\)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-08"
+      "card_id": "js-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -23,7 +23,7 @@ SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
 if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
-from auditkit.contracts.errors import SnapshotInconsistentError
+from auditkit.contracts.errors import SnapshotDriftError
 from auditkit.snapshot.collector import (
     SnapshotCollector,
     check_git_status,
@@ -95,7 +95,7 @@ class TestContentLevelDrift(DriftAndGapTestBase):
             return result
 
         collector._scan_source_tree = two_phase_scan
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
 
     def test_collect_record_mode_flags_drift_in_gaps(self):
@@ -188,7 +188,7 @@ class TestDirtyGitDetection(DriftAndGapTestBase):
         collector = SnapshotCollector(
             self.target, self.run_dir / "snapshot", reject_dirty_git=True
         )
-        with self.assertRaises(SnapshotInconsistentError):
+        with self.assertRaises(SnapshotDriftError):
             collector.collect()
         self.assertFalse((self.run_dir / "snapshot").exists())
 

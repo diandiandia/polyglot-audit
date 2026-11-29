@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_php_07",
-      "pattern": "echo.*_GET\\['comment'\\]",
+      "pattern": "\\becho\\s+(?:(?!htmlspecialchars|htmlentities|urlencode)[^\\n])*\\$_(?:GET|POST|REQUEST|COOKIE)\\[",
       "kind": "sink",
       "strength": 3,
-      "card_id": "php-07"
+      "card_id": "php-07",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

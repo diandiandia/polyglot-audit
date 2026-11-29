@@ -1,0 +1,476 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://polyglot-audit.internal/schemas/run_state.schema.json",
+  "title": "RunState (v2.1)",
+  "description": "SWR21-001 / SD §4.2, §7 authoritative contract for run.json and run state projections including fidelity matrix, dual denominators, three-bucket budgets, host capabilities, gate results, and structured errors.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "skill_version",
+    "knowledge_version",
+    "state",
+    "snapshot_id",
+    "coverage_strategy",
+    "denominators",
+    "parse_fidelity_matrix",
+    "buckets",
+    "capabilities",
+    "created_at",
+    "updated_at",
+    "revision"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "2.1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "skill_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "knowledge_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state": {
+      "enum": [
+        "preparing",
+        "prepare_failed",
+        "ready",
+        "active",
+        "paused",
+        "finalizing",
+        "complete",
+        "incomplete",
+        "corrupt",
+        "salvaging",
+        "adjudicating"
+      ]
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prior_snapshot_run": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mount_mode": {
+      "enum": [
+        "fresh",
+        "reflink",
+        "hardlink",
+        "copy"
+      ]
+    },
+    "mount_verified": {
+      "type": "boolean"
+    },
+    "coverage_strategy": {
+      "enum": [
+        "exhaustive",
+        "tiered"
+      ]
+    },
+    "enable_s4": {
+      "type": "boolean"
+    },
+    "salvaged_from_corrupt": {
+      "type": "boolean"
+    },
+    "incomplete_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "denominators": {
+      "$ref": "#/$defs/dual_denominators"
+    },
+    "parse_fidelity_matrix": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/language_fidelity"
+      }
+    },
+    "buckets": {
+      "$ref": "#/$defs/three_bucket_budget"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/capability"
+      }
+    },
+    "gate_results": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/gate_result"
+      }
+    },
+    "last_error": {
+      "$ref": "#/$defs/error"
+    },
+    "report_generation_id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "updated_at": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "denominator_counts": {
+      "type": "object",
+      "required": [
+        "files",
+        "lines",
+        "units"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "units": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "dual_denominators": {
+      "type": "object",
+      "required": [
+        "snapshot_total",
+        "plan_scoped_total"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_total": {
+          "$ref": "#/$defs/denominator_counts"
+        },
+        "plan_scoped_total": {
+          "$ref": "#/$defs/denominator_counts"
+        }
+      }
+    },
+    "language_fidelity": {
+      "type": "object",
+      "required": [
+        "fidelity",
+        "platform_base"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fidelity": {
+          "enum": [
+            "ast_exact",
+            "tool_assisted",
+            "heuristic_regex"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_version": {
+          "type": "string"
+        },
+        "platform_base": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "bucket_state": {
+      "type": "object",
+      "required": [
+        "bucket_id",
+        "limit",
+        "settled",
+        "reserved",
+        "mode",
+        "unit",
+        "availability"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bucket_id": {
+          "enum": [
+            "bucket_1_hunt",
+            "bucket_2_verify",
+            "bucket_3_escalate",
+            "adjudicate_pool"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reserved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "enum": [
+            "enforced",
+            "observed",
+            "unavailable"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availability": {
+          "enum": [
+            "exact",
+            "estimated",
+            "unavailable"
+          ]
+        }
+      }
+    },
+    "three_bucket_budget": {
+      "type": "object",
+      "required": [
+        "bucket_1_hunt",
+        "bucket_2_verify",
+        "bucket_3_escalate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bucket_1_hunt": {
+          "$ref": "#/$defs/bucket_state"
+        },
+        "bucket_2_verify": {
+          "$ref": "#/$defs/bucket_state"
+        },
+        "bucket_3_escalate": {
+          "$ref": "#/$defs/bucket_state"
+        },
+        "adjudicate_pool": {
+          "$ref": "#/$defs/bucket_state"
+        },
+        "calibrated_candidate_rate": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "token_soft_consumed": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "token_soft_limit": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "capability_feature": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "enforced",
+            "mitigated",
+            "unknown"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "capability": {
+      "type": "object",
+      "required": [
+        "adapter",
+        "adapter_version",
+        "checked_at",
+        "features"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapter_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checked_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mcp_non_sandbox_disclosed": {
+          "type": "boolean"
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/capability_feature"
+          }
+        }
+      }
+    },
+    "gate_check": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "name",
+        "status",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "check_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "not_applicable"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "evidence_ref": {
+          "type": "string"
+        }
+      }
+    },
+    "gate_result": {
+      "type": "object",
+      "required": [
+        "gate_id",
+        "status",
+        "checks",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate_id": {
+          "enum": [
+            "G0",
+            "G1",
+            "G2",
+            "G3",
+            "G4"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "not_applicable"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gate_check"
+          }
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "details"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

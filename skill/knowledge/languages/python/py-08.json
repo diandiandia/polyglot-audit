@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_08",
-      "pattern": "urllib\\.request\\.urlopen\\(user_url\\)",
+      "pattern": "^(?!.*\\.startswith\\().*\\burllib\\.request\\.urlopen\\s*\\(\\s*[A-Za-z_]\\w*",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-08"
+      "card_id": "py-08",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

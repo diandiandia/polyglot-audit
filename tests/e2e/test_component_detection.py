@@ -38,24 +38,17 @@ class TestPrepareComponentDetection(unittest.TestCase):
 
     def _config(self, target):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.temp_dir / "run"),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tasks",
-                    "mode": "enforced",
-                    "limit": 30,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tasks",
-                    "availability": "exact",
-                }
-            ],
+            "budgets": {
+                "bucket_1_hunt": 30,
+                "bucket_2_verify": 30,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -109,16 +102,19 @@ class TestPrepareComponentDetection(unittest.TestCase):
         # recorded snapshot_id still matches the manifest's root hash prefix.
         self.assertEqual(manifest["snapshot_id"], prep["snapshot_id"])
 
-        # Every planned unit inherits its file's component. DA-10 full
-        # coverage: ALL files are planned (not only the signal-bearing
-        # module), so the component set spans the whole inventory.
-        unit_components = {u["component"] for u in detection["units"]}
-        self.assertEqual(unit_components, {"svc-a", "web", "default"})
+        # Every planned range's source file retains its true component from manifest;
+        # when tiny sub-20k files coalesce into a sweet-spot pack, all component
+        # files remain covered and individually attributed in manifest + coverage.
+        covered_range_components = {
+            components[r["path"]]
+            for unit in detection["units"]
+            for r in unit["ranges"]
+        }
+        self.assertEqual(covered_range_components, {"svc-a", "web", "default"})
         for unit in detection["units"]:
             self.assertIn(unit["component"], {"svc-a", "web", "default"})
-            self.assertEqual(
-                unit["component"], components[unit["ranges"][0]["path"]]
-            )
+            for rng in unit["ranges"]:
+                self.assertIn(components[rng["path"]], {"svc-a", "web", "default"})
 
     def test_target_without_build_manifests_stays_all_default(self):
         config = self._config(FIXTURES_DIR / "pyapp")
@@ -154,12 +150,12 @@ class TestPrepareComponentDetection(unittest.TestCase):
             if not claims:
                 break
             for claim in claims:
-                self.app.start(run_dir, claim)
-                kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+                kind = claim.get("kind") or "hunt"
                 self.app.submit(
-                    run_dir, claim,
+                    run_id,
+                    claim["attempt_id"],
                     {
-                        "schema_version": "1.0",
+                        "schema_version": "2.1",
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": kind,
@@ -167,7 +163,7 @@ class TestPrepareComponentDetection(unittest.TestCase):
                         "records": [],
                         "overflow": [],
                     },
-                    f"digest-{claim['attempt_id']}",
+                    run_dir=run_dir,
                 )
         fin = self.app.finalize(run_id, run_dir, findings=[])
         self.assertEqual(fin["final_state"], "complete")

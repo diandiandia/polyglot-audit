@@ -1,42 +1,70 @@
-"""Typed interface definitions for core polyglot-audit exchange objects.
+"""Typed contracts mirroring the 8 authoritative v2.1 JSON Schemas.
 
-Implements DSR-073 / IFC-02:
-- TypedDict definitions for every IFC-02 exchange object so the gate, usage,
-  queue and pipeline chains (and external consumers) share a single typed
-  source of truth with the JSON schemas in skill/schemas/.
-- ``TaskSpec`` is the union of the three schema branches (HuntTaskSpec /
-  ReconTaskSpec / VerifyTaskSpec), mirroring task_spec.schema.json's oneOf.
-- Every TypedDict is ``total=False`` (schema properties are optional unless
-  the schema marks them required; requiredness is enforced by the schemas and
-  the runtime validators, not by the typing layer).
-- These are typing-only views over plain dicts; no runtime coercion is
-  performed. Key sets are kept aligned with the schema properties by the
-  table-driven tests in tests/contracts/test_typed_contracts.py.
-
-Runtime surfaces may carry MORE fields than the schema surface (documented on
-the affected classes, e.g. SnapshotManifest's honest gap accounting); the
-typed contracts mirror the schema surface, which is the interchange contract.
+Every TypedDict here stays `total=False` and aligns key-for-key with its bound
+schema or `$defs` entry in `skill/schemas/` (enforced by test_typed_contracts.py).
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-025  结构化契约的类型化接口（TypedDict/dataclass）
-#   绑定实现: DSR-073
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
-from typing import Any, Dict, List, TypedDict, Union
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 
-# ---------------------------------------------------------------------------
-# Shared / nested shapes
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Violation:
+    """Structured schema or domain semantic validation error item."""
+
+    path: str
+    message: str
+    rule_id: str
+
+    def to_dict(self) -> Dict[str, str]:
+        return {
+            "path": self.path,
+            "message": self.message,
+            "rule_id": self.rule_id,
+        }
+
+    @property
+    def keyword(self) -> str:
+        """Compatibility alias returning `rule_id`."""
+        return self.rule_id
+
+    def __str__(self) -> str:
+        return f"{self.path}: {self.message} [{self.rule_id}]"
+
+
+RunStateName = Literal[
+    "preparing",
+    "prepare_failed",
+    "ready",
+    "active",
+    "paused",
+    "finalizing",
+    "complete",
+    "incomplete",
+    "corrupt",
+    "salvaging",
+    "adjudicating",
+]
+
+EvidenceLevel = Literal["E1", "E2", "E3"]
+VerdictKind = Literal["confirmed", "needs_validation", "rejected", "unverified"]
+FidelityKind = Literal["ast_exact", "tool_assisted", "heuristic_regex"]
+CoverageStrategy = Literal["exhaustive", "tiered"]
+FeatureStateKind = Literal["enforced", "mitigated", "unknown"]
+GateId = Literal["G0", "G1", "G2", "G3", "G4"]
+GateStatus = Literal["pass", "fail", "not_applicable"]
+BucketId = Literal["bucket_1_hunt", "bucket_2_verify", "bucket_3_escalate", "adjudicate_pool"]
+
+
+class LineRange(TypedDict, total=False):
+    path: str
+    line_start: int
+    line_end: int
+
+
 class Anchor(TypedDict, total=False):
-    """Source location anchor (anchor.schema.json)."""
-
     schema_version: str
     snapshot_id: str
     path: str
@@ -46,125 +74,113 @@ class Anchor(TypedDict, total=False):
     symbol: str
 
 
-class Step(TypedDict, total=False):
-    """Single trace step from source to sink (candidate/frontier/sink_probe
-    steps items; candidate.schema.json)."""
-
+class StepItem(TypedDict, total=False):
     path: str
     line: int
+    symbol: str
     role: str
     note: str
     lang: str
 
 
-class CoverageRange(TypedDict, total=False):
-    """Observed-read line range (coverage_observation.schema.json ranges items)."""
-
-    path: str
-    line_start: int
-    line_end: int
-
-
-# ---------------------------------------------------------------------------
-# Task specification branches (task_spec.schema.json oneOf, DSR-073)
-# ---------------------------------------------------------------------------
-class PacketUnit(TypedDict, total=False):
-    """Prompt-packet unit handed to a worker (task_spec $defs/packet_unit)."""
-
+class CoverageObservation(TypedDict, total=False):
+    schema_version: str
+    snapshot_id: str
     unit_id: str
-    ranges: List[Dict[str, Any]]
+    dimension: Literal[
+        "inventoried", "signal_scanned", "context_supplied", "observed_read", "verified_anchor"
+    ]
+    source: str
+    confidence: Literal["exact", "estimated", "unknown"]
+    ranges: List[LineRange]
 
 
-class KnowledgeHints(TypedDict, total=False):
-    """Knowledge-catalog clues carried by the recon spec
-    (task_spec $defs/recon_spec properties/knowledge_hints)."""
-
-    primary_language: str
-    languages_in_scope: List[str]
-    catalog_languages: List[str]
-
-
-class HuntTaskSpec(TypedDict, total=False):
-    """hunt 任务规格：prepare 为每个 analyze 单元入队（DSR-056）。"""
-
+class Candidate(TypedDict, total=False):
     schema_version: str
-    task_kind: str
-    snapshot_id: str
-    unit: PacketUnit
-
-
-class ReconTaskSpec(TypedDict, total=False):
-    """recon 任务规格：每 run 恰一个，建立 guard 基线（DDS-05 S1 / DSR-024）。"""
-
-    schema_version: str
-    task_kind: str
-    role: str
-    snapshot_id: str
-    unit: PacketUnit
-    language_index: List[str]
-    base_language_index: List[str]
-    knowledge_hints: KnowledgeHints
-
-
-class VerifyTaskSpec(TypedDict, total=False):
-    """verify 任务规格：常规验证或 High/Critical 第二意见（DSR-061，E2 新 attempt）。"""
-
-    schema_version: str
-    task_kind: str
-    role: str
-    verify_task_id: str
     candidate_id: str
-    snapshot_id: str
-    output_contract: str
-    requires_new_attempt: bool
-    input: Dict[str, Any]
-    second_opinion: bool
-    target_finding_id: str
-    target_severity: str
+    issue: str
+    source: Dict[str, Any]
+    sink: Dict[str, Any]
+    steps: List[StepItem]
+    guard_analysis: str
+    impact_claim: str
+    open_questions: List[str]
+    provenance: Dict[str, Any]
 
 
-# Union alias matching task_spec.schema.json's oneOf: a TaskSpec is exactly
-# one of the three branch shapes.
-TaskSpec = Union[HuntTaskSpec, ReconTaskSpec, VerifyTaskSpec]
-
-
-# ---------------------------------------------------------------------------
-# IFC-02 exchange objects
-# ---------------------------------------------------------------------------
-class Budget(TypedDict, total=False):
-    """Budget dimension state (budget.schema.json)."""
-
+class Frontier(TypedDict, total=False):
     schema_version: str
-    dimension: str
-    mode: str
-    limit: int
-    settled: int
-    reserved: int
-    unit: str
-    availability: str
+    frontier_id: str
+    source: Dict[str, Any]
+    boundary: str
+    steps: List[StepItem]
+    open_questions: List[str]
+    provenance: Dict[str, Any]
 
 
-class CapabilityFeature(TypedDict, total=False):
-    """Single host capability feature probe result (capability.schema.json)."""
+class SinkProbe(TypedDict, total=False):
+    schema_version: str
+    probe_id: str
+    sink: Dict[str, Any]
+    boundary: str
+    steps: List[StepItem]
+    guard_analysis: str
+    open_questions: List[str]
+    provenance: Dict[str, Any]
 
-    state: str
-    evidence: str
+
+class Connection(TypedDict, total=False):
+    schema_version: str
+    connection_id: str
+    frontier_id: str
+    probe_id: str
+    matching_factors: List[str]
+    edge_description: str
+    status: Literal["hypothesized", "verified", "rejected", "unresolved"]
+
+
+class Guard(TypedDict, total=False):
+    schema_version: str
+    guard_id: str
+    status: Literal["observed", "not_found", "unknown"]
+    mechanism: str
+    anchors: List[Dict[str, Any]]
+    applicability: str
+    exceptions: List[str]
+    global_scope: bool
+
+
+class Fingerprint(TypedDict, total=False):
+    algo: Literal["sha256"]
+    digest: str
+    issue_id: str
+    normalized_sink_path: str
+    normalized_sink_symbol: str
+    source_kind: str
+
+
+class ProveRecord(TypedDict, total=False):
+    prove_id: str
+    finding_id: str
+    attempt_id: str
+    sandbox_verified: bool
+    sandbox_checks: Dict[str, bool]
+    command: List[str]
+    exit_code: int
+    artifact_path: str
+    output_sha256: str
+    reproduced_at: str
+
+
+class EvidenceTransition(TypedDict, total=False):
+    from_level: EvidenceLevel
+    to_level: EvidenceLevel
+    attempt_id: str
     reason: str
-
-
-class Capability(TypedDict, total=False):
-    """Host adapter capability probe (capability.schema.json)."""
-
-    schema_version: str
-    adapter: str
-    adapter_version: str
-    checked_at: str
-    features: Dict[str, CapabilityFeature]
+    ts: str
 
 
 class Claim(TypedDict, total=False):
-    """Lease-bound task claim handed to a worker (claim.schema.json)."""
-
     schema_version: str
     run_id: str
     task_id: str
@@ -173,111 +189,157 @@ class Claim(TypedDict, total=False):
     claim_token: str
     expires_at: str
     packet_ref: str
+    bucket: BucketId
     spec: Dict[str, Any]
 
 
-class Connection(TypedDict, total=False):
-    """Heuristic frontier <-> sink-probe connection (connection.schema.json)."""
-
-    schema_version: str
-    connection_id: str
-    frontier_id: str
-    probe_id: str
-    matching_factors: List[str]
-    status: str
-
-
-class CoverageObservation(TypedDict, total=False):
-    """Worker-reported observed-read coverage (coverage_observation.schema.json)."""
-
-    schema_version: str
-    snapshot_id: str
+class PacketUnit(TypedDict, total=False):
     unit_id: str
-    dimension: str
-    source: str
-    ranges: List[CoverageRange]
-    confidence: str
+    ranges: List[LineRange]
+    tier: Literal["T1", "T2", "T3", "T4"]
+    disposition: Literal["deep_audit", "triage_batch", "inventory_only"]
+    fidelity: FidelityKind
+    estimated_tokens: int
+    surface_class: Literal["remote", "local", "internal", "unknown"]
+    batch_kind: str
+    parent_unit_id: str
 
 
-class ErrorEnvelope(TypedDict, total=False):
-    """Structured error envelope (error.schema.json)."""
-
+class OutputContract(TypedDict, total=False):
+    schema_id: str
     schema_version: str
+    task_kind: Literal["recon", "hunt", "verify", "prove"]
+    required_top_level: List[str]
+    step_schema: Dict[str, List[str]]
+    allowed_verdicts: List[str]
+    allowed_evidence_levels: List[str]
+    instructions: str
+
+
+class KnowledgeHints(TypedDict, total=False):
+    primary_language: str
+    languages_in_scope: List[str]
+    catalog_languages: List[str]
+
+
+class ReconTaskSpec(TypedDict, total=False):
+    schema_version: str
+    task_kind: Literal["recon"]
+    role: Literal["hunt"]
+    recon_mode: Literal["baseline", "guard_falsify"]
+    target_guard_id: str
+    snapshot_id: str
+    unit: PacketUnit
+    language_index: List[str]
+    base_language_index: List[str]
+    knowledge_hints: KnowledgeHints
+
+
+class HuntTaskSpec(TypedDict, total=False):
+    schema_version: str
+    task_kind: Literal["hunt"]
+    hunt_mode: Literal["standard", "t3_triage", "connect_cluster", "continuation"]
+    snapshot_id: str
+    unit: PacketUnit
+    continuation_depth: int
+    parent_task_id: str
+    cluster_frontiers: List[Dict[str, Any]]
+    cluster_probes: List[Dict[str, Any]]
+    omitted_counts: Dict[str, int]
+    packet_overflow: bool
+    output_contract: OutputContract
+
+
+class VerifyTaskSpec(TypedDict, total=False):
+    schema_version: str
+    task_kind: Literal["verify"]
+    role: Literal["verify"]
+    verify_task_id: str
+    candidate_id: str
+    snapshot_id: str
+    output_contract: Union[str, OutputContract]
+    requires_new_attempt: bool
+    input: Dict[str, Any]
+    second_opinion: bool
+    second_opinion_strategy: Literal["heterogeneous", "reverse_challenge"]
+    target_finding_id: str
+    target_severity: str
+    adjudicate: bool
+    max_files: int
+    max_hops: int
+
+
+class ProveTaskSpec(TypedDict, total=False):
+    schema_version: str
+    task_kind: Literal["prove"]
+    role: Literal["prove"]
+    prove_task_id: str
+    finding_id: str
+    snapshot_id: str
+    requires_new_attempt: bool
+    sandbox_cfg: Dict[str, Any]
+    output_contract: OutputContract
+    target_finding: Dict[str, Any]
+
+
+TaskSpec = Union[ReconTaskSpec, HuntTaskSpec, VerifyTaskSpec, ProveTaskSpec]
+
+
+class BudgetBucketState(TypedDict, total=False):
+    bucket_id: BucketId
+    limit: int
+    settled: int
+    reserved: int
+    mode: Literal["enforced", "observed", "unavailable"]
+    unit: str
+    availability: Literal["exact", "estimated", "unavailable"]
+
+
+class CapabilityFeature(TypedDict, total=False):
+    state: FeatureStateKind
+    evidence: str
+    reason: str
+
+
+class CapabilityData(TypedDict, total=False):
+    adapter: str
+    adapter_version: str
+    checked_at: str
+    mcp_non_sandbox_disclosed: bool
+    features: Dict[str, CapabilityFeature]
+
+
+class GateCheckData(TypedDict, total=False):
+    check_id: str
+    name: str
+    status: GateStatus
+    message: str
+    evidence_ref: str
+
+
+class GateResultData(TypedDict, total=False):
+    gate_id: GateId
+    status: GateStatus
+    checks: List[GateCheckData]
+    revision: int
+    reason: str
+    evidence_refs: List[str]
+
+
+class ErrorData(TypedDict, total=False):
     code: str
     message: str
     retryable: bool
     details: Dict[str, Any]
 
 
-class Frontier(TypedDict, total=False):
-    """Half-chain frontier record (frontier.schema.json, DSR-026/058)."""
-
-    schema_version: str
-    frontier_id: str
-    source: Dict[str, Any]
-    boundary: str
-    steps: List[Step]
-    open_questions: List[str]
-    provenance: Dict[str, Any]
-
-
-class SinkProbe(TypedDict, total=False):
-    """Half-chain sink probe record (sink_probe.schema.json, DSR-026/058)."""
-
-    schema_version: str
-    probe_id: str
-    sink: Dict[str, Any]
-    boundary: str
-    steps: List[Step]
-    guard_analysis: str
-    open_questions: List[str]
-    provenance: Dict[str, Any]
-
-
-class GateCheckData(TypedDict, total=False):
-    """Single check within a gate result (gate_result.schema.json checks items)."""
-
-    check_id: str
-    name: str
-    status: str
-    message: str
-    evidence_ref: str
-
-
-class GateResultData(TypedDict, total=False):
-    """Serialized gate result (gate_result.schema.json)."""
-
-    schema_version: str
-    gate_id: str
-    status: str
-    checks: List[GateCheckData]
-    revision: int
-    reason: str
-
-
-class Guard(TypedDict, total=False):
-    """Guard mechanism record (guard.schema.json, DSR-024)."""
-
-    schema_version: str
-    guard_id: str
-    status: str
-    mechanism: str
-    anchors: List[Dict[str, Any]]
-    applicability: str
-    exceptions: List[str]
-
-
 class RunScope(TypedDict, total=False):
-    """Audit scope selection (run_config.schema.json properties/scope)."""
-
     include: List[str]
     exclude: List[str]
     languages: List[str]
 
 
 class SafetyAcceptance(TypedDict, total=False):
-    """User safety acceptance flags (run_config.schema.json)."""
-
     allow_unverified_execution: bool
     allow_unverified_network: bool
     allow_unverified_write: bool
@@ -285,23 +347,30 @@ class SafetyAcceptance(TypedDict, total=False):
 
 
 class RunConfig(TypedDict, total=False):
-    """Audit run configuration (run_config.schema.json)."""
-
     schema_version: str
     target: str
     run_dir: str
     report_language: str
-    profile: str
+    coverage_strategy: CoverageStrategy
+    snapshot_from: str
+    link_prior_run: str
+    enable_s4: bool
+    host_adapter: Literal["claude", "codex", "in_session"]
+    context_window_tokens: int
+    framework_packs: List[str]
     scope: RunScope
-    budgets: List[Dict[str, Any]]
-    budget_autosize: bool
-    verify_budget_multiplier: float
+    budgets: Dict[str, Any]
     safety_acceptance: SafetyAcceptance
+    continuation_cost_multiplier: float
+    max_continuation_per_unit: int
+    packet_continuation_max_depth: int
+    packet_continuation_budget_chars: int
+    verify_max_files: int
+    verify_max_hops: int
+    second_opinion_mode: Literal["heterogeneous", "reverse_challenge"]
 
 
 class SnapshotFileEntry(TypedDict, total=False):
-    """Frozen snapshot file record (snapshot_manifest.schema.json files items)."""
-
     path: str
     sha256: str
     bytes: int
@@ -309,86 +378,95 @@ class SnapshotFileEntry(TypedDict, total=False):
     encoding: str
     component: str
     language: str
+    is_binary: bool
+    surface_class: Literal["remote", "local", "internal", "unknown"]
+    framework_role: str
 
 
 class SnapshotManifest(TypedDict, total=False):
-    """Frozen snapshot manifest (snapshot_manifest.schema.json).
-
-    Note: the runtime SnapshotManifest.to_dict() surface additionally carries
-    honest accounting fields (gaps / source_control / drift_detected) that the
-    schema surface does not declare; this typed contract mirrors the schema.
-    """
-
     schema_version: str
     snapshot_id: str
-    hash_algorithm: str
+    hash_algorithm: Literal["sha256"]
     root_hash: str
     files: List[SnapshotFileEntry]
-    excluded: List[Dict[str, Any]]
+    excluded: List[Dict[str, str]]
+    denominators: Dict[str, int]
     collection_assumptions: List[str]
+    mount_info: Dict[str, Any]
+    source_control: Dict[str, Any]
+    gaps: List[Dict[str, Any]]
+    drift_detected: bool
+    created_at: str
 
 
 class Unit(TypedDict, total=False):
-    """Planned analysis unit (unit.schema.json).
-
-    Note: runtime slicing additionally stamps tier/disposition (DSR-056) which
-    the schema surface does not declare; this typed contract mirrors the
-    schema.
-    """
-
     schema_version: str
     unit_id: str
     snapshot_id: str
     component: str
     language: str
-    ranges: List[Dict[str, Any]]
+    ranges: List[LineRange]
     risk_factors: List[str]
-
-
-class Candidate(TypedDict, total=False):
-    """Hunt-stage candidate (candidate.schema.json)."""
-
-    schema_version: str
-    candidate_id: str
-    issue: str
-    source: Dict[str, Any]
-    sink: Dict[str, Any]
-    steps: List[Step]
-    guard_analysis: str
-    impact_claim: str
-    open_questions: List[str]
-    provenance: Dict[str, Any]
+    tier: Literal["T1", "T2", "T3", "T4"]
+    disposition: Literal["deep_audit", "triage_batch", "inventory_only"]
+    fidelity: FidelityKind
+    estimated_tokens: int
+    surface_class: Literal["remote", "local", "internal", "unknown"]
+    batch_kind: Literal[
+        "standard", "sub20k_merged", "t3_batch", "symbol_chunked", "cross_boundary", "continuation"
+    ]
+    source_units: List[str]
+    parent_unit_id: str
+    overlap_lines: int
+    symbol_outline: List[Dict[str, Any]]
+    priority_score: float
 
 
 class Usage(TypedDict, total=False):
-    """Trusted host usage record (usage.schema.json / DSR-033)."""
-
     schema_version: str
     attempt_id: str
     dimension: str
-    availability: str  # "exact" | "estimated" | "unavailable"
-    value: int
+    availability: Literal["exact", "estimated", "unavailable"]
+    value: Optional[int]
+    input_tokens: Optional[int]
+    output_tokens: Optional[int]
     unit: str
     source: str
     reason: str
 
 
-class Finding(TypedDict, total=False):
-    """Audit finding (finding.schema.json)."""
+class WorkerResult(TypedDict, total=False):
+    schema_version: str
+    task_id: str
+    attempt_id: str
+    kind: Literal["recon", "hunt", "verify", "prove"]
+    coverage: List[CoverageObservation]
+    records: List[Dict[str, Any]]
+    overflow: List[Dict[str, Any]]
+    cards_cited: List[str]
+    skipped_ranges: List[Dict[str, Any]]
+    unexamined_categories: List[Dict[str, Any]]
+    usage: Usage
+    validation_log: Dict[str, Any]
 
+
+class Finding(TypedDict, total=False):
     schema_version: str
     finding_id: str
     run_id: str
     candidate_refs: List[str]
-    verdict: str
-    evidence_level: str
+    fingerprint: Fingerprint
+    verdict: VerdictKind
+    evidence_level: EvidenceLevel
+    evidence_history: List[EvidenceTransition]
     provenance: Dict[str, Any]
     title: str
     issue: str
     languages: List[str]
     source: Dict[str, Any]
     sink: Dict[str, Any]
-    steps: List[Step]
+    steps: List[StepItem]
+    anchors: List[Anchor]
     guards: List[Dict[str, Any]]
     attacker: str
     preconditions: List[str]
@@ -401,3 +479,60 @@ class Finding(TypedDict, total=False):
     unverified_reason: str
     variant_search: Dict[str, Any]
     second_opinion: Dict[str, Any]
+    prove_record: ProveRecord
+
+
+class RunState(TypedDict, total=False):
+    schema_version: str
+    run_id: str
+    skill_version: str
+    knowledge_version: str
+    state: RunStateName
+    snapshot_id: str
+    prior_snapshot_run: str
+    mount_mode: Literal["fresh", "reflink", "hardlink", "copy"]
+    mount_verified: bool
+    coverage_strategy: CoverageStrategy
+    enable_s4: bool
+    salvaged_from_corrupt: bool
+    incomplete_reasons: List[str]
+    denominators: Dict[str, Dict[str, int]]
+    parse_fidelity_matrix: Dict[str, Dict[str, Any]]
+    buckets: Dict[str, Any]
+    capabilities: Dict[str, CapabilityData]
+    gate_results: Dict[str, GateResultData]
+    last_error: ErrorData
+    report_generation_id: int
+    revision: int
+    created_at: str
+    updated_at: str
+
+
+class ChainExport(TypedDict, total=False):
+    schema_version: str
+    export_kind: Literal["chain_export"]
+    run_id: str
+    snapshot_id: str
+    exported_at: str
+    chains: List[Dict[str, Any]]
+
+
+class PortableReview(TypedDict, total=False):
+    schema_version: str
+    export_kind: Literal["portable_review"]
+    run_id_digest: str
+    skill_version: str
+    knowledge_version: str
+    report_generation_id: int
+    revision: int
+    salvaged_from_corrupt: bool
+    export_locked: bool
+    languages: List[Dict[str, Any]]
+    metrics: Dict[str, Any]
+    findings_summary: Dict[str, int]
+    injection_alerts: List[Dict[str, Any]]
+
+
+DossierExport = Union[ChainExport, PortableReview]
+
+

@@ -1,72 +1,82 @@
 [
   {
     "pattern_id": "sig_cpp_01",
-    "pattern": "std::string_view.*std::string\\(",
+    "pattern": "\\bstd::string_view\\b[^=\\n]*=\\s*(?:std::)?string\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-01"
+    "card_id": "cpp-01",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_02",
-    "pattern": "std::thread\\(\\[this\\]",
+    "pattern": "\\bstd::thread\\s*\\(\\s*\\[\\s*this\\s*\\]",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-02"
+    "card_id": "cpp-02",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_03",
-    "pattern": "data\\[user_index\\]",
+    "pattern": "\\b\\w+\\s+\\w+\\s*=\\s*\\w+\\[\\s*[A-Za-z_]\\w*\\s*\\]\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-03"
+    "card_id": "cpp-03",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_04",
-    "pattern": "vec\\.reserve\\(total\\)",
+    "pattern": "\\b\\w+\\s*=\\s*\\w+\\s*\\*\\s*(?:sizeof\\s*\\([^)]+\\)|\\w+)\\s*;[^\\n]*\\.\\s*(?:reserve|resize)\\s*\\(",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-04"
+    "card_id": "cpp-04",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_05",
-    "pattern": "static_cast<Derived\\*>",
+    "pattern": "\\bstatic_cast<\\s*\\w+\\s*\\*>",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-05"
+    "card_id": "cpp-05",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_06",
-    "pattern": "delete\\s+arr;",
+    "pattern": "new\\s+\\w+\\[[^\\]\\n]+\\][^\\n]*;\\s*\\bdelete\\s+\\w+\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-06"
+    "card_id": "cpp-06",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_07",
-    "pattern": "throw\\s+std::runtime_error",
+    "pattern": "~\\w+\\s*\\(\\s*\\)[^\\n]*noexcept\\s*\\(\\s*false\\s*\\)[^\\n]*throw\\b",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-07"
+    "card_id": "cpp-07",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_08",
-    "pattern": "struct\\s+S\\s*\\{.*int\\s+x;\\s*int\\s+y;",
+    "pattern": "\\bstruct\\s+\\w+\\s*\\{[^}]*\\b(?:int|long|short|char|size_t)\\s+\\w+\\s*;[^}]*\\}\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-08"
+    "card_id": "cpp-08",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_09",
-    "pattern": "memset\\(&my_obj",
+    "pattern": "\\b(?:memset|memcpy|bzero)\\s*\\(\\s*&\\s*[A-Za-z_]\\w*\\s*,",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-09"
+    "card_id": "cpp-09",
+    "status": "active"
   },
   {
     "pattern_id": "sig_cpp_10",
-    "pattern": "delete\\s+b;",
+    "pattern": "\\b\\w+\\s*\\*\\s*\\w+\\s*=\\s*new\\s+\\w+\\s*\\([^)]*\\)\\s*;[^\\n]*\\bdelete\\s+\\w+\\s*;",
     "kind": "sink",
     "strength": 3,
-    "card_id": "cpp-10"
+    "card_id": "cpp-10",
+    "status": "active"
   }
 ]

@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_05",
-      "pattern": "enum\\s+Role\\s*\\{.*User\\s*=\\s*1",
+      "pattern": "\\benum\\s+\\w+\\s*\\{[^}]*=\\s*1\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-05"
+      "card_id": "ts-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

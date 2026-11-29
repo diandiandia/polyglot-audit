@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_04",
-      "pattern": "implicit\\s+def\\s+toAdmin",
+      "pattern": "\\bimplicit\\s+def\\s+\\w+\\s*\\([^)\\n]+\\)\\s*:",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-04"
+      "card_id": "scala-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

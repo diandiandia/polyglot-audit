@@ -29,7 +29,6 @@ re-run here. Structure assertions cover:
 
 from __future__ import annotations
 import json
-import subprocess
 import sys
 import tempfile
 import unittest

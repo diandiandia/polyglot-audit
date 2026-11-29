@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_ruby_02",
-      "pattern": "user\\.public_send\\(params\\[:method\\]",
+      "pattern": "\\.(?:public_send|send)\\s*\\(\\s*params\\[",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ruby-02"
+      "card_id": "ruby-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

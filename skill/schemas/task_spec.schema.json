@@ -1,49 +1,291 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://polyglot-audit.internal/schemas/task_spec.schema.json",
-  "description": "SWR-007/SWR-018 版本化数据契约；绑定 DSR-006/007/017/025/073。task_spec 的唯一真实来源：与 app/service.py 三个入队点（hunt/recon/verify）与 second-opinion 入队点的实际构造一一对应。公共 required 收敛为所有入队点实际保证的字段（schema_version + task_kind）；其余字段按 kind 分支声明。无效 spec 在服务入队点被 SchemaValidator 拒绝（InvalidInputError），不再存在'从未被验证'的注记。",
+  "title": "TaskSpec (v2.1)",
+  "description": "SWR21-001 / SD §4.2, §4.7 authoritative contract for recon, hunt, verify, and prove task specifications, plus $defs for claim, output_contract, packet_unit, and anchor.",
   "type": "object",
   "oneOf": [
-    {
-      "$ref": "#/$defs/hunt_spec"
-    },
     {
       "$ref": "#/$defs/recon_spec"
     },
     {
+      "$ref": "#/$defs/hunt_spec"
+    },
+    {
       "$ref": "#/$defs/verify_spec"
+    },
+    {
+      "$ref": "#/$defs/prove_spec"
     }
   ],
   "$defs": {
-    "hunt_spec": {
+    "line_range": {
       "type": "object",
-      "description": "hunt 任务规格（prepare 每个 analyze 单元入队；DSR-056）：绑定快照与计划单元。",
       "required": [
-        "schema_version",
-        "task_kind",
+        "path",
+        "line_start",
+        "line_end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "char_start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "char_end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunk_index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "total_chunks": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "required": [
         "snapshot_id",
-        "unit"
+        "path",
+        "line_start",
+        "line_end",
+        "file_sha256"
       ],
       "additionalProperties": false,
       "properties": {
         "schema_version": {
-          "const": "1.0"
-        },
-        "task_kind": {
-          "const": "hunt"
+          "const": "2.1"
         },
         "snapshot_id": {
           "type": "string",
           "minLength": 1
         },
-        "unit": {
-          "$ref": "#/$defs/packet_unit"
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "file_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "packet_unit": {
+      "type": "object",
+      "required": [
+        "unit_id",
+        "ranges"
+      ],
+      "properties": {
+        "unit_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/line_range"
+          }
+        },
+        "tier": {
+          "enum": [
+            "T1",
+            "T2",
+            "T3",
+            "T4"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "deep_audit",
+            "triage_batch",
+            "inventory_only"
+          ]
+        },
+        "fidelity": {
+          "enum": [
+            "ast_exact",
+            "tool_assisted",
+            "heuristic_regex"
+          ]
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "surface_class": {
+          "enum": [
+            "remote",
+            "local",
+            "internal",
+            "unknown"
+          ]
+        },
+        "batch_kind": {
+          "type": "string"
+        },
+        "parent_unit_id": {
+          "type": "string"
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "run_id",
+        "task_id",
+        "attempt_id",
+        "generation",
+        "claim_token",
+        "expires_at",
+        "packet_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "claim_token": {
+          "type": "string",
+          "minLength": 8
+        },
+        "expires_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "packet_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bucket": {
+          "enum": [
+            "bucket_1_hunt",
+            "bucket_2_verify",
+            "bucket_3_escalate",
+            "adjudicate_pool"
+          ]
+        },
+        "spec": {
+          "type": "object"
+        }
+      }
+    },
+    "output_contract": {
+      "type": "object",
+      "required": [
+        "schema_id",
+        "schema_version",
+        "task_kind",
+        "required_top_level",
+        "step_schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schema_version": {
+          "const": "2.1"
+        },
+        "task_kind": {
+          "enum": [
+            "recon",
+            "hunt",
+            "verify",
+            "prove"
+          ]
+        },
+        "required_top_level": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "step_schema": {
+          "type": "object",
+          "required": [
+            "required",
+            "properties"
+          ],
+          "properties": {
+            "required": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "properties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "allowed_verdicts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_evidence_levels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instructions": {
+          "type": "string"
         }
       }
     },
     "recon_spec": {
       "type": "object",
-      "description": "recon 任务规格（每 run 恰一个，DDS-05 S1 / DSR-024）：携带快照 id、主语言索引、基座语言索引与知识目录线索。",
       "required": [
         "schema_version",
         "task_kind",
@@ -57,14 +299,22 @@
       "additionalProperties": false,
       "properties": {
         "schema_version": {
-          "const": "1.0"
+          "const": "2.1"
         },
         "task_kind": {
           "const": "recon"
         },
         "role": {
-          "const": "hunt",
-          "description": "recon 包声明 hunt 输出契约（DSR-059）。"
+          "const": "hunt"
+        },
+        "recon_mode": {
+          "enum": [
+            "baseline",
+            "guard_falsify"
+          ]
+        },
+        "target_guard_id": {
+          "type": "string"
         },
         "snapshot_id": {
           "type": "string",
@@ -114,9 +364,164 @@
         }
       }
     },
+    "hunt_spec": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "task_kind",
+        "snapshot_id",
+        "unit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "task_kind": {
+          "const": "hunt"
+        },
+        "hunt_mode": {
+          "enum": [
+            "standard",
+            "t3_triage",
+            "connect_cluster",
+            "continuation"
+          ]
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit": {
+          "$ref": "#/$defs/packet_unit"
+        },
+        "continuation_depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_task_id": {
+          "type": "string"
+        },
+        "cluster_frontiers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "cluster_probes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "omitted_counts": {
+          "type": "object"
+        },
+        "packet_overflow": {
+          "type": "boolean"
+        },
+        "output_contract": {
+          "$ref": "#/$defs/output_contract"
+        },
+        "falsification": {
+          "type": "object",
+          "description": "S1 guard falsification directive (SWR21-018): the unproven global-guard claim this task must attempt to bypass.",
+          "properties": {
+            "guard_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "hypothesis": {
+              "type": "string",
+              "x-untrusted-derived": true
+            },
+            "mechanism": {
+              "type": "string",
+              "x-untrusted-derived": true
+            },
+            "unproven_blocker": {
+              "type": "string"
+            },
+            "exempt_allowed": {
+              "type": "boolean"
+            },
+            "entrypoints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "line_start": {
+                    "type": "integer"
+                  },
+                  "line_end": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          },
+          "required": [
+            "guard_id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "verify_input": {
+      "type": "object",
+      "x-untrusted-derived": true,
+      "properties": {
+        "candidate": {
+          "type": "object"
+        },
+        "finding": {
+          "type": "object"
+        },
+        "guard_analysis": {
+          "type": "string",
+          "x-untrusted-derived": true
+        },
+        "impact_claim": {
+          "type": "string",
+          "x-untrusted-derived": true
+        },
+        "open_questions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-untrusted-derived": true
+          }
+        },
+        "edge_descriptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-untrusted-derived": true
+          }
+        },
+        "hunter_notes": {
+          "type": "string",
+          "x-untrusted-derived": true
+        },
+        "adjacent_probes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "external_facts": {
+          "type": "object"
+        }
+      }
+    },
     "verify_spec": {
       "type": "object",
-      "description": "verify 任务规格（ hunt 候选派生的常规验证，或 High/Critical 的独立第二意见 DSR-061）：声明输出契约并要求与 hunt 不同的新 attempt（E2）。",
       "required": [
         "schema_version",
         "task_kind",
@@ -130,7 +535,7 @@
       "additionalProperties": false,
       "properties": {
         "schema_version": {
-          "const": "1.0"
+          "const": "2.1"
         },
         "task_kind": {
           "const": "verify"
@@ -147,45 +552,139 @@
           "minLength": 1
         },
         "snapshot_id": {
-          "type": "string",
-          "description": "Frozen snapshot the candidate refers to; rendered into the verify packet header so verification is anchored to the snapshot the hunt ran against."
+          "type": "string"
         },
         "output_contract": {
-          "type": "string",
-          "minLength": 1
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/output_contract"
+            }
+          ]
         },
         "requires_new_attempt": {
           "type": "boolean"
         },
         "input": {
-          "type": "object",
-          "description": "常规验证携带 input.candidate；second opinion 携带 input.finding。"
+          "$ref": "#/$defs/verify_input"
         },
         "second_opinion": {
           "type": "boolean"
+        },
+        "second_opinion_strategy": {
+          "enum": [
+            "heterogeneous",
+            "reverse_challenge"
+          ]
         },
         "target_finding_id": {
           "type": "string"
         },
         "target_severity": {
           "type": "string"
+        },
+        "adjudicate": {
+          "type": "boolean"
+        },
+        "max_files": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_hops": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "prior_evidence_level": {
+          "const": "E1",
+          "description": "SDR21-030: cross-run ingested chains always start at E1; only this run's verifier may promote to E2."
         }
       }
     },
-    "packet_unit": {
+    "sandbox_cfg": {
       "type": "object",
-      "description": "提示包单元（inventory/slicer 产物）。仅约束所有单元实际保证的标识与区间字段。",
       "required": [
-        "unit_id",
-        "ranges"
+        "no_network",
+        "readonly_target",
+        "tmpdir",
+        "timeout_seconds",
+        "max_memory_mb"
       ],
+      "additionalProperties": false,
       "properties": {
-        "unit_id": {
+        "no_network": {
+          "const": true
+        },
+        "readonly_target": {
+          "const": true
+        },
+        "tmpdir": {
           "type": "string",
           "minLength": 1
         },
-        "ranges": {
-          "type": "array"
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_memory_mb": {
+          "type": "integer",
+          "minimum": 16
+        },
+        "max_cpu_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "prove_spec": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "task_kind",
+        "role",
+        "prove_task_id",
+        "finding_id",
+        "snapshot_id",
+        "requires_new_attempt",
+        "sandbox_cfg",
+        "target_finding"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "task_kind": {
+          "const": "prove"
+        },
+        "role": {
+          "const": "prove"
+        },
+        "prove_task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requires_new_attempt": {
+          "type": "boolean"
+        },
+        "sandbox_cfg": {
+          "$ref": "#/$defs/sandbox_cfg"
+        },
+        "output_contract": {
+          "$ref": "#/$defs/output_contract"
+        },
+        "target_finding": {
+          "type": "object"
         }
       }
     }

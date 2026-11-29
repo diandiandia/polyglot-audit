@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ts_06",
-      "pattern": "@ValidateRole\\s+userRole",
+      "pattern": "^(?!.*(?:reflect-metadata|ValidationPipe)).*@(?:Validate|Auth|Role|Guard)\\w*\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ts-06"
+      "card_id": "ts-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

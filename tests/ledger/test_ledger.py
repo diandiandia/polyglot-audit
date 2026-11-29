@@ -1,742 +1,320 @@
-"""Tests for SQLite ledger, task queue, attempts, idempotency, and budget."""
+"""Tests for v2.1 SQLite ledger, 15-event allowlist, dual-mode claims, single-TX submit, and artifacts."""
 
+import datetime
+import json
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 
-from auditkit.contracts.errors import (
-    BudgetExhaustedError,
-    CorruptRunError,
-    HostFailureError,
-    IdempotencyConflictError,
-    InvalidStateError,
-    StaleAttemptError,
-    UnsupportedSchemaError,
-)
+from auditkit.contracts.errors import ContentConflictError, InvalidInputError, LedgerCorruptError, RegistryUnregisteredError, StaleAttemptError, StateError, ValidationRejected, VersionMismatchError
 from auditkit.ledger.artifacts import ArtifactManager
 from auditkit.ledger.budget import BudgetLedger
-from auditkit.ledger.db import check_version_compatibility, get_db_connection, init_database
+from auditkit.ledger.db import Ledger, check_version_compatibility, init_database
 from auditkit.ledger.event_store import EventStore
 from auditkit.ledger.task_queue import TaskQueue
 from auditkit.ledger.usage import parse_usage
 
 
-class TestLedger(unittest.TestCase):
+def _hunt_spec(unit_id: str = "u-1") -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "snapshot_id": "snp-001",
+        "unit": {
+            "unit_id": unit_id,
+            "ranges": [{"path": "app.py", "line_start": 1, "line_end": 10}],
+        },
+    }
+
+
+def _verify_spec(cand_id: str = "c-1") -> dict:
+    return {
+        "schema_version": "2.1",
+        "task_kind": "verify",
+        "role": "verify",
+        "verify_task_id": f"tv-{cand_id}",
+        "candidate_id": cand_id,
+        "output_contract": "finding.schema.json",
+        "requires_new_attempt": True,
+        "input": {"guard_analysis": "untrusted hunter text"},
+    }
+
+
+def _worker_result(task_id: str, attempt_id: str, kind: str = "hunt", **extra) -> dict:
+    doc = {
+        "schema_version": "2.1",
+        "task_id": task_id,
+        "attempt_id": attempt_id,
+        "kind": kind,
+        "coverage": [
+            {
+                "snapshot_id": "snp-001",
+                "unit_id": "u-1",
+                "dimension": "context_supplied",
+                "ranges": [{"path": "app.py", "line_start": 1, "line_end": 10}],
+            }
+        ],
+        "records": [],
+        "overflow": [],
+    }
+    doc.update(extra)
+    return doc
+
+
+class TestLedgerV21(unittest.TestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.db_path = Path(self.temp_dir) / "events.db"
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-ledger-"))
+        self.db_path = self.temp_dir / "events.db"
         init_database(self.db_path)
-        self.conn = get_db_connection(self.db_path)
-
-        # Seed run
+        self.ledger = Ledger(self.db_path)
+        self.conn = self.ledger.conn
+        self.store = EventStore(self.conn)
+        self.budget = BudgetLedger(self.conn)
         self.run_id = "run-test-1"
-        self.conn.execute(
-            """
-            INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES (?, 'snp-001', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
-            """,
-            (self.run_id,),
-        )
+        self.store.create_run(self.run_id, "snp-001")
+        self.store.transition_state(self.run_id, "ready", "S0 and G0 complete")
+        self.budget.init_three_buckets(self.run_id, bucket_1_hunt=5, bucket_2_verify=5, bucket_3_escalate=2)
+        self.queue = TaskQueue(self.conn)
 
     def tearDown(self):
-        self.conn.close()
-        shutil.rmtree(self.temp_dir)
+        self.ledger.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_event_store_monotone_revision(self):
-        store = EventStore(self.conn)
-        rev1 = store.append_event(self.run_id, "test_event_1", "actor", {"k": 1})
-        rev2 = store.append_event(self.run_id, "test_event_2", "actor", {"k": 2})
+    def test_event_store_monotone_revision_and_allowlist(self):
+        events = self.store.get_events(self.run_id)
+        revs = [e["revision"] for e in events]
+        self.assertEqual(revs, list(range(1, len(events) + 1)))
 
-        self.assertEqual(rev1, 1)
-        self.assertEqual(rev2, 2)
+        # Unregistered custom event must be refused by registry
+        with self.assertRaises(RegistryUnregisteredError):
+            self.store.append_event(self.run_id, "unregistered_event_xyz", {"k": 1})
 
-        events = store.get_events(self.run_id)
-        self.assertEqual(len(events), 2)
-        self.assertEqual(events[0]["revision"], 1)
-        self.assertEqual(events[1]["revision"], 2)
+        # Unknown payload version refused cleanly
+        with self.assertRaises(VersionMismatchError):
+            self.store.append_event(self.run_id, "analysis_gap_recorded", {"gap_kind": "g", "reason": "r"}, payload_version="9.9")
 
-    def test_task_queue_claim_token_security(self):
-        queue = TaskQueue(self.conn)
-        t_id = queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
+    def test_task_queue_in_session_0600_claim_and_token_hash_only(self):
+        tid = self.queue.enqueue(self.run_id, "hunt:u-1", "hunt", _hunt_spec("u-1"))
+        offer = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)
 
-        claims = queue.claim(self.run_id, batch_size=1)
-        self.assertEqual(len(claims), 1)
-        raw_token = claims[0]["claim_token"]
-        att_id = claims[0]["attempt_id"]
+        # Stdout offer never exposes plaintext token
+        self.assertNotIn("claim_token", offer)
+        claim_file = self.temp_dir / offer["claim_path"]
+        self.assertTrue(claim_file.is_file())
+        self.assertEqual(stat.S_IMODE(claim_file.stat().st_mode), 0o600)
 
-        # Check that plain token is NOT stored in the database!
-        row = self.conn.execute(
-            "SELECT token_digest FROM attempts WHERE attempt_id = ?",
-            (att_id,),
+        claim_disk = json.loads(claim_file.read_text(encoding="utf-8"))
+        raw_token = claim_disk["claim_token"]
+
+        db_claim = self.conn.execute(
+            "SELECT token_sha256, generation FROM claims WHERE attempt_id = ?",
+            (offer["attempt_id"],),
         ).fetchone()
-        self.assertNotEqual(row["token_digest"], raw_token)
-        self.assertEqual(len(row["token_digest"]), 64)
+        self.assertIsNotNone(db_claim)
+        self.assertNotEqual(db_claim["token_sha256"], raw_token)
+        self.assertEqual(len(db_claim["token_sha256"]), 64)
 
-    def test_task_queue_submit_idempotency_and_conflict(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
+    def test_submit_idempotency_content_conflict_dry_run_and_validation_rejected(self):
+        tid = self.queue.enqueue(self.run_id, "hunt:u-1", "hunt", _hunt_spec("u-1"))
+        offer = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)
+        att_id = offer["attempt_id"]
+        valid_res = _worker_result(tid, att_id, "hunt")
 
-        # First submission succeeds
-        res1 = queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-abc",
+        # --dry-run validates without committing state
+        dry = self.queue.submit(att_id, valid_res, mode="in_session", run_dir=self.temp_dir, dry_run=True)
+        self.assertTrue(dry["dry_run"])
+        self.assertTrue(dry["valid"])
+        trow = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+        self.assertEqual(trow["state"], "claimed")
+
+        # Invalid payload rolls back, logs tasks/<id>/validation.json, raises ValidationRejected
+        bad_res = {"schema_version": "2.1", "task_id": tid, "attempt_id": att_id, "kind": "hunt"}
+        with self.assertRaises(ValidationRejected) as ctx:
+            self.queue.submit(att_id, bad_res, mode="in_session", run_dir=self.temp_dir)
+        self.assertEqual(ctx.exception.exit_code, 4)
+        self.assertTrue((self.temp_dir / "tasks" / tid / "validation.json").is_file())
+
+        # Valid submission commits atomically (done + coverage + downstream verify enqueue)
+        downstream = [{"task_key": "verify:c-1", "kind": "verify", "spec": _verify_spec("c-1")}]
+        rec1 = self.queue.submit(
+            att_id,
+            valid_res,
+            mode="in_session",
+            run_dir=self.temp_dir,
+            downstream_specs=downstream,
         )
-        self.assertTrue(res1["ok"])
-        self.assertFalse(res1["replayed"])
+        self.assertFalse(rec1.get("idempotent_replay", False))
+        self.assertEqual(len(rec1["derived_task_ids"]), 1)
 
-        # Replay with same digest returns existing receipt
-        res2 = queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-abc",
+        # Exact same payload is idempotently replayed with zero new events
+        rev_before = self.conn.execute("SELECT revision FROM runs WHERE run_id = ?", (self.run_id,)).fetchone()["revision"]
+        rec2 = self.queue.submit(att_id, valid_res, mode="in_session", run_dir=self.temp_dir)
+        self.assertTrue(rec2["idempotent_replay"])
+        rev_after = self.conn.execute("SELECT revision FROM runs WHERE run_id = ?", (self.run_id,)).fetchone()["revision"]
+        self.assertEqual(rev_before, rev_after)
+
+        # Conflicting payload raises ContentConflictError and preserves original done projection
+        conflict_res = _worker_result(tid, att_id, "hunt", cards_cited=["py-01"])
+        with self.assertRaises(ContentConflictError) as conflict_ctx:
+            self.queue.submit(att_id, conflict_res, mode="in_session", run_dir=self.temp_dir)
+        self.assertEqual(conflict_ctx.exception.error_code, "CONTENT_CONFLICT")
+        self.assertEqual(
+            self.conn.execute("SELECT result_digest FROM attempts WHERE attempt_id = ?", (att_id,)).fetchone()["result_digest"],
+            rec1["result_digest"],
         )
-        self.assertTrue(res2["ok"])
-        self.assertTrue(res2["replayed"])
-        self.assertEqual(res1["receipt"], res2["receipt"])
 
-        # Replay with different digest raises IdempotencyConflictError
-        with self.assertRaises(IdempotencyConflictError):
-            queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-DIFFERENT",
+    def test_in_tx_callback_failure_rolls_back_whole_submission(self):
+        """STR21-018 / SWR21-012⑥: a fan-out callback failure inside the
+        submit transaction rolls back done + coverage + downstream enqueue --
+        the attempt stays claimable and nothing tears."""
+        tid = self.queue.enqueue(self.run_id, "hunt:u-tx", "hunt", _hunt_spec("u-tx"))
+        offer = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)
+        att = offer["attempt_id"]
+        downstream = [{"task_key": "verify:c-tx", "kind": "verify", "spec": _verify_spec("c-tx")}]
+        valid = _worker_result(tid, att, "hunt")
+
+        def _boom():
+            raise RuntimeError("simulated fan-out crash inside the transaction")
+
+        with self.assertRaises(RuntimeError):
+            self.queue.submit(
+                att, valid, mode="in_session", run_dir=self.temp_dir,
+                downstream_specs=downstream, in_tx_callback=_boom,
             )
+        # Nothing committed: task reclaimable, no done, no downstream task, no events advanced.
+        trow = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+        self.assertEqual(trow["state"], "claimed")
+        verify_row = self.conn.execute(
+            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key = 'verify:c-tx'",
+            (self.run_id,),
+        ).fetchone()["cnt"]
+        self.assertEqual(verify_row, 0)
+        att_row = self.conn.execute(
+            "SELECT status FROM attempts WHERE attempt_id = ?", (att,)
+        ).fetchone()
+        self.assertEqual(att_row["status"], "claimed")
 
-    def test_budget_reservation_and_exhaustion(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=2, unit="tasks", mode="enforced")
+        # The same attempt can be resubmitted successfully after the crash.
+        receipt = self.queue.submit(
+            att, valid, mode="in_session", run_dir=self.temp_dir,
+            downstream_specs=downstream,
+        )
+        self.assertFalse(receipt.get("idempotent_replay", False))
+        trow = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+        self.assertEqual(trow["state"], "done")
+        verify_row = self.conn.execute(
+            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key = 'verify:c-tx'",
+            (self.run_id,),
+        ).fetchone()["cnt"]
+        self.assertEqual(verify_row, 1)
 
-        # Reserve 1
-        budget.reserve(self.run_id, "att-1", "tasks", 1)
-        # Reserve 1
-        budget.reserve(self.run_id, "att-2", "tasks", 1)
+    def test_enqueue_content_conflict_and_claim_blocked_when_paused(self):
+        tid1 = self.queue.enqueue(self.run_id, "hunt:k1", "hunt", _hunt_spec("u-1"))
+        # Same key + same spec is idempotent
+        tid2 = self.queue.enqueue(self.run_id, "hunt:k1", "hunt", _hunt_spec("u-1"))
+        self.assertEqual(tid1, tid2)
+        # Same key + different spec raises CONTENT_CONFLICT
+        with self.assertRaises(ContentConflictError):
+            self.queue.enqueue(self.run_id, "hunt:k1", "hunt", _hunt_spec("u-other"))
 
-        # Third reserve exceeds limit and raises BudgetExhaustedError
-        with self.assertRaises(BudgetExhaustedError):
-            budget.reserve(self.run_id, "att-3", "tasks", 1)
+        # Active -> paused blocks further claim
+        self.store.transition_state(self.run_id, "active", "activated")
+        self.store.transition_state(self.run_id, "paused", "user pause")
+        with self.assertRaises(StateError):
+            self.queue.claim(tid1, mode="driver")
 
-    def test_artifact_publishing_and_corruption_detection(self):
+    def test_artifact_atomic_publish_and_corruption_detection(self):
         mgr = ArtifactManager(self.temp_dir, self.conn)
-        art = mgr.publish_artifact(self.run_id, "report", "report.md", b"# Report")
-        self.assertTrue((Path(self.temp_dir) / "report.md").exists())
-
-        # Verification passes
+        meta = mgr.publish_artifact(
+            self.run_id, "report", "report/REPORT.md", b"# Final Report\n", report_generation_id=1, layer="B1"
+        )
+        self.assertEqual(mgr.read_published_bytes(self.run_id, meta["artifact_id"]), b"# Final Report\n")
         mgr.verify_artifacts(self.run_id)
 
-        # Delete artifact to simulate storage corruption
-        (Path(self.temp_dir) / "report.md").unlink()
-        with self.assertRaises(CorruptRunError):
+        # Corrupt artifact file on disk -> detected
+        (self.temp_dir / "report" / "REPORT.md").write_text("tampered", encoding="utf-8")
+        with self.assertRaises(LedgerCorruptError):
             mgr.verify_artifacts(self.run_id)
 
-    # ------------------------------------------------------------------
-    # DSR-066: dispatch priority ordering
-    # ------------------------------------------------------------------
-    def test_claim_respects_priority_order(self):
-        queue = TaskQueue(self.conn)
-        low = queue.enqueue(self.run_id, "hunt:low", "hunt", {"unit": "low"}, priority=10)
-        high = queue.enqueue(self.run_id, "hunt:high", "hunt", {"unit": "high"}, priority=20)
-
-        claims = queue.claim(self.run_id, batch_size=2)
-        self.assertEqual(len(claims), 2)
-        # Higher numeric priority (T1) is dispatched first
-        self.assertEqual(claims[0]["task_id"], high)
-        self.assertEqual(claims[1]["task_id"], low)
-
-    # ------------------------------------------------------------------
-    # DSR-066: stop sequence — dispatch only while the run is active
-    # ------------------------------------------------------------------
-    def test_claim_blocked_when_run_not_active(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-
-        self.conn.execute("UPDATE runs SET state = 'paused' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(InvalidStateError):
-            queue.claim(self.run_id, batch_size=1)
-
-        self.conn.execute("UPDATE runs SET state = 'complete' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(InvalidStateError):
-            queue.claim(self.run_id, batch_size=1)
-
-    # ------------------------------------------------------------------
-    # DSR-033: usage collection and usage-based settlement
-    # ------------------------------------------------------------------
-    def test_usage_validation_rejections(self):
-        with self.assertRaises(UnsupportedSchemaError):
-            parse_usage({"schema_version": "9.9", "attempt_id": "a", "dimension": "tasks",
-                         "availability": "exact", "value": 1, "unit": "tasks", "source": "cli"})
-        with self.assertRaises(Exception) as ctx:
-            parse_usage({"attempt_id": "a", "dimension": "tasks", "availability": "exact",
-                         "value": 1, "unit": "tasks", "source": "cli"})
-        self.assertIn("schema_version", str(ctx.exception))
-        # Missing required field
-        with self.assertRaises(Exception):
-            parse_usage({"schema_version": "1.0", "attempt_id": "a", "dimension": "tasks",
-                         "availability": "exact", "value": 1, "unit": "tasks"})
-        # Unknown field
-        with self.assertRaises(Exception):
-            parse_usage({"schema_version": "1.0", "attempt_id": "a", "dimension": "tasks",
-                         "availability": "exact", "value": 1, "unit": "tasks", "source": "s",
-                         "extra": 1})
-        # exact without value
-        with self.assertRaises(Exception):
-            parse_usage({"schema_version": "1.0", "attempt_id": "a", "dimension": "tasks",
-                         "availability": "exact", "unit": "tasks", "source": "s"})
-        # unavailable with a value is invalid
-        with self.assertRaises(Exception):
-            parse_usage({"schema_version": "1.0", "attempt_id": "a", "dimension": "tasks",
-                         "availability": "unavailable", "value": 3, "unit": "tasks",
-                         "source": "s", "reason": "lost"})
-        # valid unavailable usage
-        rec = parse_usage({"schema_version": "1.0", "attempt_id": "a", "dimension": "tasks",
-                           "availability": "unavailable", "unit": "tasks", "source": "s",
-                           "reason": "process lost"})
-        self.assertIsNone(rec.value)
-
-    def test_submit_with_usage_settles_real_amount(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=5, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-
-        res = queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-usage",
-            usage={
-                "schema_version": "1.0",
-                "attempt_id": claim["attempt_id"],
-                "dimension": "tasks",
-                "availability": "exact",
-                "value": 1,
-                "unit": "tasks",
-                "source": "host_cli_report",
-            },
-        )
-        self.assertTrue(res["ok"])
-
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        self.assertEqual(summary["settled"], 1)
-        self.assertEqual(summary["reserved"], 0)
-        # DSR-033: exact availability with recorded source
-        self.assertEqual(summary["availability"], "exact")
-        self.assertEqual(summary["source"], "host_cli_report")
-        self.assertEqual(summary["value"], 1)
-
-    def test_submit_without_usage_settles_unknown_not_one(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=2, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-nousage",
-        )
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        # Unknown usage is settled at the reserved amount, availability unavailable
-        self.assertEqual(summary["settled"], 1)
-        self.assertEqual(summary["reserved"], 0)
-        self.assertEqual(summary["availability"], "unavailable")
-        self.assertIsNone(summary["source"])
-        self.assertIsNone(summary["value"])
-
-    def test_submit_usage_unavailable_retains_consumption(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tokens", limit_val=10, unit="tokens", mode="enforced")
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-unavail",
-            usage={
-                "schema_version": "1.0",
-                "attempt_id": claim["attempt_id"],
+    def test_nullable_usage_validation_and_attempt_mismatch(self):
+        u_ok = parse_usage(
+            {
+                "schema_version": "2.1",
+                "attempt_id": "att-1",
                 "dimension": "tokens",
                 "availability": "unavailable",
+                "value": None,
                 "unit": "tokens",
-                "source": "host_cli_report",
-                "reason": "worker process lost",
-            },
+                "source": "in_session",
+                "reason": "no host telemetry",
+            }
         )
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tokens"]
-        self.assertEqual(summary["availability"], "unavailable")
-        self.assertEqual(summary["source"], "host_cli_report")
-        # DSR-033: missing value stays null, never defaulted
-        self.assertIsNone(summary["value"])
-
-    def test_submit_usage_attempt_id_mismatch_rejected(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        with self.assertRaises(Exception) as ctx:
-            queue.submit(
-                run_id=self.run_id,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-x",
-                usage={"schema_version": "1.0", "attempt_id": "att-other", "dimension": "tasks",
-                       "availability": "exact", "value": 1, "unit": "tasks", "source": "s"},
-            )
-        self.assertIn("attempt", str(ctx.exception))
-        # The failed submission must not settle or complete the task
-        state = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (claim["task_id"],)).fetchone()
-        self.assertEqual(state["state"], "claimed")
-
-    # ------------------------------------------------------------------
-    # DSR-019: lease reclamation
-    # ------------------------------------------------------------------
-    def test_reclaim_expired_attempts(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        task_id = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-
-        # Budget fully reserved; any further claim would fail
-        with self.assertRaises(BudgetExhaustedError):
-            budget.reserve(self.run_id, "att-other", "tasks", 1)
-
-        # Expire the lease
-        self.conn.execute("UPDATE attempts SET expires_at = '2000-01-01T00:00:00+00:00' WHERE attempt_id = ?",
-                          (claim["attempt_id"],))
-
-        reclaimed = queue.reclaim_expired_attempts(self.run_id)
-        self.assertEqual(len(reclaimed), 1)
-        self.assertEqual(reclaimed[0]["task_id"], task_id)
-        self.assertEqual(reclaimed[0]["reservations_released"], 1)
-
-        # Task is queued again with generation+1; old attempt expired
-        row = self.conn.execute("SELECT state, generation FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
-        self.assertEqual(row["state"], "queued")
-        self.assertEqual(row["generation"], 2)
-        att = self.conn.execute("SELECT status FROM attempts WHERE attempt_id = ?", (claim["attempt_id"],)).fetchone()
-        self.assertEqual(att["status"], "expired")
-
-        # Reservation released: the budget is available again
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        self.assertEqual(summary["reserved"], 0)
-
-        # Late submission of the expired attempt is rejected
-        with self.assertRaises(StaleAttemptError):
-            queue.submit(
-                run_id=self.run_id,
-                task_id=task_id,
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-late",
+        self.assertIsNone(u_ok.value)
+        with self.assertRaises(InvalidInputError):
+            parse_usage(
+                {
+                    "schema_version": "2.1",
+                    "attempt_id": "att-1",
+                    "dimension": "tokens",
+                    "availability": "unavailable",
+                    "value": 0,
+                    "unit": "tokens",
+                    "source": "in_session",
+                    "reason": "cannot have value when unavailable",
+                }
             )
 
-        # Re-claim succeeds with a fresh generation and reservation
-        claim2 = queue.claim(self.run_id, batch_size=1)[0]
-        self.assertEqual(claim2["generation"], 3)
-
-    def test_reclaim_ignores_unexpired_attempts(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        queue.claim(self.run_id, batch_size=1)
-        self.assertEqual(queue.reclaim_expired_attempts(self.run_id), [])
-
-    # ------------------------------------------------------------------
-    # DSR-019 / L-11: forced reclamation of valid (unexpired) leases
-    # ------------------------------------------------------------------
-    def test_force_reclaim_revokes_valid_lease(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        task_id = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-
-        # A long lease (simulating a crashed driver that never submitted):
-        # the lease is still valid, so the default reclaim must remain a no-op.
-        claim = queue.claim(self.run_id, batch_size=1, lease_seconds=3600)[0]
-        original_expires_at = claim["expires_at"]
-        self.assertEqual(queue.reclaim_expired_attempts(self.run_id), [])
-
-        # Budget fully reserved by the stranded lease: nothing else can be
-        # claimed until the lease is revoked.
-        with self.assertRaises(BudgetExhaustedError):
-            budget.reserve(self.run_id, "att-other", "tasks", 1)
-
-        # Force reclamation: revokes the valid lease atomically.
-        reclaimed = queue.reclaim_expired_attempts(self.run_id, force=True)
-        self.assertEqual(len(reclaimed), 1)
-        record = reclaimed[0]
-        self.assertEqual(record["task_id"], task_id)
-        self.assertEqual(record["attempt_id"], claim["attempt_id"])
-        self.assertEqual(record["generation"], 2)
-        self.assertEqual(record["reservations_released"], 1)
-        self.assertTrue(record["forced"])
-        self.assertEqual(record["expires_at"], original_expires_at)
-
-        # Task queued again at generation+1; the attempt is expired.
-        row = self.conn.execute(
-            "SELECT state, generation FROM tasks WHERE task_id = ?", (task_id,)
-        ).fetchone()
-        self.assertEqual(row["state"], "queued")
-        self.assertEqual(row["generation"], 2)
-        att = self.conn.execute(
-            "SELECT status FROM attempts WHERE attempt_id = ?", (claim["attempt_id"],)
-        ).fetchone()
-        self.assertEqual(att["status"], "expired")
-
-        # Reservation released: the budget unit is available again.
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        self.assertEqual(summary["reserved"], 0)
-
-        # Late submission under the revoked lease is rejected even though the
-        # original lease had not yet expired (same stale semantics as expiry).
-        with self.assertRaises(StaleAttemptError):
-            queue.submit(
-                run_id=self.run_id,
-                task_id=task_id,
-                attempt_id=claim["attempt_id"],
-                generation=claim["generation"],
-                claim_token=claim["claim_token"],
-                worker_result={"records": []},
-                result_digest="digest-late",
+        tid = self.queue.enqueue(self.run_id, "hunt:u-m", "hunt", _hunt_spec("u-m"))
+        offer = self.queue.claim(tid, mode="driver")
+        with self.assertRaises(ValidationRejected):
+            self.queue.submit(
+                offer["attempt_id"],
+                _worker_result(tid, offer["attempt_id"]),
+                usage_data={
+                    "schema_version": "2.1",
+                    "attempt_id": "wrong-attempt",
+                    "dimension": "tokens",
+                    "availability": "exact",
+                    "value": 100,
+                    "unit": "tokens",
+                    "source": "driver",
+                },
             )
 
-        # The reclamation event carries the forced marker and the original
-        # lease expiry for auditability.
-        events = EventStore(self.conn).get_events(self.run_id)
-        expired_events = [e for e in events if e["event_type"] == "attempt_expired"]
-        self.assertEqual(len(expired_events), 1)
-        payload = expired_events[0]["payload"]
-        self.assertTrue(payload["forced"])
-        self.assertEqual(payload["expires_at"], original_expires_at)
-        self.assertEqual(payload["task_id"], task_id)
-        self.assertEqual(payload["generation"], 2)
+    def test_reclaim_expired_attempts_and_superseded_stale_reject(self):
+        tid = self.queue.enqueue(self.run_id, "hunt:u-exp", "hunt", _hunt_spec("u-exp"))
+        # Driver claims have no lease timeout
+        drv_offer = self.queue.claim(tid, mode="driver")
+        self.assertEqual(self.queue.reclaim_expired_attempts(self.run_id), [])
+        self.queue.fail_attempt(drv_offer["attempt_id"], "TIMEOUT", "host timed out", retryable=True)
 
-        # The queue is usable again: re-claim succeeds with a fresh
-        # generation and a fresh reservation.
-        claim2 = queue.claim(self.run_id, batch_size=1)[0]
-        self.assertEqual(claim2["generation"], 3)
-        self.assertNotEqual(claim2["attempt_id"], claim["attempt_id"])
+        # Re-claim in_session with expired TTL
+        sess_offer = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir, ttl_seconds=60)
+        past = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)).isoformat()
+        self.conn.execute("UPDATE attempts SET expires_at = ? WHERE attempt_id = ?", (past, sess_offer["attempt_id"]))
+        reclaimed = self.queue.reclaim_expired_attempts(self.run_id)
+        self.assertEqual(reclaimed, [sess_offer["attempt_id"]])
 
-    def test_force_reclaim_revokes_running_attempt(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        task_id = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1, lease_seconds=3600)[0]
-        queue.start(
-            run_id=self.run_id,
-            task_id=task_id,
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-        )
+        # Late submit on expired/reclaimed attempt rejected as STALE_ATTEMPT
+        with self.assertRaises(StaleAttemptError) as ctx:
+            self.queue.submit(
+                sess_offer["attempt_id"],
+                _worker_result(tid, sess_offer["attempt_id"]),
+                mode="in_session",
+                run_dir=self.temp_dir,
+            )
+        self.assertEqual(ctx.exception.error_code, "STALE_ATTEMPT")
 
-        reclaimed = queue.reclaim_expired_attempts(self.run_id, force=True)
-        self.assertEqual(len(reclaimed), 1)
-        row = self.conn.execute(
-            "SELECT state, generation FROM tasks WHERE task_id = ?", (task_id,)
-        ).fetchone()
-        self.assertEqual(row["state"], "queued")
-        self.assertEqual(row["generation"], 2)
-        att = self.conn.execute(
-            "SELECT status FROM attempts WHERE attempt_id = ?", (claim["attempt_id"],)
-        ).fetchone()
-        self.assertEqual(att["status"], "expired")
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        self.assertEqual(summary["reserved"], 0)
+    def test_version_compatibility_rejects_v1_or_v3(self):
+        self.assertEqual(check_version_compatibility(self.conn, self.run_id)["schema_version"], "2.1")
+        self.conn.execute("UPDATE runs SET schema_version = '1.0' WHERE run_id = ?", (self.run_id,))
+        with self.assertRaises(VersionMismatchError) as ctx:
+            check_version_compatibility(self.conn, self.run_id)
+        self.assertEqual(ctx.exception.exit_code, 2)
 
-    def test_force_reclaim_is_noop_when_nothing_is_in_flight(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        self.assertEqual(queue.reclaim_expired_attempts(self.run_id, force=True), [])
-
-        # Done attempts are terminal: force never revokes them.
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=10, unit="tasks", mode="enforced")
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-done",
-        )
-        self.assertEqual(queue.reclaim_expired_attempts(self.run_id, force=True), [])
-        row = self.conn.execute(
-            "SELECT state FROM tasks WHERE task_id = ?", (claim["task_id"],)
-        ).fetchone()
-        self.assertEqual(row["state"], "done")
-
-    # ------------------------------------------------------------------
-    # DSR-065: bounded retry and quarantine
-    # ------------------------------------------------------------------
-    def test_fail_attempt_retry_then_quarantine(self):
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=10, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        task_id = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-
-        # Attempt 1: retryable failure -> requeued
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        res = queue.fail_attempt(
-            run_id=self.run_id, task_id=task_id, attempt_id=claim["attempt_id"],
-            generation=claim["generation"], claim_token=claim["claim_token"],
-            reason="host timeout", retryable=True, max_retries=2,
-        )
-        self.assertEqual(res["action"], "requeued")
-        # Reservation of the failed attempt is released
-        summary = {b["dimension"]: b for b in budget.get_summary(self.run_id)}["tasks"]
-        self.assertEqual(summary["reserved"], 0)
-
-        # Attempt 2: retryable failure -> still requeued (generation increments per claim)
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        self.assertEqual(claim["generation"], 2)
-        res = queue.fail_attempt(
-            run_id=self.run_id, task_id=task_id, attempt_id=claim["attempt_id"],
-            generation=claim["generation"], claim_token=claim["claim_token"],
-            reason="host timeout again", retryable=True, max_retries=2,
-        )
-        self.assertEqual(res["action"], "requeued")
-
-        # Attempt 3: retries exhausted -> quarantined with coverage gap
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        self.assertEqual(claim["generation"], 3)
-        res = queue.fail_attempt(
-            run_id=self.run_id, task_id=task_id, attempt_id=claim["attempt_id"],
-            generation=claim["generation"], claim_token=claim["claim_token"],
-            reason="still failing", retryable=True, max_retries=2,
-        )
-        self.assertEqual(res["action"], "quarantined")
-
-        row = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
-        self.assertEqual(row["state"], "quarantined")
-
-        gaps = self.conn.execute(
-            "SELECT count(*) AS c FROM events WHERE run_id = ? AND event_type = 'coverage_gap'",
-            (self.run_id,),
-        ).fetchone()["c"]
-        self.assertEqual(gaps, 1)
-
-    def test_fail_attempt_non_retryable_quarantines_immediately(self):
-        queue = TaskQueue(self.conn)
-        task_id = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        res = queue.fail_attempt(
-            run_id=self.run_id, task_id=task_id, attempt_id=claim["attempt_id"],
-            generation=claim["generation"], claim_token=claim["claim_token"],
-            reason="malformed result", retryable=False, max_retries=2,
-        )
-        self.assertEqual(res["action"], "quarantined")
-        row = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
-        self.assertEqual(row["state"], "quarantined")
-
-    # ------------------------------------------------------------------
-    # DSR-016: event replay and payload version validation
-    # ------------------------------------------------------------------
-    def test_append_event_rejects_unknown_payload_version(self):
-        store = EventStore(self.conn)
-        with self.assertRaises(UnsupportedSchemaError):
-            store.append_event(self.run_id, "future_event", "actor", {"k": 1}, payload_version="2.0")
-
-    def test_replay_events_projection(self):
-        queue = TaskQueue(self.conn)
-        store = EventStore(self.conn)
-        store.append_event(self.run_id, "run_activated", "service", {})
-        t1 = queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        t2 = queue.enqueue(self.run_id, "hunt:u2", "hunt", {"unit": "u2"})
-        c1 = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id, task_id=c1["task_id"], attempt_id=c1["attempt_id"],
-            generation=c1["generation"], claim_token=c1["claim_token"],
-            worker_result={"records": []}, result_digest="d1",
-        )
-
-        store = EventStore(self.conn)
-        projection = store.replay_events(self.run_id)
-        self.assertEqual(projection["tasks_enqueued"], 2)
-        self.assertEqual(projection["claims"], 1)
-        self.assertEqual(projection["submissions"], 1)
-        self.assertEqual(projection["run_state"], "active")  # seeded run state is irrelevant; events decide
-        self.assertTrue(projection["revision_consistent"])
-
-        # Ledger tampering is detected by replay
-        self.conn.execute("UPDATE runs SET revision = 99 WHERE run_id = ?", (self.run_id,))
-        projection2 = store.replay_events(self.run_id)
-        self.assertFalse(projection2["revision_consistent"])
-
-    # ------------------------------------------------------------------
-    # DSR-072: version compatibility check
-    # ------------------------------------------------------------------
-    def test_version_compatibility(self):
-        # Supported format passes and returns version info
-        info = check_version_compatibility(self.conn)
-        self.assertEqual(info["schema_version"], "1.0")
-
-        # Older format rejected
-        self.conn.execute("UPDATE runs SET schema_version = '0.9' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(UnsupportedSchemaError):
-            check_version_compatibility(self.conn)
-
-        # Future format rejected
-        self.conn.execute("UPDATE runs SET schema_version = '2.0' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(UnsupportedSchemaError):
-            check_version_compatibility(self.conn)
-
-        # Future skill major rejected
-        self.conn.execute("UPDATE runs SET schema_version = '1.0', skill_version = '1.5.0' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(UnsupportedSchemaError):
-            check_version_compatibility(self.conn)
-
-        # No automatic migration happened
-        row = self.conn.execute("SELECT schema_version, skill_version FROM runs WHERE run_id = ?", (self.run_id,)).fetchone()
-        self.assertEqual(row["schema_version"], "1.0")
-        self.assertEqual(row["skill_version"], "1.5.0")
-
-    def test_version_compatibility_future_schema_rejected_on_claim(self):
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        self.conn.execute("UPDATE runs SET schema_version = '2.0' WHERE run_id = ?", (self.run_id,))
-        with self.assertRaises(UnsupportedSchemaError):
-            queue.claim(self.run_id, batch_size=1)
-
-
-    def test_concurrent_event_appends_unique_revisions(self):
-        """RUN-LESSONS (real run-009b): concurrent append_event from multiple
-        threads must serialize revisions -- never trip the (run_id, revision)
-        UNIQUE constraint (IFC-05 / SR-018)."""
-        import threading
-
-        n_threads, per_thread = 6, 15
-        errors = []
-
-        def worker(tid):
-            conn = get_db_connection(self.db_path)
-            try:
-                store = EventStore(conn)
-                for i in range(per_thread):
-                    try:
-                        store.append_event(
-                            self.run_id, "task_enqueued", f"worker-{tid}",
-                            {"seq": i, "thread": tid},
-                        )
-                    except Exception as e:  # noqa: BLE001
-                        errors.append(e)
-            finally:
-                conn.close()
-
-        threads = [threading.Thread(target=worker, args=(t,)) for t in range(n_threads)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        self.assertEqual(errors, [], f"concurrent appends failed: {errors[:3]}")
-        conn = get_db_connection(self.db_path)
-        try:
-            rows = conn.execute(
-                "SELECT revision FROM events ORDER BY revision"
-            ).fetchall()
-            revs = [r["revision"] for r in rows]
-            self.assertEqual(revs, list(range(1, len(revs) + 1)), "revisions must be contiguous 1..N")
-            runs = conn.execute("SELECT revision FROM runs").fetchone()
-            self.assertEqual(runs["revision"], len(revs))
-        finally:
-            conn.close()
 
 if __name__ == "__main__":
     unittest.main()
-
-    def test_submit_emits_usage_settled_event_ifc05(self):
-        """IFC-05 floor requirement: every settlement emits a usage_settled event
-        with availability and settled value/reason -- including unknown paths."""
-        budget = BudgetLedger(self.conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=5, unit="tasks", mode="enforced")
-        queue = TaskQueue(self.conn)
-        queue.enqueue(self.run_id, "hunt:u1", "hunt", {"unit": "u1"})
-        claim = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id,
-            task_id=claim["task_id"],
-            attempt_id=claim["attempt_id"],
-            generation=claim["generation"],
-            claim_token=claim["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-ifc05-exact",
-            usage={
-                "schema_version": "1.0",
-                "attempt_id": claim["attempt_id"],
-                "dimension": "tasks",
-                "availability": "exact",
-                "value": 2,
-                "unit": "tasks",
-                "source": "host_cli_report",
-            },
-        )
-
-        events = self.conn.execute(
-            "SELECT payload_json FROM events WHERE event_type = 'usage_settled' ORDER BY revision"
-        ).fetchall()
-        self.assertEqual(len(events), 1)
-        payload = json.loads(events[0]["payload_json"])
-        self.assertEqual(payload["attempt_id"], claim["attempt_id"])
-        self.assertEqual(payload["dimension"], "tasks")
-        self.assertEqual(payload["availability"], "exact")
-        self.assertEqual(payload["settled_value"], 2)
-        self.assertIsNone(payload["reason"])
-        self.assertEqual(payload["source"], "host_cli_report")
-
-        # Unknown-settlement path (no usage supplied) also emits the event
-        # with availability=unavailable and an explicit reason -- never zero.
-        queue.enqueue(self.run_id, "hunt:u2", "hunt", {"unit": "u2"})
-        claim2 = queue.claim(self.run_id, batch_size=1)[0]
-        queue.submit(
-            run_id=self.run_id,
-            task_id=claim2["task_id"],
-            attempt_id=claim2["attempt_id"],
-            generation=claim2["generation"],
-            claim_token=claim2["claim_token"],
-            worker_result={"records": []},
-            result_digest="digest-ifc05-unknown",
-        )
-        events = self.conn.execute(
-            "SELECT payload_json FROM events WHERE event_type = 'usage_settled' ORDER BY revision"
-        ).fetchall()
-        self.assertEqual(len(events), 2)
-        payload2 = json.loads(events[1]["payload_json"])
-        self.assertEqual(payload2["availability"], "unavailable")
-        self.assertIsNone(payload2["settled_value"])
-        self.assertTrue(payload2["reason"])

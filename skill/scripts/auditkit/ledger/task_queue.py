@@ -1,82 +1,120 @@
-"""Atomic task queue with lease management, generation tracking, and idempotent submission.
+"""Single-transaction TaskQueue with dual-engine claim/submit semantics (v2.1).
 
-Implements DSR-017 / DSR-018 / DSR-019 / DSR-020 / DSR-033 / DSR-065 / DSR-066 / DDS-04 / IFC-02:
-- Atomic enqueue, claim, start, submit, expire.
-- Claim and budget reservation run inside BEGIN IMMEDIATE ... COMMIT, so under
-  multi-process contention a given task is claimed at most once and the last
-  budget unit is reserved at most once.
-- Secure random claim token (only digest stored in DB, never exposed in logs).
-- Idempotent submit replay (same digest returns receipt, different digest conflicts).
-- Stale attempt and generation mismatch rejection.
-- Lease reclamation: expired claimed/running attempts are expired, tasks return
-  to the queue with generation+1 and their reservations are released (DSR-019).
-  ``reclaim_expired_attempts(force=True)`` additionally revokes valid unexpired
-  leases atomically — the crash-recovery path for a stranded driver (L-11).
-- Bounded task retry: retryable host failures requeue the task (a new attempt
-  with a new reservation and incremented generation is created on the next
-  claim); exceeding max_retries quarantines the task and records a coverage gap.
-  Error outputs are never normalized into successful results (DSR-065).
-- Dispatch priority ordering and the stop sequence: claims are only granted
-  while the run is active (DSR-066).
+Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §5.1, §7 and SWR21-012:
+- `enqueue`: idempotent by `task_key`; conflicting payload raises `ContentConflictError`.
+- `claim`: monotonic `generation+1`; `in_session` writes `0600` `claim.json` + stores SHA-256
+  only in `claims` table (stdout DTO NEVER includes plaintext token); `driver` has no lease timer.
+  Deprecated v1 `start()` method removed.
+- `next_batch`: per-bucket independent claiming (`Verify > Hunt`; Bucket 1 empty never stalls Bucket 2).
+- `submit`: transport-only fence/prose strip (zero semantic repair), canonical SHA-256 verification,
+  atomic `BEGIN IMMEDIATE` verification of generation/expiry/idempotency/conflict/schema/semantics,
+  `--dry-run` rollback, single-transaction commit of `done` + coverage + usage + downstream enqueues.
 """
 
-# 需求追踪 (Requirement Traceability)
-# ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
-# SWR-018  任务生命周期 queued→claimed→running→done/failed/quarantined；BEGIN IMMEDIATE 原子 claim、token 摘要、幂等回执、迟到拒绝、租约回收
-#   绑定实现: DSR-017, DSR-018, DSR-019, DSR-065, DSR-066
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
-#
-
 from __future__ import annotations
+
 import datetime
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 import uuid
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from auditkit.contracts.errors import (
-    BudgetExhaustedError,
-    IdempotencyConflictError,
+    ContentConflictError,
     InvalidInputError,
-    InvalidStateError,
+    LedgerCorruptError,
     StaleAttemptError,
-    StorageError,
+    StateError,
+    ValidationRejected,
 )
-from auditkit.ledger.budget import BudgetLedger
+from auditkit.contracts.schema_validator import (
+    canonical_json_sha256,
+    load_schema,
+    validate,
+    write_validation_log,
+)
+from auditkit.contracts.semantic_validator import semantic_check
+from auditkit.contracts.types import Violation
+from auditkit.ledger.budget import (
+    ADJUDICATE_POOL,
+    BUCKET_1_HUNT,
+    BUCKET_2_VERIFY,
+    BUCKET_3_ESCALATE,
+    BudgetLedger,
+)
 from auditkit.ledger.db import check_version_compatibility
 from auditkit.ledger.event_store import EventStore, utc_now_iso
-from auditkit.ledger.usage import parse_usage, store_usage
+from auditkit.ledger.usage import UsageRecord, parse_usage, store_usage
 
-# Default dispatch priorities (lower value = dispatched later). The service
-# assigns T1 (highest risk) units a higher numeric priority.
-DEFAULT_PRIORITY = 10
-# Task states that represent dispatched (in-flight or finished) work.
-DISPATCHED_TASK_STATES = ("claimed", "running", "done", "failed", "quarantined")
+DEFAULT_PRIORITY = 10.0
 
 
 def sha256_text(text: str) -> str:
-    """SHA-256 hex digest of UTF-8 text.
-
-    Requirements: SWR-018(support) / DSR-017(摘要)
-    """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def strip_transport_envelope(raw: Any) -> Dict[str, Any]:
+    """Strip only transport wrappers (markdown code fences / surrounding prose) before JSON parse.
+
+    Semantic mutation or syntactic auto-repair of malformed JSON is strictly forbidden.
+    """
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        raise ValueError(f"Expected JSON object or string, got {type(raw).__name__}")
+
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+
+    try:
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("Worker output root must be a JSON object")
+        return parsed
+    except json.JSONDecodeError:
+        # Extract outermost balanced JSON object brace span if transport prose wrapped it
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            candidate = text[start : end + 1]
+            parsed = json.loads(candidate)
+            if not isinstance(parsed, dict):
+                raise ValueError("Worker output root must be a JSON object")
+            return parsed
+        raise
+
+
+def _resolve_bucket_for_spec(spec: Dict[str, Any], kind: str) -> str:
+    if kind == "prove":
+        return BUCKET_3_ESCALATE
+    if kind == "verify":
+        if spec.get("adjudicate"):
+            return ADJUDICATE_POOL
+        if spec.get("second_opinion"):
+            return BUCKET_3_ESCALATE
+        return BUCKET_2_VERIFY
+    return BUCKET_1_HUNT
+
+
 class TaskQueue:
-    """Manages transactional task scheduling and execution attempts."""
+    """Transactional task lifecycle manager backed by EventStore and BudgetLedger."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
-        """Assemble event store and budget ledger for dispatch.
-
-        Requirements: SWR-018(support) / DSR-017(队列装配)
-        """
         self.conn = conn
-        self.event_store = EventStore(conn)
-        self.budget_ledger = BudgetLedger(conn)
+        self.events = EventStore(conn)
+        self.budget = BudgetLedger(conn)
+        self._task_spec_schema = load_schema("task_spec")
+        self._worker_result_schema = load_schema("worker_result")
 
     def enqueue(
         self,
@@ -84,678 +122,900 @@ class TaskQueue:
         task_key: str,
         kind: str,
         spec: Dict[str, Any],
-        priority: int = DEFAULT_PRIORITY,
+        priority: float = DEFAULT_PRIORITY,
+        *,
+        bucket_id: Optional[str] = None,
+        validate_spec: bool = True,
+        in_tx: bool = False,
     ) -> str:
-        """Enqueue a task deterministically.
+        """Enqueue a task deterministically; idempotent on matching payload, `ContentConflictError` on mismatch."""
+        if not isinstance(spec, dict):
+            raise ValidationRejected("task spec must be a JSON object")
 
-        Same task_key + same spec returns existing task_id.
-        Same task_key + different spec raises IdempotencyConflictError.
-        Requirements: SWR-018(确定性入队) / DSR-017(幂等入队)
-        """
-        spec_str = json.dumps(spec, sort_keys=True, ensure_ascii=False)
-        spec_digest = sha256_text(spec_str)
-
-        row = self.conn.execute(
-            "SELECT task_id, spec_digest FROM tasks WHERE run_id = ? AND task_key = ?",
-            (run_id, task_key),
-        ).fetchone()
-
-        if row:
-            if row["spec_digest"] == spec_digest:
-                return row["task_id"]
-            else:
-                raise IdempotencyConflictError(
-                    f"Task key conflict for '{task_key}': spec digest differs"
+        if validate_spec:
+            violations = validate(spec, self._task_spec_schema)
+            if violations:
+                raise ValidationRejected(
+                    f"task_spec rejected for key '{task_key}': {violations[0]}",
+                    violations=violations,
                 )
 
-        task_id = f"task-{uuid.uuid4().hex[:12]}"
-        self.conn.execute(
-            """
-            INSERT INTO tasks (task_id, run_id, task_key, kind, state, priority, generation, spec_digest, spec_json)
-            VALUES (?, ?, ?, ?, 'queued', ?, 0, ?, ?)
-            """,
-            (task_id, run_id, task_key, kind, priority, spec_digest, spec_str),
-        )
+        spec_digest = canonical_json_sha256(spec)
+        spec_json = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        target_bucket = bucket_id or _resolve_bucket_for_spec(spec, kind)
 
-        self.event_store.append_event(
-            run_id,
-            "task_enqueued",
-            "task_queue",
-            {"task_id": task_id, "task_key": task_key, "kind": kind, "priority": priority},
-        )
-        return task_id
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            check_version_compatibility(self.conn, run_id=run_id)
+            run_row = self.conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if run_row is None:
+                raise LedgerCorruptError(f"Run '{run_id}' does not exist")
 
-    def _check_dispatch_allowed(self, run_id: str) -> None:
-        """Enforce the stop sequence: tasks are only dispatched while run is active (DSR-066). Requirements: SWR-018(support) / DSR-066(停止序列)"""
-        row = self.conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-        if not row:
-            raise InvalidInputError(f"Run '{run_id}' not found")
-        if row["state"] != "active":
-            raise InvalidStateError(
-                f"Dispatch is not allowed while run '{run_id}' is in state '{row['state']}' "
-                "(stop sequence: new tasks are only granted to active runs)"
+            existing = self.conn.execute(
+                "SELECT task_id, spec_digest FROM tasks WHERE run_id = ? AND task_key = ?",
+                (run_id, task_key),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["spec_digest"]) == spec_digest:
+                    if not in_tx:
+                        self.conn.execute("COMMIT;")
+                    return str(existing["task_id"])
+                raise ContentConflictError(
+                    f"CONTENT_CONFLICT: task_key '{task_key}' already enqueued with different payload digest",
+                    details={
+                        "run_id": run_id,
+                        "task_key": task_key,
+                        "existing_task_id": str(existing["task_id"]),
+                        "existing_digest": str(existing["spec_digest"]),
+                        "incoming_digest": spec_digest,
+                    },
+                )
+
+            task_id = f"task-{uuid.uuid4().hex[:12]}"
+            self.conn.execute(
+                """
+                INSERT INTO tasks (task_id, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)
+                """,
+                (task_id, run_id, task_key, kind, target_bucket, float(priority), spec_digest, spec_json),
             )
+            self.events.append_event(
+                run_id,
+                "task_enqueued",
+                {"task_id": task_id, "task_key": task_key, "task_kind": kind, "bucket_id": target_bucket},
+                in_tx=True,
+            )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return task_id
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
 
     def claim(
         self,
-        run_id: str,
-        batch_size: int = 1,
-        lease_seconds: int = 300,
-        worker_id: str = "worker",
-    ) -> List[Dict[str, Any]]:
-        """Atomically claim up to batch_size queued tasks using BEGIN IMMEDIATE (DSR-017).
+        task_id: str,
+        mode: str = "driver",
+        *,
+        attempt_id: Optional[str] = None,
+        ttl_seconds: int = 3600,
+        run_dir: Optional[str | Path] = None,
+        packet_ref: Optional[str] = None,
+        in_tx: bool = False,
+    ) -> Dict[str, Any]:
+        """Atomically claim `task_id`, increment generation, reserve its bucket, and handle claim.json.
 
-        The candidate selection, budget reservation, and state transition all run
-        inside one immediate transaction, so competing workers can never claim the
-        same task twice nor race for the last budget unit. Tasks are selected by
-        descending priority (higher numeric priority dispatched first), then by
-        task_id for determinism.
-        Requirements: SWR-018(原子领取), SWR-019 / DSR-017(单次领取), DSR-020(预留同事务), DSR-066(维度保护)
+        - `in_session`: writes `0600` `tasks/<task_id>/attempts/<attempt_id>/claim.json`
+          and stores SHA-256 digest in `claims` table; stdout offer NEVER exposes plaintext token.
+        - `driver`: holds claim in memory only without wall-clock lease timeouts or disk token file.
         """
-        self._check_dispatch_allowed(run_id)
-        # DSR-072: fail closed on unsupported persisted formats before dispatch.
-        check_version_compatibility(self.conn, run_id)
+        if mode not in ("driver", "in_session"):
+            raise InvalidInputError(f"Unsupported claim mode '{mode}'; expected 'driver' or 'in_session'")
 
-        now = datetime.datetime.now(datetime.timezone.utc)
-        expires_at = (now + datetime.timedelta(seconds=lease_seconds)).isoformat()
-        claims: List[Dict[str, Any]] = []
-
-        self.conn.execute("BEGIN IMMEDIATE")
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
         try:
-            # Find candidate queued tasks in dispatch priority order
-            rows = self.conn.execute(
-                """
-                SELECT task_id, kind, generation, priority, spec_json
-                FROM tasks
-                WHERE run_id = ? AND state = 'queued'
-                ORDER BY priority DESC, task_id ASC
-                LIMIT ?
-                """,
-                (run_id, batch_size),
-            ).fetchall()
+            trow = self.conn.execute(
+                "SELECT task_id, run_id, kind, bucket_id, state, generation, spec_json FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if trow is None:
+                raise InvalidInputError(f"Task '{task_id}' not found")
 
-            for r in rows:
-                task_id = r["task_id"]
-                kind = r["kind"]
-                new_gen = r["generation"] + 1
-                attempt_id = f"att-{uuid.uuid4().hex[:12]}"
-                claim_token = secrets.token_hex(16)
-                token_digest = sha256_text(claim_token)
+            run_id = str(trow["run_id"])
+            check_version_compatibility(self.conn, run_id=run_id)
+            rrow = self.conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if rrow is None:
+                raise LedgerCorruptError(f"Run '{run_id}' missing")
+            run_state = str(rrow["state"])
 
-                # Try budget reservation (1 task) inside the same transaction
-                is_hunt = (kind == "hunt")
-                try:
-                    self.budget_ledger.reserve(run_id, attempt_id, "tasks", 1, is_hunt_task=is_hunt)
-                except BudgetExhaustedError as e:
-                    # Stop sequence (DSR-066): budget exhausted, record reason and stop dispatch
-                    self.event_store.append_event(
-                        run_id,
-                        "budget_exhausted",
-                        worker_id,
-                        {
-                            "dimension": "tasks",
-                            "reason": str(e),
-                            "blocked_task_id": task_id,
-                        },
-                    )
-                    break
-                except Exception as e:  # noqa: BLE001 - keep the claim loop alive
-                    # SWR-018: a non-budget reservation failure must not
-                    # vanish silently. Record the failure with its
-                    # reason/attempt context (the task stays queued and no
-                    # attempt row exists yet), then stop claiming further
-                    # tasks — the loop never crashes on a reservation error.
-                    self.event_store.append_event(
-                        run_id,
-                        "reserve_failed",
-                        worker_id,
-                        {
-                            "dimension": "tasks",
-                            "reason": str(e),
-                            "error": e.__class__.__name__,
-                            "attempt_id": attempt_id,
-                            "blocked_task_id": task_id,
-                        },
-                    )
-                    break
-
-                # Update task state and insert attempt
-                self.conn.execute(
-                    "UPDATE tasks SET state = 'claimed', generation = ? WHERE task_id = ?",
-                    (new_gen, task_id),
+            if run_state == "ready":
+                self.events.transition_state(run_id, "active", "first task attempt claimed", in_tx=True)
+            elif run_state not in ("active", "adjudicating"):
+                raise StateError(
+                    f"Cannot claim task '{task_id}' while run '{run_id}' is in state '{run_state}'",
+                    details={"run_id": run_id, "state": run_state},
                 )
+
+            if str(trow["state"]) not in ("pending", "failed"):
+                raise StateError(
+                    f"Task '{task_id}' is in state '{trow['state']}', cannot claim",
+                    details={"task_id": task_id, "task_state": trow["state"]},
+                )
+
+            next_gen = int(trow["generation"]) + 1
+            att_id = attempt_id or f"att-{uuid.uuid4().hex[:12]}"
+            bucket_id = str(trow["bucket_id"] or BUCKET_1_HUNT)
+
+            # Reserve from the task's isolated bucket. Continuation children
+            # (cont:*) are priced at the bucket-1 configured fold-rate
+            # multiplier (SDR21-019: 可配置的 continuation 折算倍率) so the
+            # plan quota accounts their true cost instead of a flat 1.
+            cont_pricing = 1.0
+            try:
+                row_key = self.conn.execute(
+                    "SELECT task_key FROM tasks WHERE task_id = ?", (task_id,)
+                ).fetchone()
+                if row_key and str(row_key["task_key"] or "").startswith("cont:"):
+                    cont_pricing = float(
+                        self.budget.get_continuation_pricing(run_id).get("continuation_multiplier", 1.0)
+                    )
+            except Exception:
+                cont_pricing = 1.0
+            reserve_amount = max(1, int(round(cont_pricing)))
+            self.budget.reserve(run_id, bucket_id, att_id, reserve_amount, in_tx=True)
+
+            # Expire any prior unsubmitted attempts cleanly
+            self.conn.execute(
+                "UPDATE attempts SET status = 'superseded' WHERE task_id = ? AND status IN ('claimed', 'running')",
+                (task_id,),
+            )
+
+            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            pkt_rel = packet_ref or f"tasks/{task_id}/packet.json"
+            if mode == "in_session":
+                expires_at = (now_dt + datetime.timedelta(seconds=max(1, int(ttl_seconds)))).isoformat()
+                raw_token = secrets.token_urlsafe(32)
+                token_sha = sha256_text(raw_token)
+            else:
+                expires_at = "driver-no-lease"
+                raw_token = None
+                token_sha = "driver-ephemeral"
+
+            self.conn.execute(
+                """
+                INSERT INTO attempts (attempt_id, task_id, generation, mode, status, token_digest, expires_at)
+                VALUES (?, ?, ?, ?, 'claimed', ?, ?)
+                """,
+                (att_id, task_id, next_gen, mode, token_sha, expires_at),
+            )
+            self.conn.execute("UPDATE tasks SET state = 'claimed', generation = ? WHERE task_id = ?", (next_gen, task_id))
+
+            claim_file_rel = None
+            if mode == "in_session":
                 self.conn.execute(
                     """
-                    INSERT INTO attempts (attempt_id, task_id, generation, status, token_digest, expires_at)
-                    VALUES (?, ?, ?, 'claimed', ?, ?)
+                    INSERT INTO claims (attempt_id, run_id, task_id, token_sha256, generation, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (attempt_id, task_id, new_gen, token_digest, expires_at),
+                    (att_id, run_id, task_id, token_sha, next_gen, expires_at),
                 )
+                if run_dir is not None:
+                    claim_rel = f"tasks/{task_id}/attempts/{att_id}/claim.json"
+                    claim_abs = Path(run_dir) / claim_rel
+                    claim_abs.parent.mkdir(parents=True, exist_ok=True)
+                    claim_payload = {
+                        "schema_version": "2.1",
+                        "run_id": run_id,
+                        "task_id": task_id,
+                        "attempt_id": att_id,
+                        "generation": next_gen,
+                        "claim_token": raw_token,
+                        "expires_at": expires_at,
+                        "packet_ref": pkt_rel,
+                        "bucket": bucket_id,
+                    }
+                    fd = os.open(claim_abs, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.write(fd, (json.dumps(claim_payload, indent=2) + "\n").encode("utf-8"))
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    os.chmod(claim_abs, 0o600)
+                    claim_file_rel = claim_rel
 
-                self.event_store.append_event(
-                    run_id,
-                    "attempt_claimed",
-                    worker_id,
-                    {"task_id": task_id, "attempt_id": attempt_id, "generation": new_gen, "expires_at": expires_at},
-                )
+            self.events.append_event(
+                run_id,
+                "attempt_claimed",
+                {"task_id": task_id, "attempt_id": att_id, "generation": next_gen, "mode": mode},
+                in_tx=True,
+            )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
 
-                claims.append({
-                    "schema_version": "1.0",
-                    "run_id": run_id,
-                    "task_id": task_id,
-                    "attempt_id": attempt_id,
-                    "generation": new_gen,
-                    "claim_token": claim_token,
-                    "expires_at": expires_at,
-                    "packet_ref": f"tasks/{task_id}/packet.json",
-                    "spec": json.loads(r["spec_json"]),
-                })
-        except BaseException:
-            self.conn.execute("ROLLBACK")
+            # Stdout-safe return payload NEVER leaks raw `claim_token`
+            offer: Dict[str, Any] = {
+                "run_id": run_id,
+                "task_id": task_id,
+                "attempt_id": att_id,
+                "generation": next_gen,
+                "mode": mode,
+                "kind": str(trow["kind"]),
+                "bucket_id": bucket_id,
+                "expires_at": expires_at,
+                "packet_ref": pkt_rel,
+            }
+            if claim_file_rel:
+                offer["claim_path"] = claim_file_rel
+            return offer
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
             raise
 
-        self.conn.execute("COMMIT")
-        return claims
-
-    def release_claim(
+    def next_batch(
         self,
+        run_id: str,
+        limit: int = 1,
+        *,
+        mode: str = "in_session",
+        run_dir: Optional[str | Path] = None,
+        ttl_seconds: int = 3600,
+        allowed_kinds: Optional[Iterable[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Claim up to `limit` queued tasks respecting per-bucket independent quota (`Verify > Hunt`)."""
+        check_version_compatibility(self.conn, run_id=run_id)
+        if limit <= 0:
+            return []
+
+        self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            kind_filter = ""
+            kind_params: Tuple[Any, ...] = ()
+            if allowed_kinds is not None:
+                kinds = [str(k) for k in allowed_kinds]
+                if not kinds:
+                    self.conn.execute("ROLLBACK;")
+                    return []
+                kind_filter = f" AND kind IN ({','.join('?' for _ in kinds)})"
+                kind_params = tuple(kinds)
+            rows = self.conn.execute(
+                f"""
+                SELECT task_id, bucket_id, kind
+                FROM tasks
+                WHERE run_id = ? AND state IN ('pending', 'failed'){kind_filter}
+                ORDER BY
+                    CASE bucket_id
+                        WHEN 'adjudicate_pool' THEN 0
+                        WHEN 'bucket_2_verify' THEN 1
+                        WHEN 'bucket_3_escalate' THEN 2
+                        ELSE 3
+                    END ASC,
+                    priority DESC,
+                    task_id ASC
+                """,
+                (run_id,) + kind_params,
+            ).fetchall()
+
+            claimed: List[Dict[str, Any]] = []
+            for r in rows:
+                if len(claimed) >= limit:
+                    break
+                bucket = str(r["bucket_id"])
+                if self.budget.get_remaining(run_id, bucket) <= 0:
+                    # Bucket 1 exhausted skips Hunt tasks while Bucket 2 Verify still runs!
+                    continue
+                offer = self.claim(
+                    str(r["task_id"]),
+                    mode=mode,
+                    run_dir=run_dir,
+                    ttl_seconds=ttl_seconds,
+                    in_tx=True,
+                )
+                claimed.append(offer)
+
+            self.conn.execute("COMMIT;")
+            return claimed
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+
+    def _resolve_claim_token(
+        self,
+        task_id: str,
+        attempt_id: str,
+        *,
+        claim_token: Optional[str],
+        claim_json_path: Optional[str | Path],
+        run_dir: Optional[str | Path],
+    ) -> Optional[str]:
+        if claim_token:
+            return claim_token
+        candidate_path: Optional[Path] = None
+        if claim_json_path is not None:
+            candidate_path = Path(claim_json_path)
+        elif run_dir is not None:
+            p = Path(run_dir) / "tasks" / task_id / "attempts" / attempt_id / "claim.json"
+            if p.is_file():
+                candidate_path = p
+        if candidate_path is not None and candidate_path.is_file():
+            try:
+                obj = json.loads(candidate_path.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and obj.get("claim_token"):
+                    return str(obj["claim_token"])
+            except (OSError, json.JSONDecodeError):
+                return None
+        return None
+
+    def _write_conflict_log_and_event(
+        self,
+        *,
         run_id: str,
         task_id: str,
         attempt_id: str,
-        generation: int,
-        claim_token: str,
-        reason: str,
-    ) -> Dict[str, Any]:
-        """Release a claim back to the queue without a worker result (IFC-02 wiring).
-
-        Used by the application service when a claim cannot be served (e.g. the
-        prompt packet could not be rendered/published): fail closed means no
-        claim is ever handed out without its packet, so the claim is returned
-        to the queue — the attempt is terminated (status 'expired', its budget
-        reservation released) and the task re-queued at generation+1 so stale
-        submissions with the old token are rejected (DSR-019 semantics).
-
-        Returns {"action": "released", ...}.
-        Requirements: SWR-018(领取释放) / DSR-019(失效重排)
-        """
-        self._verify_attempt_token(task_id, attempt_id, generation, claim_token)
-
-        self.conn.execute("BEGIN IMMEDIATE")
+        raw_payload: Any,
+        existing_digest: str,
+        incoming_digest: str,
+        validation_path: Optional[Path],
+    ) -> None:
+        violations = [
+            Violation(
+                path="$",
+                message=f"CONTENT_CONFLICT: attempt '{attempt_id}' already committed with digest {existing_digest}, received {incoming_digest}",
+                rule_id="content_conflict",
+            )
+        ]
+        if validation_path is not None:
+            write_validation_log(
+                validation_path,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                raw_payload=raw_payload,
+                violations=violations,
+            )
+        # Log warning as existing registered `attempt_failed` event (without altering original done projection)
+        self.conn.execute("BEGIN IMMEDIATE;")
         try:
-            new_gen = generation + 1
-            released = self.budget_ledger.release(attempt_id)
-            self.conn.execute(
-                "UPDATE attempts SET status = 'expired' WHERE attempt_id = ?",
-                (attempt_id,),
-            )
-            self.conn.execute(
-                "UPDATE tasks SET state = 'queued', generation = ? WHERE task_id = ?",
-                (new_gen, task_id),
-            )
-            self.event_store.append_event(
+            self.events.append_event(
                 run_id,
-                "attempt_released",
-                "task_queue",
+                "attempt_failed",
                 {
                     "task_id": task_id,
                     "attempt_id": attempt_id,
-                    "generation": new_gen,
-                    "reason": reason,
-                    "reservations_released": released,
+                    "error_code": "CONTENT_CONFLICT",
+                    "reason": "Conflicting payload resubmitted for already-submitted attempt; original projection preserved",
+                    "incoming_digest": incoming_digest,
                 },
+                in_tx=True,
             )
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-
-        self.conn.execute("COMMIT")
-        return {
-            "action": "released",
-            "task_id": task_id,
-            "attempt_id": attempt_id,
-            "generation": generation + 1,
-            "reservations_released": released,
-        }
-
-    def reclaim_expired_attempts(
-        self,
-        run_id: Optional[str] = None,
-        force: bool = False,
-    ) -> List[Dict[str, Any]]:
-        """Expire stale claimed/running attempts and return their tasks to the queue (DSR-019).
-
-        Each reclaimed attempt: status -> 'expired', task state -> 'queued' with
-        generation+1 (so late submissions are rejected as stale), and its budget
-        reservation is released back to the available pool. Returns the list of
-        reclamation records.
-
-        With ``force=True`` (L-11) the lease expiry check is bypassed: valid,
-        unexpired leases of claimed/running attempts are revoked atomically.
-        This is the recovery path for a crashed driver whose outstanding
-        leases would otherwise block all further dispatch (e.g. a verify
-        pass that cannot claim a single budget unit) until the leases expire
-        on their own. Force reclamation is still generation-bumping and
-        reservation-releasing, so a late submission under the old token is
-        rejected exactly like an expiry-driven reclamation. The event carries
-        ``forced: true`` plus the original ``expires_at`` for auditability.
-
-        Default ``force=False`` behavior is unchanged: only attempts whose
-        lease has already expired are reclaimed.
-
-        Requirements: SWR-018(租约回收) / DSR-019(过期失效)
-        """
-        now_iso = utc_now_iso()
-        reclaimed: List[Dict[str, Any]] = []
-
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            sql = """
-                SELECT a.attempt_id, a.task_id, a.expires_at, t.run_id, t.generation
-                FROM attempts a
-                JOIN tasks t ON a.task_id = t.task_id
-                WHERE a.status IN ('claimed', 'running')
-            """
-            params: List[Any] = []
-            if not force:
-                sql += " AND a.expires_at < ?"
-                params.append(now_iso)
-            if run_id is not None:
-                sql += " AND t.run_id = ?"
-                params.append(run_id)
-
-            rows = self.conn.execute(sql, params).fetchall()
-            for r in rows:
-                new_gen = r["generation"] + 1
-                self.conn.execute(
-                    "UPDATE attempts SET status = 'expired' WHERE attempt_id = ?",
-                    (r["attempt_id"],),
-                )
-                self.conn.execute(
-                    "UPDATE tasks SET state = 'queued', generation = ? WHERE task_id = ?",
-                    (new_gen, r["task_id"]),
-                )
-                released = self.budget_ledger.release(r["attempt_id"])
-                detail: Dict[str, Any] = {
-                    "task_id": r["task_id"],
-                    "attempt_id": r["attempt_id"],
-                    "generation": new_gen,
-                    "reservations_released": released,
-                }
-                record: Dict[str, Any] = {
-                    "task_id": r["task_id"],
-                    "attempt_id": r["attempt_id"],
-                    "run_id": r["run_id"],
-                    "generation": new_gen,
-                    "reservations_released": released,
-                }
-                if force:
-                    detail["forced"] = True
-                    detail["expires_at"] = r["expires_at"]
-                    record["forced"] = True
-                    record["expires_at"] = r["expires_at"]
-                self.event_store.append_event(r["run_id"], "attempt_expired", "task_queue", detail)
-                reclaimed.append(record)
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-
-        self.conn.execute("COMMIT")
-        return reclaimed
-
-    def start(
-        self,
-        run_id: str,
-        task_id: str,
-        attempt_id: str,
-        generation: int,
-        claim_token: str,
-    ) -> Dict[str, Any]:
-        """Mark attempt as running. Requirements: SWR-018(状态推进) / DSR-017(开始执行)"""
-        att = self._verify_attempt_token(task_id, attempt_id, generation, claim_token)
-
-        if att["status"] in ("running", "done"):
-            return {"status": att["status"], "attempt_id": attempt_id}
-
-        self.conn.execute("UPDATE attempts SET status = 'running' WHERE attempt_id = ?", (attempt_id,))
-        self.conn.execute("UPDATE tasks SET state = 'running' WHERE task_id = ?", (task_id,))
-
-        self.event_store.append_event(
-            run_id,
-            "attempt_started",
-            "worker",
-            {"task_id": task_id, "attempt_id": attempt_id, "generation": generation},
-        )
-        return {"status": "running", "attempt_id": attempt_id}
+            self.conn.execute("COMMIT;")
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
 
     def submit(
         self,
-        run_id: str,
-        task_id: str,
         attempt_id: str,
-        generation: int,
-        claim_token: str,
-        worker_result: Dict[str, Any],
-        result_digest: str,
-        usage: Optional[Dict[str, Any]] = None,
+        result_input: Any,
+        *,
+        mode: Optional[str] = None,
+        claim_token: Optional[str] = None,
+        claim_json_path: Optional[str | Path] = None,
+        validation_path: Optional[str | Path] = None,
+        run_dir: Optional[str | Path] = None,
+        dry_run: bool = False,
+        manifest: Optional[Dict[str, Any]] = None,
+        snapshot_root: Optional[str | Path] = None,
+        downstream_specs: Optional[List[Dict[str, Any]]] = None,
+        usage_data: Optional[Dict[str, Any]] = None,
+        derived_events: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
+        in_tx_callback: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
-        """Submit worker result atomically (DSR-018 / DSR-033).
+        """Validate and commit `attempt_id` result atomically per SD §5.1 single-TX sequence.
 
-        Replays of same attempt with same digest return existing receipt.
-        Replays with different digest trigger IdempotencyConflictError.
-        Stale attempts or token mismatches trigger StaleAttemptError.
-
-        The trusted usage object (exact / estimated / unavailable) is validated,
-        persisted, and used for settlement: unknown usage keeps the reserved
-        amount consumed rather than silently settling a fixed "1 task".
-        Requirements: SWR-018(幂等提交), SWR-019, SWR-020 / DSR-018(原子回执), DSR-033(用量结算)
+        ``in_tx_callback`` (SWR21-012 ⑥) runs inside the same BEGIN IMMEDIATE,
+        right before COMMIT: the app layer uses it to register artifact rows and
+        fan out derived Verify/connect tasks + events so a crash between the
+        main commit and post-commit fan-out can never tear done-vs-downstream
+        state. Any exception inside the callback rolls the WHOLE submission back
+        (task stays claimable, no half-fanout survives).
         """
-        att = self._verify_attempt_token(task_id, attempt_id, generation, claim_token, allow_finished=True)
+        raw_input = result_input
+        if isinstance(raw_input, Path):
+            raw_input = raw_input.read_text(encoding="utf-8")
 
-        if att["status"] == "done":
-            existing_digest = att["result_digest"]
-            if existing_digest == result_digest:
-                # Idempotent replay
-                return {
-                    "ok": True,
-                    "receipt": att["receipt_ref"] or f"receipt-{attempt_id}",
-                    "replayed": True,
-                }
-            else:
-                raise IdempotencyConflictError(
-                    f"Submission conflict for attempt {attempt_id}: digest differs from already submitted result"
-                )
+        # 1. Resolve attempt/task metadata cleanly to locate validation log path before parse
+        att_meta = self.conn.execute(
+            """
+            SELECT a.task_id, a.mode, t.run_id
+            FROM attempts a
+            JOIN tasks t ON t.task_id = a.task_id
+            WHERE a.attempt_id = ?
+            """,
+            (attempt_id,),
+        ).fetchone()
 
-        receipt = f"receipt-{attempt_id}-{uuid.uuid4().hex[:6]}"
+        resolved_val_path: Optional[Path] = None
+        if validation_path is not None:
+            resolved_val_path = Path(validation_path)
+        elif run_dir is not None and att_meta is not None:
+            resolved_val_path = Path(run_dir) / "tasks" / str(att_meta["task_id"]) / "validation.json"
 
-        # Validate and persist usage before mutating state (fail-closed on bad usage)
-        usage_record = None
-        if usage is not None:
-            usage_record = parse_usage(usage)
-            if usage_record.attempt_id != attempt_id:
-                raise InvalidInputError(
-                    f"usage.attempt_id '{usage_record.attempt_id}' does not match submitted attempt '{attempt_id}'"
-                )
-
-        self.conn.execute("BEGIN IMMEDIATE")
+        # 2. Transport-only strip + JSON parse
         try:
-            if usage_record is not None:
-                store_usage(self.conn, run_id, usage_record, utc_now_iso())
-                # Settle the usage dimension with the real value; unavailable
-                # usage keeps the reservation consumed (never freed, DSR-033).
-                actual = usage_record.value if usage_record.availability in ("exact", "estimated") else None
-                self.budget_ledger.settle(attempt_id, usage_record.dimension, actual)
-                if usage_record.dimension != "tasks":
-                    # The dispatch slot reservation itself settles as unknown usage.
-                    self.budget_ledger.settle(attempt_id, "tasks", None)
-            else:
-                # No usage provided: settlement amount is unknown (not "1").
-                self.budget_ledger.settle(attempt_id, "tasks", None)
+            parsed = strip_transport_envelope(raw_input)
+        except (ValueError, json.JSONDecodeError) as exc:
+            viols = [Violation(path="$", message=f"Malformed JSON payload: {exc}", rule_id="json_parse")]
+            if resolved_val_path is not None:
+                write_validation_log(
+                    resolved_val_path,
+                    task_id=str(att_meta["task_id"]) if att_meta else "unknown",
+                    attempt_id=attempt_id,
+                    raw_payload={"raw_text": str(raw_input)[:20000]},
+                    violations=viols,
+                )
+            raise ValidationRejected(
+                f"Worker result transport decode failed: {exc}",
+                violations=viols,
+                validation_path=str(resolved_val_path) if resolved_val_path else None,
+            ) from exc
 
-            # Mark attempt and task done
-            self.conn.execute(
+        result_digest = canonical_json_sha256(parsed)
+
+        # 3. Single BEGIN IMMEDIATE verification + atomic commit
+        conflict_context: Optional[Dict[str, Any]] = None
+        self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = self.conn.execute(
                 """
-                UPDATE attempts
-                SET status = 'done', result_digest = ?, receipt_ref = ?
-                WHERE attempt_id = ?
+                SELECT a.attempt_id, a.task_id, a.generation AS att_gen, a.mode AS att_mode,
+                       a.status AS att_status, a.expires_at, a.result_digest, a.receipt_json,
+                       t.run_id, t.kind AS task_kind, t.generation AS task_gen, t.state AS task_state
+                FROM attempts a
+                JOIN tasks t ON t.task_id = a.task_id
+                WHERE a.attempt_id = ?
                 """,
-                (result_digest, receipt, attempt_id),
-            )
-            self.conn.execute("UPDATE tasks SET state = 'done' WHERE task_id = ?", (task_id,))
+                (attempt_id,),
+            ).fetchone()
 
-            self.event_store.append_event(
+            if row is None:
+                raise StaleAttemptError(f"Attempt '{attempt_id}' not found")
+
+            task_id = str(row["task_id"])
+            run_id = str(row["run_id"])
+            att_mode = str(mode or row["att_mode"] or "driver")
+            att_status = str(row["att_status"])
+            check_version_compatibility(self.conn, run_id=run_id)
+
+            if att_status in ("superseded", "expired", "failed"):
+                raise StaleAttemptError(f"Attempt '{attempt_id}' is no longer active (status={att_status})")
+            if int(row["att_gen"]) != int(row["task_gen"]):
+                raise StaleAttemptError(
+                    f"Attempt '{attempt_id}' generation {row['att_gen']} superseded by task generation {row['task_gen']}"
+                )
+
+            # Check already submitted: idempotent vs CONTENT_CONFLICT
+            if att_status == "submitted":
+                existing_digest = str(row["result_digest"] or "")
+                if existing_digest == result_digest:
+                    self.conn.execute("ROLLBACK;")
+                    if row["receipt_json"]:
+                        rec = json.loads(row["receipt_json"])
+                        rec["idempotent_replay"] = True
+                        rec["replayed"] = True
+                        return rec
+                    return {
+                        "run_id": run_id,
+                        "task_id": task_id,
+                        "attempt_id": attempt_id,
+                        "generation": int(row["att_gen"]),
+                        "result_digest": existing_digest,
+                        "idempotent_replay": True,
+                        "replayed": True,
+                    }
+                # Conflict: stash metadata, ROLLBACK so original projection untouched, then raise after logging!
+                conflict_context = {
+                    "run_id": run_id,
+                    "task_id": task_id,
+                    "existing_digest": existing_digest,
+                    "incoming_digest": result_digest,
+                }
+                raise ContentConflictError(
+                    f"CONTENT_CONFLICT: attempt '{attempt_id}' already submitted with digest {existing_digest}",
+                    details=conflict_context,
+                )
+
+            # In-session lease & token verification
+            if att_mode == "in_session":
+                exp_str = str(row["expires_at"])
+                if exp_str and exp_str != "driver-no-lease":
+                    exp_dt = datetime.datetime.fromisoformat(exp_str)
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+                    if datetime.datetime.now(datetime.timezone.utc) > exp_dt:
+                        raise StaleAttemptError(f"Attempt '{attempt_id}' lease expired at {exp_str}")
+                claim_row = self.conn.execute(
+                    "SELECT token_sha256 FROM claims WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                if claim_row is not None:
+                    tok = self._resolve_claim_token(
+                        task_id,
+                        attempt_id,
+                        claim_token=claim_token,
+                        claim_json_path=claim_json_path,
+                        run_dir=run_dir,
+                    )
+                    if not tok or sha256_text(tok) != str(claim_row["token_sha256"]):
+                        raise StaleAttemptError(
+                            f"Missing or invalid claim_token for in_session attempt '{attempt_id}'"
+                        )
+
+            # Schema & semantic checks INSIDE rollback safety envelope
+            violations = validate(parsed, self._worker_result_schema)
+            if parsed.get("task_id") != task_id:
+                violations.append(
+                    Violation(
+                        path="$.task_id",
+                        message=f"worker_result.task_id '{parsed.get('task_id')}' != '{task_id}'",
+                        rule_id="attempt_binding",
+                    )
+                )
+            if parsed.get("attempt_id") != attempt_id:
+                violations.append(
+                    Violation(
+                        path="$.attempt_id",
+                        message=f"worker_result.attempt_id '{parsed.get('attempt_id')}' != '{attempt_id}'",
+                        rule_id="attempt_binding",
+                    )
+                )
+            if not violations:
+                violations.extend(
+                    semantic_check(
+                        "worker_result",
+                        parsed,
+                        {
+                            "manifest": manifest,
+                            "current_run_id": run_id,
+                            "snapshot_root": snapshot_root,
+                        },
+                    )
+                )
+
+            if violations:
+                if resolved_val_path is not None:
+                    write_validation_log(
+                        resolved_val_path,
+                        task_id=task_id,
+                        attempt_id=attempt_id,
+                        raw_payload=parsed,
+                        violations=violations,
+                    )
+                raise ValidationRejected(
+                    f"Submission rejected with {len(violations)} validation error(s)",
+                    violations=violations,
+                    validation_path=str(resolved_val_path) if resolved_val_path else None,
+                )
+
+            if dry_run:
+                self.conn.execute("ROLLBACK;")
+                return {
+                    "dry_run": True,
+                    "valid": True,
+                    "run_id": run_id,
+                    "task_id": task_id,
+                    "attempt_id": attempt_id,
+                    "generation": int(row["att_gen"]),
+                    "result_digest": result_digest,
+                }
+
+            # 4. Atomic Commit: settle budget + done + coverage + usage + downstream enqueues + events
+            self.budget._apply_settle(attempt_id, actual_amount=1, run_id=run_id)
+
+            for cov in parsed.get("coverage") or []:
+                snap_id = str(cov["snapshot_id"])
+                uid = str(cov["unit_id"])
+                dim = str(cov["dimension"])
+                src = str(cov.get("source") or att_mode)
+                conf = str(cov.get("confidence") or "exact")
+                for rng in cov.get("ranges") or []:
+                    self.conn.execute(
+                        """
+                        INSERT INTO coverage_intervals (
+                            run_id, snapshot_id, unit_id, path, dimension,
+                            start_line, end_line, attempt_id, source, confidence
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            run_id,
+                            snap_id,
+                            uid,
+                            str(rng["path"]),
+                            dim,
+                            int(rng["line_start"]),
+                            int(rng["line_end"]),
+                            attempt_id,
+                            src,
+                            conf,
+                        ),
+                    )
+
+            now = utc_now_iso()
+            raw_usage = usage_data or parsed.get("usage")
+            if raw_usage is not None:
+                usage_rec = parse_usage(raw_usage)
+                if usage_rec.attempt_id != attempt_id:
+                    raise ValidationRejected(
+                        f"usage.attempt_id '{usage_rec.attempt_id}' does not match submitted attempt '{attempt_id}'",
+                        violations=[
+                            Violation(
+                                path="$.usage.attempt_id",
+                                message=f"expected '{attempt_id}', got '{usage_rec.attempt_id}'",
+                                rule_id="attempt_binding",
+                            )
+                        ],
+                    )
+            else:
+                usage_rec = UsageRecord(
+                    attempt_id=attempt_id,
+                    dimension="tokens",
+                    availability="unavailable",
+                    value=None,
+                    unit="tokens",
+                    source=att_mode,
+                    reason="host did not emit usage telemetry",
+                )
+            store_usage(self.conn, run_id, usage_rec, now)
+
+            derived_task_ids: List[str] = []
+            for dspec in downstream_specs or []:
+                dkind = str(dspec.get("kind") or dspec["spec"]["task_kind"])
+                dkey = str(dspec["task_key"])
+                dprio = float(dspec.get("priority", DEFAULT_PRIORITY))
+                dbucket = dspec.get("bucket_id")
+                tid = self.enqueue(
+                    run_id,
+                    dkey,
+                    dkind,
+                    dspec["spec"],
+                    priority=dprio,
+                    bucket_id=dbucket,
+                    in_tx=True,
+                )
+                derived_task_ids.append(tid)
+
+            for ev_type, ev_payload in derived_events or []:
+                self.events.append_event(run_id, ev_type, ev_payload, in_tx=True)
+
+            rev = self.events.append_event(
                 run_id,
                 "attempt_submitted",
-                "worker",
                 {
                     "task_id": task_id,
                     "attempt_id": attempt_id,
-                    "generation": generation,
-                    "result_digest": result_digest,
-                    "receipt": receipt,
-                    "usage_availability": usage_record.availability if usage_record else "unavailable",
+                    "generation": int(row["att_gen"]),
+                    "payload_sha256": result_digest,
+                    "kind": str(parsed["kind"]),
                 },
+                in_tx=True,
             )
-            # IFC-05 floor requirement: every usage settlement is recorded as an
-            # explicit event (availability + settled value/reason), including
-            # the unknown-settlement paths -- missing usage is never silently
-            # treated as zero (DSR-033 / SR-020).
-            self.event_store.append_event(
-                run_id,
-                "usage_settled",
-                "task_queue",
-                {
-                    "task_id": task_id,
-                    "attempt_id": attempt_id,
-                    "dimension": usage_record.dimension if usage_record else "tasks",
-                    "availability": usage_record.availability if usage_record else "unavailable",
-                    "settled_value": (
-                        usage_record.value
-                        if usage_record is not None and usage_record.availability in ("exact", "estimated")
-                        else None
-                    ),
-                    "reason": (
-                        None
-                        if usage_record is not None and usage_record.availability in ("exact", "estimated")
-                        else (usage_record.reason if usage_record is not None else "no host usage supplied with submission")
-                    ),
-                    "source": usage_record.source if usage_record else "unavailable",
-                },
+
+            receipt = {
+                "run_id": run_id,
+                "task_id": task_id,
+                "attempt_id": attempt_id,
+                "generation": int(row["att_gen"]),
+                "result_digest": result_digest,
+                "revision": rev,
+                "derived_task_ids": derived_task_ids,
+                "committed_at": now,
+            }
+            self.conn.execute(
+                "UPDATE attempts SET status = 'submitted', result_digest = ?, receipt_json = ? WHERE attempt_id = ?",
+                (result_digest, json.dumps(receipt), attempt_id),
             )
-        except BaseException:
-            self.conn.execute("ROLLBACK")
+            self.conn.execute("UPDATE tasks SET state = 'done' WHERE task_id = ?", (task_id,))
+            if in_tx_callback is not None:
+                # Still inside BEGIN IMMEDIATE: a callback failure rolls back the
+                # entire submission (done + coverage + artifacts + fan-out).
+                in_tx_callback()
+            self.conn.execute("COMMIT;")
+            return receipt
+
+        except ContentConflictError:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            if conflict_context is not None:
+                self._write_conflict_log_and_event(
+                    run_id=conflict_context["run_id"],
+                    task_id=conflict_context["task_id"],
+                    attempt_id=attempt_id,
+                    raw_payload=parsed,
+                    existing_digest=conflict_context["existing_digest"],
+                    incoming_digest=conflict_context["incoming_digest"],
+                    validation_path=resolved_val_path,
+                )
             raise
-
-        self.conn.execute("COMMIT")
-
-        return {"ok": True, "receipt": receipt, "replayed": False}
+        except Exception as exc:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            if isinstance(exc, sqlite3.DatabaseError):
+                raise LedgerCorruptError(f"Database corruption during submit: {exc}") from exc
+            raise
 
     def fail_attempt(
         self,
-        run_id: str,
-        task_id: str,
         attempt_id: str,
-        generation: int,
-        claim_token: str,
+        error_code: str,
         reason: str,
+        *,
         retryable: bool = True,
-        max_retries: int = 2,
-    ) -> Dict[str, Any]:
-        """Handle a worker/host failure for an attempt (DSR-065).
-
-        - Retryable failures requeue the task while retries remain: the next
-          claim creates a new attempt (generation+1) with a fresh reservation.
-          The failed attempt's reservation is released.
-        - Non-retryable failures, or retryable failures beyond max_retries,
-          quarantine the task and record a coverage gap. The failure is never
-          normalized into a successful result.
-
-        Returns {"action": "requeued", ...} or {"action": "quarantined", ...}.
-        Requirements: SWR-018(有界重试) / DSR-065(隔离缺口)
-        """
-        self._verify_attempt_token(task_id, attempt_id, generation, claim_token)
-
-        attempts_used = self.conn.execute(
-            "SELECT COUNT(*) AS cnt FROM attempts WHERE task_id = ?",
-            (task_id,),
-        ).fetchone()["cnt"]
-        retries_used = max(0, attempts_used - 1)
-
-        self.conn.execute("BEGIN IMMEDIATE")
+        quarantine: bool = False,
+        in_tx: bool = False,
+    ) -> None:
+        """Mark attempt failed, release reserved budget (unless quarantined), and update task state."""
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
         try:
-            self.budget_ledger.release(attempt_id)
-            if retryable and retries_used < max_retries:
-                self.conn.execute(
-                    "UPDATE attempts SET status = 'failed' WHERE attempt_id = ?",
-                    (attempt_id,),
-                )
-                self.conn.execute(
-                    "UPDATE tasks SET state = 'queued' WHERE task_id = ?",
-                    (task_id,),
-                )
-                self.event_store.append_event(
-                    run_id,
-                    "attempt_failed_retriable",
-                    "worker",
-                    {
-                        "task_id": task_id,
-                        "attempt_id": attempt_id,
-                        "generation": generation,
-                        "reason": reason,
-                        "retries_used": retries_used,
-                        "max_retries": max_retries,
-                    },
-                )
-                result = {
-                    "action": "requeued",
-                    "task_id": task_id,
-                    "attempt_id": attempt_id,
-                    "retries_used": retries_used,
-                    "retries_remaining": max_retries - retries_used,
-                }
-            else:
-                self.conn.execute(
-                    "UPDATE attempts SET status = 'quarantined' WHERE attempt_id = ?",
-                    (attempt_id,),
-                )
-                self.conn.execute(
-                    "UPDATE tasks SET state = 'quarantined' WHERE task_id = ?",
-                    (task_id,),
-                )
-                # Coverage gap: quarantined work is never silently dropped (DSR-065).
-                self.event_store.append_event(
-                    run_id,
-                    "coverage_gap",
-                    "worker",
-                    {
-                        "task_id": task_id,
-                        "attempt_id": attempt_id,
-                        "reason": reason,
-                        "retryable": retryable,
-                        "retries_used": retries_used,
-                        "max_retries": max_retries,
-                    },
-                )
-                result = {
-                    "action": "quarantined",
-                    "task_id": task_id,
-                    "attempt_id": attempt_id,
-                    "retries_used": retries_used,
-                }
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-
-        self.conn.execute("COMMIT")
-        return result
-
-    def retain_attempt_budget(
-        self,
-        run_id: str,
-        task_id: str,
-        attempt_id: str,
-        generation: int,
-        claim_token: str,
-        reason: str,
-    ) -> Dict[str, Any]:
-        """Quarantine an attempt while keeping its budget reservation (DSR-064).
-
-        Used when a host reports TerminationUncertainError (process-group
-        termination could not be confirmed): the attempt can never produce a
-        result, so the task is quarantined and a coverage gap is recorded — but
-        the budget reservation is deliberately NOT released, because the worker
-        process may still be consuming host resources. The reservation stays
-        outstanding until the termination state is resolved out of band.
-
-        Returns {"action": "retained", ...}.
-        Requirements: SWR-018(隔离保留), SWR-019 / DSR-064(预算保留)
-        """
-        self._verify_attempt_token(task_id, attempt_id, generation, claim_token)
-
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            self.conn.execute(
-                "UPDATE attempts SET status = 'quarantined' WHERE attempt_id = ?",
+            row = self.conn.execute(
+                """
+                SELECT a.task_id, a.status, t.run_id
+                FROM attempts a JOIN tasks t ON t.task_id = a.task_id
+                WHERE a.attempt_id = ?
+                """,
                 (attempt_id,),
-            )
-            self.conn.execute(
-                "UPDATE tasks SET state = 'quarantined' WHERE task_id = ?",
-                (task_id,),
-            )
-            self.event_store.append_event(
+            ).fetchone()
+            if row is None:
+                raise InvalidInputError(f"Attempt '{attempt_id}' not found")
+            if str(row["status"]) == "submitted":
+                if not in_tx:
+                    self.conn.execute("ROLLBACK;")
+                return
+
+            run_id = str(row["run_id"])
+            task_id = str(row["task_id"])
+            self.conn.execute("UPDATE attempts SET status = 'failed' WHERE attempt_id = ?", (attempt_id,))
+
+            if quarantine:
+                self.budget._apply_settle(attempt_id, actual_amount=1, run_id=run_id)
+                new_task_state = "quarantined"
+            else:
+                self.budget._apply_release(attempt_id, run_id=run_id)
+                new_task_state = "failed" if retryable else "quarantined"
+
+            self.conn.execute("UPDATE tasks SET state = ? WHERE task_id = ?", (new_task_state, task_id))
+            self.events.append_event(
                 run_id,
-                "attempt_termination_uncertain",
-                "task_queue",
+                "attempt_failed",
                 {
                     "task_id": task_id,
                     "attempt_id": attempt_id,
-                    "generation": generation,
+                    "error_code": error_code,
                     "reason": reason,
-                    "budget_retained": True,
+                    "retryable": retryable,
+                    "quarantined": new_task_state == "quarantined",
                 },
+                in_tx=True,
             )
-        except BaseException:
-            self.conn.execute("ROLLBACK")
+            if new_task_state == "quarantined":
+                self.events.append_event(
+                    run_id,
+                    "analysis_gap_recorded",
+                    {
+                        "gap_kind": "coverage_gap",
+                        "reason": f"task quarantined ({error_code}): {reason}",
+                        "task_id": task_id,
+                        "attempt_id": attempt_id,
+                        "error_code": error_code,
+                    },
+                    in_tx=True,
+                )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
             raise
 
-        self.conn.execute("COMMIT")
-        return {
-            "action": "retained",
-            "task_id": task_id,
-            "attempt_id": attempt_id,
-            "budget_retained": True,
-        }
+    def release_claim(self, attempt_id: str, *, in_tx: bool = False) -> None:
+        """Release an unsubmitted claim cleanly back to `pending` (e.g. on pause)."""
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = self.conn.execute(
+                """
+                SELECT a.task_id, a.status, t.run_id
+                FROM attempts a JOIN tasks t ON t.task_id = a.task_id
+                WHERE a.attempt_id = ?
+                """,
+                (attempt_id,),
+            ).fetchone()
+            if row is None or str(row["status"]) == "submitted":
+                if not in_tx:
+                    self.conn.execute("ROLLBACK;")
+                return
+            self.budget._apply_release(attempt_id, run_id=str(row["run_id"]))
+            self.conn.execute("UPDATE attempts SET status = 'expired' WHERE attempt_id = ?", (attempt_id,))
+            self.conn.execute("UPDATE tasks SET state = 'pending' WHERE task_id = ?", (str(row["task_id"]),))
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
 
-    def _verify_attempt_token(
-        self,
-        task_id: str,
-        attempt_id: str,
-        generation: int,
-        claim_token: str,
-        allow_finished: bool = False,
-    ) -> sqlite3.Row:
-        """Validate token, generation and liveness; reject stale.
-
-        Requirements: SWR-018(support) / DSR-017(令牌校验), DSR-018(迟到拒绝)
-        """
-        row = self.conn.execute(
+    def reclaim_expired_attempts(self, run_id: str) -> List[str]:
+        """Reclaim ONLY `in_session` attempts whose TTL elapsed (`driver` attempts never time out on leases)."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        rows = self.conn.execute(
             """
-            SELECT a.attempt_id, a.task_id, a.generation, a.status, a.token_digest, a.expires_at, a.result_digest, a.receipt_ref,
-                   t.generation as task_current_generation
+            SELECT a.attempt_id, a.task_id, a.expires_at, a.mode
             FROM attempts a
-            JOIN tasks t ON a.task_id = t.task_id
-            WHERE a.attempt_id = ? AND a.task_id = ?
+            JOIN tasks t ON t.task_id = a.task_id
+            WHERE t.run_id = ? AND a.status = 'claimed' AND a.mode = 'in_session'
             """,
-            (attempt_id, task_id),
-        ).fetchone()
+            (run_id,),
+        ).fetchall()
+        reclaimed: List[str] = []
+        for r in rows:
+            exp_str = str(r["expires_at"])
+            if not exp_str or exp_str == "driver-no-lease":
+                continue
+            exp_dt = datetime.datetime.fromisoformat(exp_str)
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+            if now > exp_dt:
+                self.release_claim(str(r["attempt_id"]))
+                reclaimed.append(str(r["attempt_id"]))
+        return reclaimed
 
-        if not row:
-            raise StaleAttemptError(f"Attempt '{attempt_id}' for task '{task_id}' not found")
-
-        # Check generation
-        if row["generation"] != generation:
-            raise StaleAttemptError(
-                f"Generation mismatch for attempt {attempt_id}: attempt is gen {row['generation']}, provided {generation}"
-            )
-
-        # Check token digest
-        expected_digest = row["token_digest"]
-        actual_digest = sha256_text(claim_token)
-        if expected_digest != actual_digest:
-            raise StaleAttemptError(f"Invalid claim token for attempt {attempt_id}")
-
-        if not allow_finished and row["status"] == "done":
-            raise InvalidStateError(f"Attempt {attempt_id} is already completed")
-
-        # Terminal failed/expired/quarantined attempts can never produce a result
-        if row["status"] in ("expired", "quarantined", "failed"):
-            raise StaleAttemptError(
-                f"Attempt {attempt_id} is no longer active (status '{row['status']}')"
-            )
-
-        # Expiration check (if not yet submitted)
-        if row["status"] != "done":
-            now_iso = utc_now_iso()
-            if row["expires_at"] < now_iso:
-                raise StaleAttemptError(f"Attempt {attempt_id} has expired at {row['expires_at']}")
-
-        return row
+    def has_active_leases(self, run_id: str, mode: Optional[str] = None) -> bool:
+        """Return True if any active claimed attempt exists (used to block hot-switch to driver)."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        rows = self.conn.execute(
+            """
+            SELECT a.attempt_id, a.mode, a.expires_at
+            FROM attempts a
+            JOIN tasks t ON t.task_id = a.task_id
+            WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
+            """,
+            (run_id,),
+        ).fetchall()
+        for r in rows:
+            if mode is not None and str(r["mode"]) != mode:
+                continue
+            exp_str = str(r["expires_at"])
+            if exp_str == "driver-no-lease":
+                return True
+            try:
+                exp_dt = datetime.datetime.fromisoformat(exp_str)
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+                if now <= exp_dt:
+                    return True
+            except ValueError:
+                return True
+        return False

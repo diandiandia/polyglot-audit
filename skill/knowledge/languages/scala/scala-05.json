@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_scala_05",
-      "pattern": "parseInput\\(data\\)\\.get",
+      "pattern": "\\w+\\s*\\([^)\\n]*\\)\\.(?:get|head)\\b(?!OrElse)",
       "kind": "sink",
       "strength": 3,
-      "card_id": "scala-05"
+      "card_id": "scala-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

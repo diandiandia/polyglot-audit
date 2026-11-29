@@ -1,71 +1,180 @@
-"""Tests for JSON schema validator, semantic validator, and gate evaluator."""
+"""Tests for v2.1 contracts: SchemaValidator, strip_x_keys, SemanticValidator, errors, and GateEngine."""
 
+import json
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
+
 from auditkit.contracts.errors import (
     AuditError,
+    BudgetExhaustedError,
+    CircuitOpenError,
+    ContentConflictError,
+    FsUnsupportedError,
+    GateFailedError,
+    HostAuthError,
     InvalidInputError,
-    UnsupportedSchemaError,
+    LedgerCorruptError,
+    LockHeldError,
+    PathEscapeError,
+    ProbeRefusedError,
+    RegistryUnregisteredError,
+    SandboxUnavailableError,
+    SchemaLoadError,
+    SnapshotDriftError,
+    StaleAttemptError,
+    StateError,
+    ValidationRejected,
+    VersionMismatchError,
+    get_exit_code,
 )
-from auditkit.contracts.gates import GateCheck, GateEvaluator, GateResult
-from auditkit.contracts.schema_validator import SchemaValidator
-from auditkit.contracts.semantic_validator import (
-    SemanticValidator,
-    calculate_severity,
-    calculate_urgency,
-    calculate_validation_priority,
+from auditkit.contracts.gates import GateCheck, GateEngine, GateVerdict
+from auditkit.contracts.schema_validator import (
+    SchemaValidator,
+    collect_x_untrusted_derived_paths,
+    load_schema,
+    strip_x_keys,
+    validate,
+    validate_or_reject,
 )
-from auditkit.contracts.types import (
-    Candidate,
-    Finding,
-    GateResultData,
-    TaskSpec,
-    Usage,
-)
+from auditkit.contracts.semantic_validator import calculate_severity, calculate_urgency, calculate_validation_priority, compute_finding_fingerprint, downgrade_to_e1, semantic_check
 
 
-class TestContracts(unittest.TestCase):
+def _sample_finding(**overrides):
+    sink_path = "src/exec.py"
+    sink_symbol = "run_cmd"
+    issue_id = "cmd_injection"
+    source_kind = "http_param"
+    fp_digest = compute_finding_fingerprint(issue_id, sink_path, sink_symbol, source_kind)
+    base = {
+        "schema_version": "2.1",
+        "finding_id": "F-001",
+        "run_id": "run-1",
+        "candidate_refs": ["cand-1"],
+        "fingerprint": {
+            "algo": "sha256",
+            "digest": fp_digest,
+            "issue_id": issue_id,
+            "normalized_sink_path": sink_path,
+            "normalized_sink_symbol": sink_symbol,
+            "source_kind": source_kind,
+        },
+        "title": "Command Injection",
+        "issue": issue_id,
+        "languages": ["Python"],
+        "source": {
+            "path": "src/handler.py",
+            "line": 2,
+            "symbol": "user_cmd",
+            "kind": source_kind,
+            "control": "attacker_controlled",
+        },
+        "sink": {
+            "path": sink_path,
+            "line": 2,
+            "symbol": sink_symbol,
+            "kind": "command_exec",
+            "effect": "arbitrary_cmd",
+        },
+        "steps": [
+            {"path": "src/handler.py", "line": 2, "role": "source", "note": "reads user_cmd"},
+            {"path": sink_path, "line": 2, "role": "sink", "note": "calls run_cmd"},
+        ],
+        "anchors": [
+            {
+                "snapshot_id": "snp-1",
+                "path": sink_path,
+                "line_start": 1,
+                "line_end": 2,
+                "file_sha256": "a" * 64,
+                "symbol": sink_symbol,
+            }
+        ],
+        "remediation": {"summary": "Pass argument array without shell"},
+        "rating": {
+            "impact": 4,
+            "exploitability": 4,
+            "factor_reasons": {
+                "impact_why": "Full RCE",
+                "exploitability_why": "Unauthenticated HTTP parameter",
+            },
+            "calculated_severity": "Critical",
+            "calculated_urgency": "P0",
+            "final_severity": "Critical",
+            "final_urgency": "P0",
+        },
+        "verdict": "confirmed",
+        "evidence_level": "E2",
+        "provenance": {
+            "candidates": ["cand-1"],
+            "hunt_tasks": ["task-hunt-1"],
+            "hunt_attempt_ids": ["att-hunt-1"],
+            "verify_tasks": ["task-verify-1"],
+            "verify_attempt_id": "att-verify-2",
+        },
+    }
+    base.update(overrides)
+    return base
 
-    def test_schema_validator_supported_keywords(self):
+
+class TestContractsV21(unittest.TestCase):
+
+    def test_error_exit_code_tiers(self):
+        self.assertEqual(LedgerCorruptError("db").exit_code, 1)
+        self.assertEqual(SnapshotDriftError("drift").exit_code, 1)
+        self.assertEqual(VersionMismatchError("1.0").exit_code, 2)
+        self.assertEqual(SchemaLoadError("bad").exit_code, 2)
+        self.assertEqual(InvalidInputError("arg").exit_code, 2)
+        self.assertEqual(RegistryUnregisteredError("evt").exit_code, 2)
+        self.assertEqual(StateError("paused").exit_code, 3)
+        self.assertEqual(LockHeldError("busy", holder_pid=123).exit_code, 3)
+        self.assertEqual(StaleAttemptError("old").exit_code, 3)
+        self.assertEqual(ContentConflictError("diff").exit_code, 3)
+        self.assertEqual(BudgetExhaustedError("zero", bucket="bucket_1_hunt").exit_code, 3)
+        self.assertEqual(ValidationRejected("bad").exit_code, 4)
+        self.assertEqual(GateFailedError("g1").exit_code, 4)
+        self.assertEqual(PathEscapeError("esc").exit_code, 5)
+        self.assertEqual(FsUnsupportedError("nfs").exit_code, 5)
+        self.assertEqual(ProbeRefusedError("flag").exit_code, 5)
+        self.assertEqual(SandboxUnavailableError("no_ns").exit_code, 5)
+        self.assertEqual(HostAuthError("401").exit_code, 5)
+        self.assertEqual(CircuitOpenError("tripped").exit_code, 5)
+        self.assertEqual(get_exit_code(RuntimeError("unexpected")), 1)
+        self.assertEqual(get_exit_code(AuditError("base")), 1)
+
+    def test_schema_validator_supported_keywords_and_x_passthrough(self):
         schema = {
             "type": "object",
+            "x-note": "allowed read-only annotation",
             "required": ["id", "count"],
             "additionalProperties": False,
             "properties": {
                 "id": {"type": "string", "minLength": 2},
                 "count": {"type": "integer", "minimum": 0},
+                "derived": {"type": "string", "x-untrusted-derived": True},
             },
         }
-        v = SchemaValidator(schema)
-        # Valid instance
-        self.assertEqual(len(v.validate({"id": "item1", "count": 5})), 0)
+        self.assertEqual(collect_x_untrusted_derived_paths(schema), ["derived"])
+        self.assertEqual(validate({"id": "item1", "count": 5}, schema), [])
 
-        # Invalid type (boolean instead of integer)
-        errs = v.validate({"id": "item1", "count": True})
-        self.assertTrue(len(errs) > 0)
+        errs = validate({"id": "item1", "count": True}, schema)
+        self.assertTrue(errs)
+        self.assertEqual(errs[0].rule_id, "type")
         self.assertIn("integer", errs[0].message)
 
-        # Missing required
-        errs = v.validate({"id": "item1"})
-        self.assertTrue(any("count" in e.message for e in errs))
+        stripped = strip_x_keys(schema)
+        self.assertNotIn("x-note", stripped)
+        self.assertNotIn("x-untrusted-derived", stripped["properties"]["derived"])
+        self.assertEqual(
+            [v.to_dict() for v in validate({"id": "x", "count": -1}, stripped)],
+            [v.to_dict() for v in validate({"id": "x", "count": -1}, schema)],
+        )
 
-        # Additional property disallowed
-        errs = v.validate({"id": "item1", "count": 5, "extra": "forbidden"})
-        self.assertTrue(any("extra" in e.message for e in errs))
+    def test_schema_load_error_rejects_unsupported_non_x_keyword(self):
+        with self.assertRaises(SchemaLoadError):
+            SchemaValidator({"type": "string", "unsupportedKeywordXYZ": True})
 
-    def test_schema_validator_rejects_unsupported_keyword(self):
-        schema = {
-            "type": "string",
-            "unsupportedKeywordXYZ": True,
-        }
-        with self.assertRaises(UnsupportedSchemaError):
-            SchemaValidator(schema)
-
-    def test_schema_validator_rejects_unsupported_keyword_in_additionalProperties(self):
-        """DSR-007 fail-closed: a dict-form additionalProperties is a schema
-        of its own — an unknown keyword inside it must be rejected at
-        construction time. The earlier revision recursed only into
-        properties/items/oneOf/$defs, so the keyword was neither effective
-        nor reported (a silent hole in the subset boundary)."""
         schema = {
             "type": "object",
             "properties": {
@@ -75,37 +184,38 @@ class TestContracts(unittest.TestCase):
                 },
             },
         }
-        with self.assertRaises(UnsupportedSchemaError) as ctx:
+        with self.assertRaises(SchemaLoadError) as ctx:
             SchemaValidator(schema)
         self.assertIn("frobnicateXYZ", str(ctx.exception))
-        self.assertEqual(
-            ctx.exception.details["path"], "#/properties/meta/additionalProperties"
-        )
+        self.assertEqual(ctx.exception.details["path"], "#/properties/meta/additionalProperties")
 
-    def test_schema_validator_rejects_unsupported_keyword_at_top_additionalProperties(self):
-        schema = {
-            "type": "object",
-            "additionalProperties": {"type": "string", "frobnicateXYZ": 1},
-        }
-        with self.assertRaises(UnsupportedSchemaError):
-            SchemaValidator(schema)
+        with self.assertRaises(SchemaLoadError):
+            load_schema("nonexistent_schema_99")
 
-    def test_schema_validator_still_applies_dict_additionalProperties_schema(self):
-        """The boolean form is not a schema and the dict form remains a live
-        constraint at validation time — recursion at construction must not
-        break runtime application of the subschema."""
-        schema = {
-            "type": "object",
-            "additionalProperties": {"type": "string"},
-        }
-        v = SchemaValidator(schema)
-        self.assertEqual(v.validate({"anything": "ok"}), [])
-        errs = v.validate({"anything": 5})
-        self.assertTrue(any(e.keyword == "type" for e in errs))
+    def test_validate_or_reject_writes_validation_json(self):
+        schema = load_schema("unit")
+        tmp = tempfile.mkdtemp(prefix="v21-val-")
+        try:
+            val_file = Path(tmp) / "tasks" / "t-1" / "validation.json"
+            with self.assertRaises(ValidationRejected) as ctx:
+                validate_or_reject(
+                    {"schema_version": "2.1", "unit_id": "u1"},
+                    schema,
+                    validation_path=val_file,
+                    task_id="t-1",
+                    attempt_id="a-1",
+                )
+            self.assertEqual(ctx.exception.exit_code, 4)
+            self.assertTrue(val_file.is_file())
+            logged = json.loads(val_file.read_text(encoding="utf-8"))
+            self.assertEqual(logged["task_id"], "t-1")
+            self.assertEqual(logged["attempt_id"], "a-1")
+            self.assertTrue(logged["violations"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_semantic_validator_rating_matrix(self):
-        # 4x4 matrix exhaustive verification
-        matrix_expectations = {
+    def test_semantic_rating_matrix_all_16_cells(self):
+        expectations = {
             (4, 4): ("Critical", "P0"),
             (4, 3): ("High", "P1"),
             (4, 2): ("High", "P1"),
@@ -123,143 +233,229 @@ class TestContracts(unittest.TestCase):
             (1, 2): ("Low", "P3"),
             (1, 1): ("Info", "P3"),
         }
+        for (i, x), (sev, urg) in expectations.items():
+            self.assertEqual(calculate_severity(i, x), sev)
+            self.assertEqual(calculate_urgency(sev, x), urg)
+        self.assertEqual(calculate_validation_priority(4, 4), "V1")
 
-        for (impact, exploitability), (expected_sev, expected_urg) in matrix_expectations.items():
-            calc_sev = calculate_severity(impact, exploitability)
-            calc_urg = calculate_urgency(calc_sev, exploitability)
-            self.assertEqual(calc_sev, expected_sev, f"Failed at ({impact}, {exploitability})")
-            self.assertEqual(calc_urg, expected_urg, f"Failed at ({impact}, {exploitability})")
+    def test_semantic_closed_verdict_evidence_matrix_and_e3_rules(self):
+        # 1. confirmed + E1 rejected
+        f_conf_e1 = _sample_finding(evidence_level="E1")
+        v1 = semantic_check("finding", f_conf_e1, {"current_run_id": "run-1"})
+        self.assertTrue(any(v.rule_id == "verdict_evidence_matrix" for v in v1))
 
-    def test_semantic_validator_finding_e3_rejected(self):
-        val = SemanticValidator()
-        finding = {
-            "schema_version": "1.0",
-            "finding_id": "F-001",
-            "candidate_refs": ["c1"],
-            "verdict": "confirmed",
-            "evidence_level": "E3",  # Prohibited
-            "provenance": {"hunt_tasks": ["t1"], "verify_tasks": ["v1"]},
-        }
-        with self.assertRaises(InvalidInputError) as ctx:
-            val.validate_finding(finding)
-        self.assertIn("E3", str(ctx.exception))
+        # 2. rejected + E3 rejected
+        f_rej_e3 = _sample_finding(
+            verdict="rejected",
+            evidence_level="E3",
+            counter_evidence={
+                "rationale": "sanitized",
+                "anchors": [{"snapshot_id": "s1", "path": "a.py", "line_start": 1, "line_end": 1, "file_sha256": "a" * 64, "symbol": "x"}],
+            },
+        )
+        v2 = semantic_check("finding", f_rej_e3, {"current_run_id": "run-1"})
+        self.assertTrue(any(v.rule_id == "verdict_evidence_matrix" for v in v2))
 
-    def test_gate_evaluator_g0(self):
-        # G0 pass
+        # 3. E3 without prove_record rejected
+        f_e3_noprov = _sample_finding(evidence_level="E3")
+        v3 = semantic_check("finding", f_e3_noprov, {"current_run_id": "run-1"})
+        self.assertTrue(any(v.rule_id == "e3_requires_prove_record" for v in v3))
+
+        # 4. E3 with valid ProveRecord & on-disk file accepted
+        tmp = tempfile.mkdtemp(prefix="v21-e3-")
+        try:
+            run_dir = Path(tmp)
+            prove_rel = "prove/F-001.json"
+            (run_dir / "prove").mkdir(parents=True)
+            (run_dir / prove_rel).write_text('{"ok": true}', encoding="utf-8")
+            f_e3_ok = _sample_finding(
+                evidence_level="E3",
+                prove_record={
+                    "prove_id": "prv-1",
+                    "finding_id": "F-001",
+                    "attempt_id": "att-prove-3",
+                    "sandbox_verified": True,
+                    "sandbox_checks": {
+                        "no_network": True,
+                        "readonly_target": True,
+                        "tmpdir_only": True,
+                        "resource_caps": True,
+                    },
+                    "exit_code": 0,
+                    "artifact_path": prove_rel,
+                },
+                provenance={
+                    "candidates": ["cand-1"],
+                    "hunt_tasks": ["task-hunt-1"],
+                    "hunt_attempt_ids": ["att-hunt-1"],
+                    "verify_tasks": ["task-verify-1"],
+                    "verify_attempt_id": "att-verify-2",
+                    "prove_tasks": ["task-prove-1"],
+                },
+            )
+            self.assertEqual(
+                semantic_check("finding", f_e3_ok, {"current_run_id": "run-1", "run_dir": run_dir}),
+                [],
+            )
+
+            # Single-sink downgrade always moves E3 -> E1, never E3 -> E2
+            downgraded = downgrade_to_e1(f_e3_ok, "missing rating detail")
+            self.assertEqual(downgraded["evidence_level"], "E1")
+            self.assertEqual(downgraded["verdict"], "needs_validation")
+            self.assertNotIn("prove_record", downgraded)
+            self.assertEqual(downgraded["evidence_history"][-1]["to_level"], "E1")
+
+            # Direct E3 -> E2 in evidence_history rejected
+            f_bad_hist = _sample_finding(
+                evidence_history=[
+                    {"from_level": "E3", "to_level": "E2", "attempt_id": "att-2", "reason": "bypass"}
+                ]
+            )
+            v_hist = semantic_check("finding", f_bad_hist)
+            self.assertTrue(any(v.rule_id == "evidence_monotonic_transition" for v in v_hist))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_semantic_same_attempt_and_strong_anchor_symbol_check(self):
+        # Same hunt/verify attempt rejected
+        f_self = _sample_finding(
+            provenance={
+                "candidates": ["cand-1"],
+                "hunt_tasks": ["t-h"],
+                "hunt_attempt_ids": ["att-same"],
+                "verify_tasks": ["t-v"],
+                "verify_attempt_id": "att-same",
+            }
+        )
+        v_self = semantic_check("finding", f_self)
+        self.assertTrue(any(v.rule_id == "self_verify_same_attempt" for v in v_self))
+
+        # Snapshot reader rejects fabricated symbol not on cited line
+        files = {"src/exec.py": "def helper():\n    return 42\n"}
+        v_sym = semantic_check("finding", _sample_finding(), {"file_reader": lambda p: files.get(p)})
+        self.assertTrue(any(v.rule_id == "anchor_symbol_not_found" for v in v_sym))
+
+        # Matching symbol passes
+        files_ok = {"src/exec.py": "def helper(x):\n    return run_cmd(x)\n"}
+        self.assertEqual(
+            semantic_check("finding", _sample_finding(), {"file_reader": lambda p: files_ok.get(p)}),
+            [],
+        )
+
+        # rejected without counter_evidence anchor rejected
+        f_rej_no_anc = _sample_finding(
+            verdict="rejected",
+            evidence_level="E1",
+            counter_evidence={"rationale": "not reachable", "anchors": []},
+        )
+        v_rej = semantic_check("finding", f_rej_no_anc)
+        self.assertTrue(any(v.rule_id == "rejected_anchor_required" for v in v_rej))
+
+    def test_gate_engine_g0_through_g4_and_na_reason(self):
+        engine = GateEngine()
         manifest = {
             "root_hash": "a" * 64,
             "files": [{"path": "main.py"}],
+            "excluded": [{"path": ".git", "rule": "vcs_hygiene", "reason": "vcs dir"}],
+            "denominators": {"snapshot_total": 10, "plan_scoped_total": 5},
         }
-        plan = {"units": [{"unit_id": "u1"}]}
-        res = GateEvaluator.evaluate_g0(manifest, plan, 1)
-        self.assertEqual(res.status, "pass")
+        plan = {"units": [{"unit_id": "u1"}], "coverage_strategy": "tiered"}
 
-        # G0 fail on invalid root hash
-        bad_manifest = {"root_hash": "short", "files": []}
-        res_bad = GateEvaluator.evaluate_g0(bad_manifest, plan, 1)
-        self.assertEqual(res_bad.status, "fail")
+        g0 = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "revision": 1})
+        self.assertEqual(g0.status, "pass")
 
+        # G0 fails when exclusions lack rule
+        bad_manifest = dict(manifest, excluded=[{"path": ".git", "reason": "vcs dir"}])
+        g0_bad = engine.evaluate("run-1", "G0", {"manifest": bad_manifest, "plan": plan, "revision": 1})
+        self.assertEqual(g0_bad.status, "fail")
 
-    # ------------------------------------------------------------------
-    # DSR-010: cross-run reference validation
-    # ------------------------------------------------------------------
-    def test_semantic_validator_cross_run_reference(self):
-        val = SemanticValidator(current_run_id="run-a")
-        finding = {
-            "schema_version": "1.0",
-            "finding_id": "F-100",
-            "candidate_refs": ["c1"],
-            "verdict": "unverified",
-            "evidence_level": "E1",
-            "unverified_reason": "missing deployment facts",
-            "run_id": "run-a",
-            "provenance": {"hunt_tasks": ["t1"], "verify_tasks": [], "run_id": "run-a"},
-        }
-        # Same-run references are accepted
-        val.validate_finding(finding)
+        # G1 filters out continuation children from original unit denominator
+        g1_units = [
+            {"unit_id": "u-orig-1", "batch_kind": "standard"},
+            {"unit_id": "cont:u-orig-1:1", "batch_kind": "continuation", "parent_unit_id": "u-orig-1"},
+        ]
+        g1 = engine.evaluate(
+            "run-1",
+            "G1",
+            {"plan_units": g1_units, "completed_unit_ids": {"u-orig-1"}, "revision": 1},
+        )
+        self.assertEqual(g1.status, "pass")
+        g1_gap = engine.evaluate(
+            "run-1",
+            "G1",
+            {
+                "plan_units": g1_units,
+                "completed_unit_ids": {"u-orig-1"},
+                "skipped_ranges": [{"path": "a.py", "line_start": 1, "line_end": 5, "reason": "truncated"}],
+                "revision": 1,
+            },
+        )
+        self.assertEqual(g1_gap.status, "fail")
 
-        # A reference to another run (nested) is rejected with the field path
-        finding_bad = dict(finding)
-        finding_bad["provenance"] = {"hunt_tasks": ["t1"], "verify_tasks": [], "run_id": "run-b"}
-        with self.assertRaises(InvalidInputError) as ctx:
-            val.validate_finding(finding_bad)
-        self.assertIn("run-b", str(ctx.exception))
-        self.assertIn("provenance", str(ctx.exception))
+        # G2 conservation + second opinion enforcement
+        g2_fail = engine.evaluate(
+            "run-1",
+            "G2",
+            {
+                "total_verify_tasks": 2,
+                "verified_done": 1,
+                "quarantined_verify": 0,
+                "unverified_on_halt": 0,
+                "findings": [_sample_finding()],
+                "revision": 2,
+            },
+        )
+        self.assertEqual(g2_fail.status, "fail")
 
-        # Top-level mismatch rejected too
-        finding_top = dict(finding)
-        finding_top["run_id"] = "run-c"
+        f_with_so = _sample_finding(second_opinion={"status": "completed", "strategy": "heterogeneous"})
+        g2_pass = engine.evaluate(
+            "run-1",
+            "G2",
+            {
+                "total_verify_tasks": 1,
+                "verified_done": 1,
+                "quarantined_verify": 0,
+                "unverified_on_halt": 0,
+                "findings": [f_with_so],
+                "revision": 2,
+            },
+        )
+        self.assertEqual(g2_pass.status, "pass")
+
+        # G3 blocks 'complete' if salvaged_from_corrupt=True
+        g3_blocked = engine.evaluate(
+            "run-1",
+            "G3",
+            {
+                "report_findings_count": 1,
+                "db_findings_count": 1,
+                "generation_id": 1,
+                "db_generation_id": 1,
+                "salvaged_from_corrupt": True,
+                "target_terminal": "complete",
+                "revision": 3,
+            },
+        )
+        self.assertEqual(g3_blocked.status, "fail")
+
+        # G4 checks mandatory portable.json & export_locked
+        g4_bad = engine.evaluate(
+            "run-1",
+            "G4",
+            {
+                "revision_consistent": True,
+                "export_sanitized_b1": True,
+                "export_sanitized_b2": True,
+                "portable_present": False,
+                "revision": 3,
+            },
+        )
+        self.assertEqual(g4_bad.status, "fail")
+
         with self.assertRaises(InvalidInputError):
-            val.validate_finding(finding_top)
-
-        # Without a current run id the check is not applied
-        val_no_run = SemanticValidator()
-        val_no_run.validate_finding(finding_top)
-
-    def test_validate_run_references_direct(self):
-        val = SemanticValidator()
-        obj = {"candidate": {"run_id": "run-1"}, "items": [{"run_id": "run-2"}]}
-        with self.assertRaises(InvalidInputError) as ctx:
-            val.validate_run_references(obj, current_run_id="run-1")
-        self.assertIn("items/0", str(ctx.exception))
-
-    # ------------------------------------------------------------------
-    # DSR-022: not_applicable requires an explicit reason
-    # ------------------------------------------------------------------
-    def test_gate_not_applicable_requires_reason(self):
-        with self.assertRaises(InvalidInputError):
-            GateResult("G3", "not_applicable", [], 1, reason=None)
-        res = GateResult("G3", "not_applicable", [], 1, reason="no findings produced in this run")
-        self.assertEqual(res.status, "not_applicable")
-
+            GateVerdict("G3", "not_applicable", [], 1, reason=None)
         with self.assertRaises(InvalidInputError):
             GateCheck("G1-9", "Overflow", "not_applicable", "   ")
-
-        # Invalid statuses are rejected outright
-        with self.assertRaises(InvalidInputError):
-            GateResult("G1", "skipped", [], 1)
-
-    # ------------------------------------------------------------------
-    # DSR-073: typed interface definitions
-    # ------------------------------------------------------------------
-    def test_typed_interface_definitions(self):
-        finding: Finding = {
-            "schema_version": "1.0",
-            "finding_id": "F-1",
-            "verdict": "unverified",
-            "evidence_level": "E1",
-            "provenance": {"hunt_tasks": [], "verify_tasks": []},
-        }
-        self.assertEqual(finding["verdict"], "unverified")
-
-        usage: Usage = {
-            "schema_version": "1.0",
-            "attempt_id": "att-1",
-            "dimension": "tasks",
-            "availability": "exact",
-            "value": 1,
-            "unit": "tasks",
-            "source": "host_cli_report",
-        }
-        self.assertEqual(usage["availability"], "exact")
-
-        candidate: Candidate = {"schema_version": "1.0", "candidate_id": "c-1"}
-        # TaskSpec is the union of the three task_spec.schema.json branches;
-        # this example uses the hunt branch actually produced by prepare().
-        task_spec: TaskSpec = {
-            "schema_version": "1.0",
-            "task_kind": "hunt",
-            "snapshot_id": "snp-1",
-            "unit": {
-                "unit_id": "unit-1",
-                "ranges": [{"path": "app/handlers/upload.py", "line_start": 1, "line_end": 10}],
-            },
-        }
-        gate_data: GateResultData = {"schema_version": "1.0", "gate_id": "G4", "status": "pass"}
-        self.assertEqual(
-            (candidate["candidate_id"], task_spec["task_kind"], gate_data["gate_id"]),
-            ("c-1", "hunt", "G4"),
-        )
 
 
 if __name__ == "__main__":

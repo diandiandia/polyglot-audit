@@ -91,6 +91,36 @@ class TestHunterOverflow(unittest.TestCase):
             self.assertTrue(all(o["estimated_count"] >= 1 for o in entries), dim)
             self.assertTrue(all(o["reason"] for o in entries), dim)
 
+    def test_harvest_sparse_receipt_skipped_cap_and_no_cleared(self):
+        """SWR21-018: Hunter.harvest drops cleared, keeps <=1KB empty, limits skipped_ranges to 1 retry."""
+        import json
+        from auditkit.analysis.hunter import Hunter
+
+        hunter = Hunter()
+        empty_res = hunter.harvest({"cleared": [{"path": f"f{i}.py"} for i in range(100)], "records": []})
+        self.assertNotIn("cleared", empty_res)
+        self.assertLessEqual(len(json.dumps(empty_res)), 1024)
+
+        res1 = hunter.harvest({
+            "cards_cited": ["py-01", "other:custom-auth"],
+            "skipped_ranges": [{"path": "a.py", "line_start": 1, "line_end": 50}],
+            "unexamined_categories": ["deserialization"],
+            "records": [],
+        })
+        self.assertEqual(res1["cards_cited"], ["py-01", "other:custom-auth"])
+        self.assertEqual(len(res1["retry_specs"]), 1)
+        # unexamined_categories NEVER auto-retry; block complete directly
+        self.assertEqual(len(res1["analysis_gaps"]), 1)
+        self.assertEqual(res1["analysis_gaps"][0]["gap_kind"], "unexamined_category")
+
+        # Second time on same skipped range -> exhausted, emits blocking analysis_gap, 0 retries
+        res2 = hunter.harvest(
+            {"skipped_ranges": [{"path": "a.py", "line_start": 1, "line_end": 50}], "records": []},
+            prior_skipped_retries={"a.py:1-50": 1},
+        )
+        self.assertNotIn("retry_specs", res2)
+        self.assertEqual(res2["analysis_gaps"][0]["gap_kind"], "skipped_range_exhausted")
+
 
 if __name__ == "__main__":
     unittest.main()

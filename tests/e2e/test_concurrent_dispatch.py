@@ -50,7 +50,7 @@ SIGNAL_FILE_TEMPLATE = (
 def _usage_for(claim, value=20, availability="exact"):
     """Per-attempt usage dict, as the worker execution envelope returns it."""
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "attempt_id": claim["attempt_id"],
         "dimension": "tokens",
         "availability": availability,
@@ -98,34 +98,17 @@ class TestConcurrentDispatch(unittest.TestCase):
 
     def _make_config(self, target, tasks_limit=30):
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(target),
             "run_dir": str(self.temp_dir / "run"),
             "report_language": "en",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*"], "exclude": []},
-            "budgets": [
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tasks",
-                    "mode": "enforced",
-                    "limit": tasks_limit,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tasks",
-                    "availability": "exact",
-                },
-                {
-                    "schema_version": "1.0",
-                    "dimension": "tokens",
-                    "mode": "enforced",
-                    "limit": 100000,
-                    "settled": 0,
-                    "reserved": 0,
-                    "unit": "tokens",
-                    "availability": "exact",
-                },
-            ],
+            "budgets": {
+                "bucket_1_hunt": tasks_limit,
+                "bucket_2_verify": tasks_limit,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,
@@ -135,14 +118,16 @@ class TestConcurrentDispatch(unittest.TestCase):
         }
 
     def _prepared(self, config):
-        prep = self.app.prepare(config["target"], config["run_dir"], config)
+        # Keep each tiny synthetic file as its own hunt unit when testing parallel dispatch.
+        with mock.patch("auditkit.inventory.slicer.MIN_BATCH_TOKENS", 1):
+            prep = self.app.prepare(config["target"], config["run_dir"], config)
         self.app.activate(prep["run_id"], config["run_dir"])
         return prep
 
     def _worker_result(self, claim):
-        kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+        kind = claim.get("kind") or (claim.get("spec") or {}).get("task_kind") or "hunt"
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
@@ -223,16 +208,14 @@ class TestConcurrentDispatch(unittest.TestCase):
         controller = ConcurrencyController(initial=4, maximum=4)
 
         def execute_fn(claim):
-            # Each execution outlives the remaining lease of a hypothetical
-            # batch-queued claim (lease_seconds=1 < 4 x 0.2s serial would have
-            # expired); with per-task claims this must never surface as a
-            # StaleAttemptError.
+            # V2.1 driver claims carry no wall-clock lease (`driver-no-lease`),
+            # so a long task can never surface as a StaleAttemptError.
             time.sleep(0.2)
             return self._worker_result(claim)
 
         summary = self.app.run_dispatch_loop(
             run_id, run_dir, execute_fn,
-            adapter=_FakeAdapter(), controller=controller, lease_seconds=1,
+            adapter=_FakeAdapter(), controller=controller,
         )
         self.assertEqual(summary["stop_reason"], "queue_drained")
         self.assertEqual(summary["submitted"], 5)
@@ -256,7 +239,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         # lease was reclaimed and no attempt was retried or went stale.
         self.assertEqual(done_rows, 5)
         self.assertEqual(len(attempts), 5)
-        self.assertTrue(all(a["status"] == "done" and a["generation"] == 1 for a in attempts))
+        self.assertTrue(all(a["status"] in ("submitted", "done") and a["generation"] == 1 for a in attempts))
         self.assertEqual(expired_events, 0)
 
     # ------------------------------------------------------------------
@@ -290,7 +273,7 @@ class TestConcurrentDispatch(unittest.TestCase):
             with values_lock:
                 if claim["task_id"] not in expected:
                     expected[claim["task_id"]] = 10 * (len(expected) + 1) + 7
-            kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+            kind = claim.get("kind") or (claim.get("spec") or {}).get("task_kind") or "hunt"
             if kind != "recon":
                 # Hold BOTH hunts open until they are executing at the same
                 # time, then release them together: their completions (and
@@ -403,7 +386,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         conn = self._db(run_dir)
         try:
             retriable_events = conn.execute(
-                "SELECT count(*) AS cnt FROM events WHERE event_type = 'attempt_failed_retriable'"
+                "SELECT count(*) AS cnt FROM events WHERE event_type = 'attempt_failed'"
             ).fetchone()["cnt"]
             done_rows = conn.execute(
                 "SELECT count(*) AS cnt FROM tasks WHERE state = 'done'"
@@ -429,11 +412,8 @@ class TestConcurrentDispatch(unittest.TestCase):
 
     def test_stop_reason_budget_exhausted_with_tasks_remaining(self):
         target = self._signal_target(4)
-        # Budget of one pinned task (budget_autosize=False: fault-injection
-        # escape hatch, DA-10): after the recon consumes it, the queued hunts
-        # can never be dispatched.
         config = self._make_config(target, tasks_limit=1)
-        config["budget_autosize"] = False
+        config["budgets"]["bucket_2_verify"] = 0
         prep = self._prepared(config)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
 
@@ -446,10 +426,11 @@ class TestConcurrentDispatch(unittest.TestCase):
         conn = self._db(run_dir)
         try:
             queued = conn.execute(
-                "SELECT count(*) AS cnt FROM tasks WHERE state = 'queued'"
+                "SELECT count(*) AS cnt FROM tasks WHERE state IN ('pending', 'failed', 'queued')"
             ).fetchone()["cnt"]
             budget_events = conn.execute(
-                "SELECT count(*) AS cnt FROM events WHERE event_type = 'budget_exhausted'"
+                "SELECT count(*) AS cnt FROM events WHERE event_type = 'analysis_gap_recorded' "
+                "AND payload_json LIKE '%budget_exhausted%'"
             ).fetchone()["cnt"]
         finally:
             conn.close()
@@ -490,7 +471,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         conn = self._db(run_dir)
         try:
             queued = conn.execute(
-                "SELECT count(*) AS cnt FROM tasks WHERE state = 'queued'"
+                "SELECT count(*) AS cnt FROM tasks WHERE state IN ('pending', 'failed', 'queued')"
             ).fetchone()["cnt"]
         finally:
             conn.close()
@@ -502,30 +483,39 @@ class TestConcurrentDispatch(unittest.TestCase):
         mid-loop and the DA-06 decision-3 verification exemption is
         exercised against real queued verification work."""
         target = self._signal_target(n_files)
+        run_dir = self.temp_dir / "run"
 
         def execute_fn(claim):
-            kind = (claim.get("spec") or {}).get("task_kind") or "hunt"
+            kind = claim.get("kind") or (claim.get("spec") or {}).get("task_kind") or "hunt"
             if kind == "hunt":
-                unit_path = (
-                    (((claim.get("spec") or {}).get("unit") or {}).get("ranges") or [{}])[0]
-                    .get("path", "src/unknown.py")
-                )
+                unit_path = "src/mod_0.py"
+                conn = self._db(run_dir)
+                try:
+                    row = conn.execute(
+                        "SELECT spec_json FROM tasks WHERE task_id = ?", (claim["task_id"],)
+                    ).fetchone()
+                    if row:
+                        ranges = ((json.loads(row["spec_json"]).get("unit") or {}).get("ranges") or [{}])
+                        unit_path = ranges[0].get("path", unit_path)
+                finally:
+                    conn.close()
                 cand = {
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "candidate_id": f"cand-{claim['task_id'][-6:]}",
                     "issue": "py-01",
-                    "source": {"path": unit_path, "line": 3, "symbol": "handle", "kind": "http"},
-                    "sink": {"path": unit_path, "line": 5, "symbol": "restore", "kind": "deserialization"},
+                    "source": {"path": unit_path, "line": 4, "symbol": "untrusted_payload", "kind": "http", "control": "untrusted_payload"},
+                    "sink": {"path": unit_path, "line": 5, "symbol": "pickle", "kind": "deserialization", "effect": "arbitrary code execution"},
                     "steps": [
-                        {"path": unit_path, "line": 3, "role": "source", "note": "n1"},
+                        {"path": unit_path, "line": 4, "role": "source", "note": "n1"},
                         {"path": unit_path, "line": 5, "role": "sink", "note": "n2"},
                     ],
                     "guard_analysis": "none",
                     "impact_claim": "RCE",
                     "open_questions": [],
+                    "provenance": {"hunt_tasks": [claim["task_id"]]},
                 }
                 return {
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "task_id": claim["task_id"],
                     "attempt_id": claim["attempt_id"],
                     "kind": "hunt",
@@ -534,7 +524,7 @@ class TestConcurrentDispatch(unittest.TestCase):
                     "overflow": [],
                 }
             return {
-                "schema_version": "1.0",
+                "schema_version": "2.1",
                 "task_id": claim["task_id"],
                 "attempt_id": claim["attempt_id"],
                 "kind": kind,
@@ -569,7 +559,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         conn = self._db(run_dir)
         try:
             queued = conn.execute(
-                "SELECT count(*) AS cnt FROM tasks WHERE state = 'queued'"
+                "SELECT count(*) AS cnt FROM tasks WHERE state IN ('pending', 'failed', 'queued')"
             ).fetchone()["cnt"]
         finally:
             conn.close()
@@ -594,7 +584,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         conn = self._db(run_dir)
         try:
             queued_verify = conn.execute(
-                "SELECT count(*) AS cnt FROM tasks WHERE state = 'queued' AND kind = 'verify'"
+                "SELECT count(*) AS cnt FROM tasks WHERE state IN ('pending', 'failed', 'queued') AND kind = 'verify'"
             ).fetchone()["cnt"]
         finally:
             conn.close()
@@ -641,11 +631,11 @@ class TestConcurrentDispatch(unittest.TestCase):
         real_submit = AuditAppService.submit
         state = {"crashed": False}
 
-        def submit_crashing_once(self, run_dir, claim, worker_result, digest, usage=None):
+        def submit_crashing_once(self, *args, **kwargs):
             if not state["crashed"]:
                 state["crashed"] = True
                 raise RuntimeError("unexpected real-world candidate shape")
-            return real_submit(self, run_dir, claim, worker_result, digest, usage=usage)
+            return real_submit(self, *args, **kwargs)
 
         def execute_fn(claim):
             return self._worker_result(claim), _usage_for(claim)
@@ -715,10 +705,10 @@ class TestConcurrentDispatch(unittest.TestCase):
                 "SELECT state, count(*) FROM tasks GROUP BY state"
             ).fetchall())
             gens = dict(conn.execute(
-                "SELECT generation, count(*) FROM tasks WHERE state='queued' GROUP BY generation"
+                "SELECT generation, count(*) FROM tasks WHERE state IN ('pending', 'failed', 'queued') GROUP BY generation"
             ).fetchall())
             reasons = [r[0] for r in conn.execute(
-                "SELECT payload_json FROM events WHERE event_type='run_paused'"
+                "SELECT payload_json FROM events WHERE event_type='run_state_changed' AND payload_json LIKE '%\"to_state\":\"paused\"%'"
             ).fetchall()]
         finally:
             conn.close()
@@ -726,7 +716,9 @@ class TestConcurrentDispatch(unittest.TestCase):
         self.assertEqual(state, "paused")
         # Every task survived: requeued, nothing quarantined.
         self.assertEqual(task_states.get("quarantined", 0), 0)
-        self.assertGreater(task_states.get("queued", 0), 0)
+        self.assertGreater(
+            task_states.get("pending", 0) + task_states.get("failed", 0) + task_states.get("queued", 0), 0
+        )
         # The tripped task was requeued with a bumped generation (tasks
         # start at generation 0; one fail-safe requeue lands on 1).
         self.assertIn(1, gens)

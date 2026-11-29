@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_04",
-      "pattern": "element\\.innerHTML\\s*=\\s*userComment",
+      "pattern": "\\.innerHTML\\s*=",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-04"
+      "card_id": "js-04",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

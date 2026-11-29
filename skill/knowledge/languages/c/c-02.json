@@ -22,14 +22,16 @@
   "signals": [
     {
       "pattern_id": "sig_c_02",
-      "pattern": "malloc\\(total\\)",
+      "pattern": "\\b[\\w*]+\\s*=\\s*\\w+\\s*\\*\\s*\\w+\\s*;[^;\\n]*\\b(?:malloc|calloc|realloc)\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "c-02"
+      "card_id": "c-02",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_cpp_10",
-      "pattern": "delete\\s+b;",
+      "pattern": "\\b\\w+\\s*\\*\\s*\\w+\\s*=\\s*new\\s+\\w+\\s*\\([^)]*\\)\\s*;[^\\n]*\\bdelete\\s+\\w+\\s*;",
       "kind": "sink",
       "strength": 3,
-      "card_id": "cpp-10"
+      "card_id": "cpp-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

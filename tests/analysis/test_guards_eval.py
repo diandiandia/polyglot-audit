@@ -137,6 +137,31 @@ class TestGuardEvaluation(unittest.TestCase):
         self.assertEqual(decision["status"], "not_exempt")
         self.assertTrue(any("No guards registered" in r for r in decision["reasons"]))
 
+    def test_sample_falsify_and_global_unproven_guard_non_suppression(self):
+        """SWR21-018: S1 falsification tasks emitted and unproven global guards never exempt S2."""
+        from auditkit.analysis.guards import GuardBaseline
+
+        gb = GuardBaseline()
+        g = GuardRecord(
+            guard_id="g-global-waf",
+            status="observed",
+            mechanism="Global decorator guard",
+            anchors=[{"path": "middleware.py", "line_start": 1, "line_end": 5}],
+            applicability="*",
+        )
+        gb.add_guard(g)
+        tasks = gb.sample_falsify(
+            snapshot_id="snp-g1",
+            entrypoints=[{"path": "app/webhook.py", "line_start": 1, "line_end": 12}],
+        )
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["falsification_for_guard"], "g-global-waf")
+        self.assertFalse(tasks[0]["exempt_allowed"])
+
+        decision = evaluate_guards(_candidate(), [g])
+        self.assertFalse(decision["exempt"])
+        self.assertTrue(any("unproven_guard_falsification" in r for r in decision["reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

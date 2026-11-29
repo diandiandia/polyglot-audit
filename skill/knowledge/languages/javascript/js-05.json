@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_05",
-      "pattern": "token\\s*==\\s*expectedToken",
+      "pattern": "\\bif\\s*\\(\\s*[A-Za-z_$]*(?:token|sig|secret|hash)\\w*\\s*==\\s*[A-Za-z_$]\\w*",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-05"
+      "card_id": "js-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

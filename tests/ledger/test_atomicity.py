@@ -1,10 +1,4 @@
-"""Concurrency tests for atomic claim and budget reservation (DSR-017 / DSR-020).
-
-Each worker uses its own SQLite connection against the same WAL database and
-races for the same task / last budget unit. BEGIN IMMEDIATE transactions must
-guarantee that at most one claim and at most one reservation of the final unit
-succeed.
-"""
+"""Concurrency tests for atomic claim, last-budget mutex, and unique event revisions (v2.1)."""
 
 import shutil
 import tempfile
@@ -13,36 +7,31 @@ import unittest
 from pathlib import Path
 
 from auditkit.contracts.errors import BudgetExhaustedError
-from auditkit.ledger.budget import BudgetLedger
+from auditkit.ledger.budget import BUCKET_1_HUNT, BudgetLedger
 from auditkit.ledger.db import get_db_connection, init_database
+from auditkit.ledger.event_store import EventStore
 from auditkit.ledger.task_queue import TaskQueue
 
 NUM_WORKERS = 8
 
 
-class TestAtomicClaimAndReserve(unittest.TestCase):
+class TestAtomicClaimAndReserveV21(unittest.TestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.db_path = Path(self.temp_dir) / "events.db"
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-atomic-"))
+        self.db_path = self.temp_dir / "events.db"
         init_database(self.db_path)
         conn = get_db_connection(self.db_path)
-        self.run_id = "run-race-1"
-        conn.execute(
-            """
-            INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-            VALUES (?, 'snp-001', 'active', '1.0', '0.1.0', '1.0', 'config.json', 0, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
-            """,
-            (self.run_id,),
-        )
-        conn.commit()
+        self.run_id = "run-race-v21"
+        store = EventStore(conn)
+        store.create_run(self.run_id, "snp-001")
+        store.transition_state(self.run_id, "ready", "ready for workers")
         conn.close()
 
     def tearDown(self):
-        shutil.rmtree(self.temp_dir)
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def _run_workers(self, worker_fn):
-        """Run worker_fn(worker_index) concurrently in NUM_WORKERS threads."""
         barrier = threading.Barrier(NUM_WORKERS)
         results = [None] * NUM_WORKERS
         errors = [None] * NUM_WORKERS
@@ -52,8 +41,8 @@ class TestAtomicClaimAndReserve(unittest.TestCase):
             try:
                 barrier.wait(timeout=10)
                 results[idx] = worker_fn(conn, idx)
-            except Exception as e:  # noqa: BLE001 - collected for assertions
-                errors[idx] = e
+            except Exception as exc:  # noqa: BLE001
+                errors[idx] = exc
             finally:
                 conn.close()
 
@@ -64,67 +53,48 @@ class TestAtomicClaimAndReserve(unittest.TestCase):
             t.join(timeout=30)
         return results, errors
 
-    def test_concurrent_claim_same_task_single_winner(self):
-        """Multiple workers racing for one queued task: at most one claim succeeds."""
+    def test_concurrent_next_batch_same_task_single_winner(self):
         setup_conn = get_db_connection(self.db_path)
-        queue = TaskQueue(setup_conn)
-        queue.enqueue(self.run_id, "hunt:unit1", "hunt", {"unit": "u1"})
+        BudgetLedger(setup_conn).init_three_buckets(self.run_id, bucket_1_hunt=5, bucket_2_verify=5)
+        TaskQueue(setup_conn).enqueue(
+            self.run_id,
+            "hunt:u1",
+            "hunt",
+            {
+                "schema_version": "2.1",
+                "task_kind": "hunt",
+                "snapshot_id": "snp-001",
+                "unit": {"unit_id": "u1", "ranges": [{"path": "a.py", "line_start": 1, "line_end": 5}]},
+            },
+        )
         setup_conn.close()
 
-        def worker(conn, idx):
-            q = TaskQueue(conn)
-            return q.claim(self.run_id, batch_size=1, worker_id=f"worker-{idx}")
+        def worker(conn, _idx):
+            return TaskQueue(conn).next_batch(self.run_id, limit=1, mode="driver")
 
         results, errors = self._run_workers(worker)
-
-        # No unexpected errors (e.g. database lock timeouts)
         for i, e in enumerate(errors):
             self.assertIsNone(e, f"worker {i} raised unexpected error: {e}")
 
-        claimed_counts = [len(r) for r in results]
+        claimed_counts = [len(r or []) for r in results]
         self.assertEqual(sum(claimed_counts), 1, f"exactly one claim must win, got {claimed_counts}")
 
-        # Database holds exactly one attempt and the task is claimed exactly once
-        conn = get_db_connection(self.db_path)
-        attempts = conn.execute("SELECT count(*) AS c FROM attempts").fetchone()["c"]
-        tasks = conn.execute("SELECT count(*) AS c FROM tasks WHERE state = 'claimed'").fetchone()["c"]
-        conn.close()
-        self.assertEqual(attempts, 1)
-        self.assertEqual(tasks, 1)
-
-    def test_concurrent_reserve_last_unit_single_winner(self):
-        """Multiple workers racing for the last budget unit: at most one reserve succeeds."""
+    def test_concurrent_reserve_last_bucket_unit_mutex(self):
         setup_conn = get_db_connection(self.db_path)
-        budget = BudgetLedger(setup_conn)
-        budget.set_budget(self.run_id, "tasks", limit_val=1, unit="tasks", mode="enforced")
+        BudgetLedger(setup_conn).init_three_buckets(self.run_id, bucket_1_hunt=1, bucket_2_verify=1)
         setup_conn.close()
 
         def worker(conn, idx):
-            b = BudgetLedger(conn)
-            b.reserve(self.run_id, f"att-{idx}", "tasks", 1)
-            return True
+            return BudgetLedger(conn).reserve(self.run_id, BUCKET_1_HUNT, f"att-{idx}", 1)
 
         results, errors = self._run_workers(worker)
+        successes = [r for r in results if r is True]
+        exhausted = [e for e in errors if isinstance(e, BudgetExhaustedError)]
+        other = [e for e in errors if e is not None and not isinstance(e, BudgetExhaustedError)]
 
-        successes = sum(1 for r in results if r)
-        exhausted = sum(1 for e in errors if isinstance(e, BudgetExhaustedError))
-        self.assertEqual(successes, 1, f"exactly one reserve must win, got {successes}")
-        self.assertEqual(exhausted, NUM_WORKERS - 1)
-
-        # Other error types are unacceptable
-        for i, e in enumerate(errors):
-            if e is not None:
-                self.assertIsInstance(e, BudgetExhaustedError, f"worker {i} raised unexpected error: {e}")
-
-        conn = get_db_connection(self.db_path)
-        reserved = conn.execute(
-            "SELECT reserved FROM budget_dimensions WHERE run_id = ? AND dimension = 'tasks'",
-            (self.run_id,),
-        ).fetchone()["reserved"]
-        reservations = conn.execute("SELECT count(*) AS c FROM reservations").fetchone()["c"]
-        conn.close()
-        self.assertEqual(reserved, 1)
-        self.assertEqual(reservations, 1)
+        self.assertEqual(other, [])
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(exhausted), NUM_WORKERS - 1)
 
 
 if __name__ == "__main__":

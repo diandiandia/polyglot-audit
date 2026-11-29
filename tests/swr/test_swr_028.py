@@ -22,26 +22,34 @@ Covered here:
 """
 
 import copy
+import hashlib
 import unittest
 from datetime import datetime
 
 from auditkit.knowledge.admission import CardAdmissionChecker
 
 VALID_PAYLOAD = {
-    "schema_version": "1.0",
-    "generation_id": "gen-abcdef01",
-    "run_id": "run-1234abcd",
-    "run_summary": {
-        "run_state": "complete",
-        "total_files_audited": 3,
-        "total_lines_audited": 90,
-        "total_confirmed_findings": 0,
-        "total_needs_validation": 1,
-        "total_tasks_executed": 4,
-        "retries": 0,
-        "language": "en",
-    },
-    "anomaly_categories": ["verification"],
+    "schema_version": "2.1",
+    "export_kind": "portable_review",
+    "run_id_digest": hashlib.sha256(b"run-1234abcd").hexdigest(),
+    "skill_version": "2.1.0",
+    "knowledge_version": "2.1.0",
+    "report_generation_id": 2,
+    "revision": 0,
+    "salvaged_from_corrupt": False,
+    "export_locked": True,
+    "languages": [
+        {
+            "language": "go",
+            "fidelity": "heuristic_regex",
+            "unit_count": 3,
+            "candidate_count": 1,
+            "confirmed_count": 0,
+        }
+    ],
+    "metrics": {"token_total": {"value": None, "reason": "usage_missing"}},
+    "findings_summary": {"confirmed": 0, "needs_validation": 1, "rejected": 0, "unverified": 0},
+    "injection_alerts": [{"rule_id": "untrusted_derived_injection", "count": 1}],
 }
 
 
@@ -54,7 +62,7 @@ class TestSWR028(unittest.TestCase):
     def test_single_run_entry_is_not_admitted(self):
         """单次非阻断性条目不能直接准入."""
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-1", independent_run_ids=["run-1"]
+            independent_run_ids=["run-1"]
         )
         self.assertFalse(admitted)
         self.assertIn("2 independent runs", reason)
@@ -62,14 +70,14 @@ class TestSWR028(unittest.TestCase):
 
     def test_duplicated_run_ids_count_once(self):
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-2", independent_run_ids=["run-1", "run-1", "run-1"]
+            independent_run_ids=["run-1", "run-1", "run-1"]
         )
         self.assertFalse(admitted)
         self.assertIn("found 1", reason)
 
     def test_empty_evidence_is_not_admitted(self):
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-3", independent_run_ids=[]
+            independent_run_ids=[]
         )
         self.assertFalse(admitted)
         self.assertIn("found 0", reason)
@@ -89,7 +97,7 @@ class TestSWR028(unittest.TestCase):
     def test_two_independent_runs_admit_into_review(self):
         """Two distinct runs admit the entry for review — not an auto-merge."""
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-4", independent_run_ids=["run-a", "run-b"]
+            independent_run_ids=["run-a", "run-b"]
         )
         self.assertTrue(admitted)
         self.assertIn("2 independent run corroborations", reason)
@@ -106,7 +114,6 @@ class TestSWR028(unittest.TestCase):
     def test_blocking_exception_requires_a_recorded_rationale(self):
         """An unexplained "blocking" claim is not an exception."""
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-5",
             independent_run_ids=["run-1"],
             is_blocking_exception=True,
             blocking_rationale="",
@@ -116,7 +123,6 @@ class TestSWR028(unittest.TestCase):
 
     def test_recorded_blocking_exception_admits_with_rationale(self):
         admitted, reason = self.checker.check_upgrade_admission(
-            "card-update-6",
             independent_run_ids=["run-1"],
             is_blocking_exception=True,
             blocking_rationale="incorrect safe-example ships broken guidance to all users",
@@ -161,7 +167,7 @@ class TestSWR028(unittest.TestCase):
             other["admission_record"]["independent_run_ids"],
         )
         payload_variant = copy.deepcopy(payload)
-        payload_variant["run_summary"]["total_tasks_executed"] = 5
+        payload_variant["findings_summary"]["confirmed"] = 1
         variant = self.checker.admit_portable_review(
             payload_variant, ["run-a", "run-b"]
         )
@@ -181,7 +187,7 @@ class TestSWR028(unittest.TestCase):
     def test_synthetic_regression_with_single_run_cannot_enter(self):
         """A one-run synthetic regression is refused like any other change."""
         regression_payload = copy.deepcopy(VALID_PAYLOAD)
-        regression_payload["anomaly_categories"] = ["knowledge"]
+        regression_payload["revision"] = 1
         result = self.checker.admit_portable_review(
             regression_payload, independent_run_ids=["run-reg-1"]
         )

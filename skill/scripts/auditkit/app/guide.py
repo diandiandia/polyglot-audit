@@ -20,7 +20,7 @@ Implements SR-001 / SWR-001 / DSR-032 / DSR-052 / SD-01:
 
 from __future__ import annotations
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from auditkit.knowledge.catalog import KnowledgeCatalog
 
@@ -44,9 +44,7 @@ DEFAULT_VERB_WHITELIST: Tuple[str, ...] = (
 MIN_QUERY_LENGTH = 8
 
 DEFAULT_CLARIFICATION_QUESTIONS: Tuple[str, ...] = (
-    "你想了解哪一种语言或框架（如 Python / Java / Go）？",
-    "你想解决什么安全问题（如注入、反序列化、路径逃逸），还是想对某个目录做正式审计？",
-    "如果需要正式审计，请提供 --target / --run-dir / --config 并使用 prepare/run 流程。",
+    "请明确目标语言/问题类型或提供 --target / --run-dir / --config 启动正式审计（例如：请检查 Python 代码中的反序列化风险）。",
 )
 
 
@@ -95,6 +93,7 @@ class GuideService:
 
         Requirements: SWR-001(澄清不执行) / DSR-032(模糊状态)
         """
+        questions = list(DEFAULT_CLARIFICATION_QUESTIONS)
         return {
             "mode": "guide",
             "status": "ambiguous",
@@ -102,7 +101,8 @@ class GuideService:
             "language": language or "python",
             "ambiguity_reason": reason,
             "guidance": "请求不明确：未执行任何审计动作。请补充说明后再试。",
-            "clarification_questions": list(DEFAULT_CLARIFICATION_QUESTIONS),
+            "clarification_question": questions[0],
+            "clarification_questions": questions,
             "relevant_cards": [],
             "catalog_index": [],
         }

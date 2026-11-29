@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_shell_10",
-      "pattern": "ssh\\s+remote\\s+\\\"rm\\s+-f\\s+\\$filename\\\"",
+      "pattern": "\\bssh\\s+\\w+\\s+\\\"rm\\s+-f\\s+\\$\\w+\\\"",
       "kind": "sink",
       "strength": 3,
-      "card_id": "shell-10"
+      "card_id": "shell-10",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

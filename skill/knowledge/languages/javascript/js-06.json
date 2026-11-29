@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_js_06",
-      "pattern": "fs\\.readFile\\(path\\.resolve\\(",
+      "pattern": "^(?!.*\\bpath\\.basename\\b).*\\bfs\\.readFile\\s*\\(\\s*path\\.resolve\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "js-06"
+      "card_id": "js-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

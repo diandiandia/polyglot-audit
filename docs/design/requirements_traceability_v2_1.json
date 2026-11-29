@@ -1,0 +1,797 @@
+{
+  "registry_version": "1.0",
+  "baseline": {
+    "system_design": "SYSTEM_DESIGN_V2_1.md",
+    "system_requirements": "SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md",
+    "software_design": "SOFTWARE_DESIGN_V2_1.md",
+    "software_requirements": "SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md",
+    "traceability_doc": "REQUIREMENTS_TRACEABILITY_V2_1.md"
+  },
+  "rules": {
+    "completeness": "every SDR21-xxx (43 items) maps to at least one primary SWR21-yyy; every SWR21-yyy (25 items) traces back to at least one SDR21-xxx",
+    "no_orphans": true,
+    "bidirectional": true,
+    "layers_valid": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "status_values": [
+      "IMPLEMENTED",
+      "PARTIAL",
+      "PENDING"
+    ],
+    "status_basis": "2026-11-29 six-domain code audit + same-day P0 wiring-fix batch; file:line evidence recorded in the session audit report; PARTIAL entries carry residual_gap notes"
+  },
+  "mappings": [
+    {
+      "sdr": "SDR21-001",
+      "primary_swr": [
+        "SWR21-001"
+      ],
+      "supporting_swr": [
+        "SWR21-003"
+      ],
+      "modules": [
+        "skill/schemas/",
+        "contracts.schema_validator"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "snapshot_manifest 与 unit 两份 Schema 仍无生产校验调用点（死契约，P1 待补）"
+    },
+    {
+      "sdr": "SDR21-002",
+      "primary_swr": [
+        "SWR21-002"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "contracts.schema_validator"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-003",
+      "primary_swr": [
+        "SWR21-003"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "skill/registry/",
+        "contracts.registry"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "源码事件字面量静态扫描（check_code_events=True）未接 CI（P3）"
+    },
+    {
+      "sdr": "SDR21-004",
+      "primary_swr": [
+        "SWR21-004"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "contracts.semantic_validator",
+        "contracts.errors",
+        "contracts.types"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "finding.schema x-* 注解与校验器常量双源一致性测试缺（P3）"
+    },
+    {
+      "sdr": "SDR21-005",
+      "primary_swr": [
+        "SWR21-005"
+      ],
+      "supporting_swr": [
+        "SWR21-024"
+      ],
+      "modules": [
+        "contracts.gates",
+        "contracts.dag_guard"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "generator 自带 gate_context 分支的 B1 硬编码已随 finalize 改造绕行，待清理（P4）"
+    },
+    {
+      "sdr": "SDR21-006",
+      "primary_swr": [
+        "SWR21-006"
+      ],
+      "supporting_swr": [
+        "SWR21-017"
+      ],
+      "modules": [
+        "snapshot.paths",
+        "snapshot.collector"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "mount_shared 硬链接先链后校验顺序与设计文本偏差（P2）"
+    },
+    {
+      "sdr": "SDR21-007",
+      "primary_swr": [
+        "SWR21-018"
+      ],
+      "supporting_swr": [
+        "SWR21-015",
+        "SWR21-001"
+      ],
+      "modules": [
+        "analysis.packets",
+        "hosts.claude_adapter",
+        "hosts.codex_adapter"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-008",
+      "primary_swr": [
+        "SWR21-023"
+      ],
+      "supporting_swr": [
+        "SWR21-012",
+        "SWR21-024"
+      ],
+      "modules": [
+        "reporting.secret_masker",
+        "ledger.task_queue",
+        "reporting.generator"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-009",
+      "primary_swr": [
+        "SWR21-014"
+      ],
+      "supporting_swr": [
+        "SWR21-017",
+        "SWR21-024"
+      ],
+      "modules": [
+        "hosts.doctor",
+        "hosts.capabilities",
+        "hosts.probes"
+      ],
+      "layers": [
+        "L1",
+        "L5"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "REPORT.md 首页能力警示未渲染；CLI 升级重探 needs_reprobe 为死代码（P1）"
+    },
+    {
+      "sdr": "SDR21-010",
+      "primary_swr": [
+        "SWR21-017"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "skill/SKILL.md",
+        "app.guide"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "SKILL.md 行数/字节机读守卫测试缺（P2）"
+    },
+    {
+      "sdr": "SDR21-011",
+      "primary_swr": [
+        "SWR21-017"
+      ],
+      "supporting_swr": [
+        "SWR21-012"
+      ],
+      "modules": [
+        "skill/scripts/audit.py",
+        "app.service"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "mcp 对 --format human 的豁免需补〔实现细化〕注记（P2）"
+    },
+    {
+      "sdr": "SDR21-012",
+      "primary_swr": [
+        "SWR21-015"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "hosts.claude_adapter",
+        "hosts.codex_adapter",
+        "hosts.concurrency"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L5"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "费用/上下文窗口/子 agent 统计未采集（P1，缺观测可按 null+原因处理）"
+    },
+    {
+      "sdr": "SDR21-013",
+      "primary_swr": [
+        "SWR21-015"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "hosts.retry",
+        "ledger.task_queue",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "原会话有界修复 ≤2 轮计数未实现（P2）"
+    },
+    {
+      "sdr": "SDR21-014",
+      "primary_swr": [
+        "SWR21-016"
+      ],
+      "supporting_swr": [
+        "SWR21-012"
+      ],
+      "modules": [
+        "hosts.session_adapter",
+        "ledger.task_queue"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "共享 UID/stdio MCP 隔离依赖宿主沙箱的明示披露缺（P2）"
+    },
+    {
+      "sdr": "SDR21-015",
+      "primary_swr": [
+        "SWR21-016"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "hosts.mcp_adapter",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-016",
+      "primary_swr": [
+        "SWR21-010"
+      ],
+      "supporting_swr": [
+        "SWR21-012"
+      ],
+      "modules": [
+        "ledger.db",
+        "ledger.event_store",
+        "skill/registry/events.json"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "非法跨态迁移必败用例与事件重放全等断言可补强（P3）"
+    },
+    {
+      "sdr": "SDR21-017",
+      "primary_swr": [
+        "SWR21-012"
+      ],
+      "supporting_swr": [
+        "SWR21-013",
+        "SWR21-024"
+      ],
+      "modules": [
+        "ledger.task_queue",
+        "ledger.artifacts",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-018",
+      "primary_swr": [
+        "SWR21-011"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "ledger.locks"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "resume 采用 long 锁与设计级 2 文本张力，待设计裁决（文档矛盾清单项）"
+    },
+    {
+      "sdr": "SDR21-019",
+      "primary_swr": [
+        "SWR21-013"
+      ],
+      "supporting_swr": [
+        "SWR21-012"
+      ],
+      "modules": [
+        "ledger.budget",
+        "ledger.task_queue",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-020",
+      "primary_swr": [
+        "SWR21-013"
+      ],
+      "supporting_swr": [
+        "SWR21-010",
+        "SWR21-017"
+      ],
+      "modules": [
+        "ledger.event_store",
+        "ledger.artifacts",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-021",
+      "primary_swr": [
+        "SWR21-007"
+      ],
+      "supporting_swr": [
+        "SWR21-006",
+        "SWR21-009"
+      ],
+      "modules": [
+        "snapshot.collector",
+        "snapshot.manifest",
+        "inventory.reconcile"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "根哈希编码未拒绝文件名含 \\n（低风险加固，P3）"
+    },
+    {
+      "sdr": "SDR21-022",
+      "primary_swr": [
+        "SWR21-008"
+      ],
+      "supporting_swr": [
+        "SWR21-014"
+      ],
+      "modules": [
+        "inventory.signals",
+        "hosts.probes"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "工具版本与语言支持集落 run.json 仍缺（P1）"
+    },
+    {
+      "sdr": "SDR21-023",
+      "primary_swr": [
+        "SWR21-009"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "inventory.languages",
+        "inventory.signals"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "C++→C 附加门禁偏宽（存在 .c/.h 即附加，P2）"
+    },
+    {
+      "sdr": "SDR21-024",
+      "primary_swr": [
+        "SWR21-009"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "inventory.slicer"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "跨语言绑定同单元合包未实现（P1）；单元硬上限公式与 20k 红线的文档矛盾待裁决"
+    },
+    {
+      "sdr": "SDR21-025",
+      "primary_swr": [
+        "SWR21-018"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.guards",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "诱骗守卫合成夹具测试可补强（P2）"
+    },
+    {
+      "sdr": "SDR21-026",
+      "primary_swr": [
+        "SWR21-018"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.packets",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "分段级预算（~250/~450/~500/~300/~350/~800/~1300）未实现，仅全局 16k 字符帽（P1）；溢出时 coverage 按整段登记（P1）"
+    },
+    {
+      "sdr": "SDR21-027",
+      "primary_swr": [
+        "SWR21-018"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.hunter",
+        "analysis.triage"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "triage 对 dict 形式 unexamined_categories 不对称（P2）"
+    },
+    {
+      "sdr": "SDR21-028",
+      "primary_swr": [
+        "SWR21-019"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.connector",
+        "analysis.dedup",
+        "app.service"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "严格四元组归并 vs source_path 保守合并的设计张力待裁决"
+    },
+    {
+      "sdr": "SDR21-029",
+      "primary_swr": [
+        "SWR21-020"
+      ],
+      "supporting_swr": [
+        "SWR21-018"
+      ],
+      "modules": [
+        "analysis.verifier",
+        "analysis.packets",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "第二意见异构模型/反向挑战未实现（P1）；--adjudicate 未限定 E1 目标（P1）"
+    },
+    {
+      "sdr": "SDR21-030",
+      "primary_swr": [
+        "SWR21-020"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.rating",
+        "contracts.semantic_validator"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-031",
+      "primary_swr": [
+        "SWR21-021"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "analysis.prover"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "沙箱四条件为配置级断言，无 OS 级实测（最弱一环，记录在案）"
+    },
+    {
+      "sdr": "SDR21-032",
+      "primary_swr": [
+        "SWR21-022"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "knowledge.catalog"
+      ],
+      "layers": [
+        "L1",
+        "L4"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "扩展包未暴露 CLI/run 挂载开关（P2）；测试硬编码 10 卡/150 API 与增量演进摩擦（P2）"
+    },
+    {
+      "sdr": "SDR21-033",
+      "primary_swr": [
+        "SWR21-022"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "knowledge.admission"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-034",
+      "primary_swr": [
+        "SWR21-022"
+      ],
+      "supporting_swr": [
+        "SWR21-024"
+      ],
+      "modules": [
+        "knowledge.admission",
+        "app.service",
+        "skill/references/lessons-template.md"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "泄漏关键词归零检查无自动化闭环（lessons 目标派生词 → 载荷全仓扫描，P1）"
+    },
+    {
+      "sdr": "SDR21-035",
+      "primary_swr": [
+        "SWR21-023"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "reporting.coverage"
+      ],
+      "layers": [
+        "L1",
+        "L4"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "生产接线退化：finalize 未传 plan_scoped_paths（双分母恒等）、skipped_ranges 不扣 context_supplied（P1）"
+    },
+    {
+      "sdr": "SDR21-036",
+      "primary_swr": [
+        "SWR21-024"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "reporting.generator",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "固定卡片缺溯源节与主报告总体积预算（P2）；plan_scoped_total 文件数 vs 行数双量纲待裁决"
+    },
+    {
+      "sdr": "SDR21-037",
+      "primary_swr": [
+        "SWR21-023"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "reporting.secret_masker"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-038",
+      "primary_swr": [
+        "SWR21-024"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "reporting.self_review",
+        "reporting.cost"
+      ],
+      "layers": [
+        "L1",
+        "L4"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "协议开销比（≤15%）与无发现回执体积（≤1KB）两指标缺失（P1）；SLO 越界标志未程序化对标（P1）"
+    },
+    {
+      "sdr": "SDR21-039",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "tests/contracts",
+        "tests/ledger",
+        "tests/cli",
+        "tests/swr"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "L1 套件全绿，但 V2.1 基线的统一出证（docs/evidence）未按 2.1.0 重新生成"
+    },
+    {
+      "sdr": "SDR21-040",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "tests/fault_injection"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "崩溃注入场景存在但 V2.1 统一出证未发生"
+    },
+    {
+      "sdr": "SDR21-041",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "tests/security",
+        "tests/hosts/test_probes.py"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "探测诱导金丝雀夹具在位，V2.1 统一出证未发生"
+    },
+    {
+      "sdr": "SDR21-042",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "tests/holdout",
+        "tests/model_eval",
+        "tests/hosts"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "留出评测与双宿主矩阵需真实凭据/大型目标，外部条件未满足前保持 unknown"
+    },
+    {
+      "sdr": "SDR21-043",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "app.release",
+        "tools/generate_release_evidence.py"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "release.py unknown fail-closed 在位；V2.1 证据汇总待 M4 统一出证"
+    }
+  ]
+}

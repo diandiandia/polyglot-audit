@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_swift_01",
-      "pattern": "withUnsafeBytes\\s*\\{\\s*ptr\\s*=",
+      "pattern": "\\bwithUnsafeBytes\\s*\\{\\s*\\w+\\s*=\\s*\\$0\\.baseAddress",
       "kind": "sink",
       "strength": 3,
-      "card_id": "swift-01"
+      "card_id": "swift-01",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

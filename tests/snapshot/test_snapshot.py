@@ -13,12 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from auditkit.contracts.errors import (
-    PathUnsafeError,
-    SnapshotInconsistentError,
-)
+from auditkit.contracts.errors import PathEscapeError
 from auditkit.snapshot.collector import SnapshotCollector, count_lines
-from auditkit.snapshot.manifest import compute_root_hash
 from auditkit.snapshot.paths import validate_canonical_relpath, validate_three_roots
 
 
@@ -50,17 +46,17 @@ class TestSnapshot(unittest.TestCase):
         # Target inside run dir
         sub_target = self.run / "nested_target"
         sub_target.mkdir()
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_three_roots(str(sub_target), str(self.skill), str(self.run))
 
     def test_canonical_relpath_security(self):
         self.assertEqual(validate_canonical_relpath("app/main.py"), "app/main.py")
 
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_canonical_relpath("/etc/passwd")
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_canonical_relpath("app/../secret.txt")
-        with self.assertRaises(PathUnsafeError):
+        with self.assertRaises(PathEscapeError):
             validate_canonical_relpath("app/null\0byte.py")
 
     def test_count_lines_conventions(self):

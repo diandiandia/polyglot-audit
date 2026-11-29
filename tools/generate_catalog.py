@@ -25,7 +25,6 @@ Zero third-party dependencies.
 # ==============================================================================
 
 import json
-import os
 from pathlib import Path
 
 KNOWLEDGE_ROOT = Path("/root/polyglot-audit/skill/knowledge")
@@ -518,7 +517,7 @@ LANG_DATA = {
              "if balance >= amount { await deduct(); balance -= amount }", "/* re-check balance after await */",
              r"if\s+balance\s*>=\s*amount\s*\{\s*await\s+deduct\(\)", ["CWE-362", "Swift Concurrency Guide"]),
             ("05", "WKWebView JavaScript String Concatenation Injection", "evaluateJavaScript using string interpolation",
-             "webView.evaluateJavaScript(\"setUser('\(userParam)')\")", "/* pass parameters via message handler or JSON */",
+             r"webView.evaluateJavaScript(\"setUser('\(userParam)')\")", "/* pass parameters via message handler or JSON */",
              r"webView\.evaluateJavaScript\(\"setUser\('\(userParam\)'\)\"\)", ["CWE-79", "Apple WKWebView Security"]),
             ("06", "Insecure Storage in UserDefaults and ATS Bypass", "storing secrets in standard UserDefaults",
              "UserDefaults.standard.set(secretToken, forKey: \"token\")", "/* use Keychain Services */",

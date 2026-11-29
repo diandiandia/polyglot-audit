@@ -46,7 +46,6 @@ class TestSWR003(unittest.TestCase):
     # -- TS/JS -------------------------------------------------------------
     def test_ts_js_fixture_candidates_reach_verification(self):
         """The TS/JS XSS fixture candidate is parsed and verified, not dropped."""
-        view_js = (FIXTURES / "ts_js" / "src" / "view.js").read_text(encoding="utf-8")
         raw = {
             "records": [{
                 "record_type": "candidate",

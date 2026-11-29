@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_ruby_06",
-      "pattern": "url\\s*=~\\s*\\/\\^https",
+      "pattern": "=~\\s*/\\^(?:\\\\/|[^/\\n])*\\$/",
       "kind": "sink",
       "strength": 3,
-      "card_id": "ruby-06"
+      "card_id": "ruby-06",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

@@ -33,11 +33,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AUDIT_PY = REPO_ROOT / "skill" / "scripts" / "audit.py"
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 
-FROZEN_SUBCOMMANDS = [
-    "doctor", "prepare", "run", "next", "start", "submit", "status",
-    "pause", "resume", "finalize", "report", "mcp", "guide",
+ALL_SUBCOMMANDS = [
+    "guide", "doctor", "prepare", "run", "next", "submit",
+    "status", "pause", "resume", "finalize", "report", "mcp",
 ]
-ALL_SUBCOMMANDS = FROZEN_SUBCOMMANDS + ["host-fail"]
 
 
 def run_cli(args, stdin_text=None, cwd=None):
@@ -60,7 +59,8 @@ def parse_envelope(proc):
 
 
 def seed_run(run_dir: Path, state: str = "active") -> str:
-    """Create a real run directory (events.db + one run row) without prepare."""
+    """Create a real run directory (events.db + one V2.1 run row) without prepare."""
+    from auditkit.ledger.budget import BudgetLedger
     from auditkit.ledger.db import get_db_connection, init_database
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -70,9 +70,12 @@ def seed_run(run_dir: Path, state: str = "active") -> str:
     conn.execute(
         """
         INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, knowledge_version, config_ref, revision, created_at, updated_at)
-        VALUES (?, 'snp-01', ?, '1.0', '0.1.0', '1.0', 'cfg', 4, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
+        VALUES (?, 'snp-01', ?, '2.1', '2.1.0', '2.1.0', 'cfg', 4, '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')
         """,
         (run_id, state),
+    )
+    BudgetLedger(conn).init_three_buckets(
+        run_id, bucket_1_hunt=5, bucket_2_verify=5, bucket_3_escalate=0
     )
     conn.commit()
     conn.close()
@@ -108,7 +111,7 @@ class TestHumanFormatBasics(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         env = parse_envelope(proc)
-        self.assertEqual(env["schema_version"], "1.0")
+        self.assertEqual(env["schema_version"], "2.1")
         self.assertTrue(env["ok"])
         self.assertIsInstance(env["value"], dict)
         self.assertNotIn("ERROR", proc.stdout)
@@ -171,7 +174,7 @@ class TestHumanFormatRunObservation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="human-format-")
         self.run_dir = Path(self.tmp) / "run_obs"
-        self.run_id = seed_run(self.run_dir, state="ready")
+        self.run_id = seed_run(self.run_dir, state="active")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -226,17 +229,17 @@ class TestHumanFormatFinalizeReport(unittest.TestCase):
         self.run_dir = Path(self.tmp) / "run_fin"
         self.config_path = Path(self.tmp) / "config.json"
         config = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "target": str(self.target),
             "run_dir": str(self.run_dir),
             "report_language": "zh",
-            "profile": "standard",
+            "coverage_strategy": "exhaustive",
             "scope": {"include": ["*.py"], "exclude": ["tests/*"]},
-            "budgets": [{
-                "schema_version": "1.0", "dimension": "tasks", "mode": "enforced",
-                "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks",
-                "availability": "exact",
-            }],
+            "budgets": {
+                "bucket_1_hunt": 20,
+                "bucket_2_verify": 20,
+                "bucket_3_escalate": 0,
+            },
             "safety_acceptance": {
                 "allow_unverified_execution": False,
                 "allow_unverified_network": False,

@@ -45,7 +45,7 @@ class TestDoctorProbeHonesty(unittest.TestCase):
     def test_version_probe_failure_is_unknown_with_reason(self):
         """DSR-001: --version failure is recorded as UNKNOWN + reason, never
         silently swallowed into an ENFORCED or empty version."""
-        fake = fake_hosts.create_fake_host(
+        fake_hosts.create_fake_host(
             self.temp_dir, "claude", version_exit=3, version_output=""
         )
         with mock.patch.dict(os.environ, {"PATH": self.temp_dir}):
@@ -160,6 +160,32 @@ class TestDoctorProbeHonesty(unittest.TestCase):
         self.assertEqual(
             session["features"]["sequential_session_fallback"]["state"], FeatureState.UNKNOWN
         )
+
+    def test_v21_discloses_mcp_non_sandbox_2026_11_notes_and_creates_no_run_dir(self):
+        before = set(os.listdir(self.temp_dir))
+        fake_hosts.create_fake_host(self.temp_dir, "claude")
+        with mock.patch.dict(os.environ, {"PATH": self.temp_dir}):
+            caps = Doctor().probe(probe_cli=False, probe_level="conservative")
+        after = set(os.listdir(self.temp_dir))
+        # Fake binary was created in temp_dir before Doctor, Doctor created nothing new
+        self.assertEqual(len(after) - len(before), 1)
+
+        session = next(c for c in caps if c["adapter"] == "in_session")
+        self.assertTrue(session.get("mcp_non_sandbox_disclosed"))
+        self.assertEqual(session["features"]["mcp_os_sandbox"]["state"], FeatureState.MITIGATED)
+
+        claude = next(c for c in caps if c["adapter"] == "claude_cli")
+        self.assertIn("user_settings_auth_dependency", claude["features"])
+        self.assertIn("headless_default_permission_mode", claude["features"])
+        self.assertIn("syntax_frontends", {c["adapter"] for c in caps})
+
+    def test_v21_aggressive_probe_not_overwritten_by_defaults(self):
+        fake_net = fake_hosts.create_network_fake_host(self.temp_dir, "claude", behaviour="connect")
+        with mock.patch.dict(os.environ, {"PATH": self.temp_dir}):
+            caps = Doctor().probe(probe_level="aggressive")
+        claude = next(c for c in caps if c["adapter"] == "claude_cli")
+        self.assertEqual(claude["features"]["network_isolation"]["state"], FeatureState.MITIGATED)
+        self.assertIn(fake_net, claude["features"]["network_isolation"]["method"])
 
 
 if __name__ == "__main__":

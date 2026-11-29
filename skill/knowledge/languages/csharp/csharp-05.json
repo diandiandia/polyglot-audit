@@ -20,14 +20,16 @@
   "signals": [
     {
       "pattern_id": "sig_csharp_05",
-      "pattern": "Path\\.Combine\\(\\\"/base/dir\\\"",
+      "pattern": "^(?!.*\\b(?:Path\\.GetFileName|Path\\.GetFullPath|IsPathRooted)\\b).*\\bPath\\.Combine\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "csharp-05"
+      "card_id": "csharp-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

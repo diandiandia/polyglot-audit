@@ -23,14 +23,16 @@
   "signals": [
     {
       "pattern_id": "sig_java_09",
-      "pattern": "Random\\s+r\\s*=\\s*new\\s+Random\\(\\);",
+      "pattern": "\\bnew\\s+Random\\s*\\(\\s*\\)\\s*;[^\\n]*\\.nextInt\\s*\\(",
       "kind": "sink",
       "strength": 3,
-      "card_id": "java-09"
+      "card_id": "java-09",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

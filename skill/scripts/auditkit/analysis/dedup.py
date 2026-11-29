@@ -22,44 +22,64 @@ Implements DSR-063 / SD-04 / REV-06:
 #
 
 from __future__ import annotations
-import hashlib
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Tuple
 
 from auditkit.contracts.errors import InvalidInputError, InvalidStateError
+from auditkit.contracts.semantic_validator import (
+    compute_finding_fingerprint,
+    normalize_fingerprint_path,
+    normalize_fingerprint_symbol,
+)
 
 
 def compute_fingerprint(candidate: Dict[str, Any]) -> str:
-    """Compute stable fingerprint for candidate.
+    """Compute canonical 64-hex SHA-256 fingerprint for candidate (`SWR21-019`).
 
-    Excludes line numbers so minor formatting changes don't fracture identity.
-    The digest covers exactly: issue, source.control, source.kind, sink.path
-    and sink.symbol. ``source.path`` is deliberately NOT part of the
-    fingerprint: candidates that reach the same sink from different source
-    files keep separate identities through the composite key
-    (fingerprint + source.path) used by ``propose_deduplication`` and
-    ``deduplicate``, which is what prevents irreversible cross-source merges
-    (DSR-063).
-
-    Requirements: SWR-007(稳定指纹,support) / DSR-063(support)
+    Covers strictly the 4-tuple `(issue_id, normalized_sink_path, normalized_sink_symbol, source_kind)`
+    aligned with `contracts.semantic_validator.compute_finding_fingerprint`.
+    ``source.path`` stays excluded from the digest and is preserved in `composite_key`
+    so distinct source paths reaching the same sink are never irreversibly merged.
     """
-    issue = candidate.get("issue", "")
-    source = candidate.get("source", {})
-    sink = candidate.get("sink", {})
+    issue_id = str(candidate.get("issue") or candidate.get("issue_id") or "")
+    source = candidate.get("source") or {}
+    sink = candidate.get("sink") or {}
 
-    s_kind = source.get("kind", "")
-    s_path = source.get("path", "")
-    sink_path = sink.get("path", "")
-    sink_sym = sink.get("symbol", "")
+    src_kind = str(source.get("kind") or "")
+    sink_path = str(sink.get("path") or "")
+    sink_sym = str(sink.get("symbol") or "")
 
-    raw = f"{issue}:{source.get('control', '')}:{s_kind}:{sink_path}:{sink_sym}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return compute_finding_fingerprint(issue_id, sink_path, sink_sym, src_kind)
+
+
+def build_fingerprint_record(candidate: Dict[str, Any]) -> Dict[str, Any]:
+    """Construct the structured 4-tuple fingerprint object matching `finding.schema.json`."""
+    issue_id = str(candidate.get("issue") or candidate.get("issue_id") or "general").strip() or "general"
+    source = candidate.get("source") or {}
+    sink = candidate.get("sink") or {}
+    src_kind = str(source.get("kind") or "").strip()
+    norm_path = normalize_fingerprint_path(str(sink.get("path") or ""))
+    norm_sym = normalize_fingerprint_symbol(str(sink.get("symbol") or ""))
+    digest = compute_finding_fingerprint(issue_id, norm_path, norm_sym, src_kind)
+    return {
+        "algo": "sha256",
+        "issue_id": issue_id,
+        "normalized_sink_path": norm_path,
+        "normalized_sink_symbol": norm_sym,
+        "source_kind": src_kind,
+        "digest": digest,
+    }
 
 
 class CandidateDeduplicator:
-    """Clusters and provides reversible deduplication suggestions.
+    """Clusters and provides reversible deduplication suggestions (`Dedup`, SWR21-019).
 
-    Requirements: SWR-007(建议不自动合并) / DSR-063(合并可回溯)
+    Requirements: SWR-007(建议不自动合并) / DSR-063(合并可回溯), SWR21-019
     """
+
+    @staticmethod
+    def fingerprint(candidate: Dict[str, Any]) -> str:
+        """Canonical SD §4.7 `Dedup.fingerprint(c)` wrapper returning 64-hex SHA-256."""
+        return compute_fingerprint(candidate)
 
     def propose_deduplication(
         self,
@@ -88,7 +108,7 @@ class CandidateDeduplicator:
             if composite_key in seen_keys:
                 rep = seen_keys[composite_key]
                 suggestions.append({
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "suggestion_id": f"dedup-{len(suggestions) + 1:04d}",
                     "fingerprint": fp,
                     "merged_candidate_id": cand.get("candidate_id", ""),
@@ -139,7 +159,7 @@ class CandidateDeduplicator:
         suggestion["confirmed_by"] = confirmed_by
 
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "suggestion_id": suggestion.get("suggestion_id", ""),
             "merged_candidate_id": suggestion.get("merged_candidate_id", ""),
             "representative_id": suggestion.get("representative_id", ""),
@@ -184,3 +204,6 @@ class CandidateDeduplicator:
                 seen_keys[composite_key] = cand
 
         return list(seen_keys.values()), duplicates
+
+
+Dedup = CandidateDeduplicator

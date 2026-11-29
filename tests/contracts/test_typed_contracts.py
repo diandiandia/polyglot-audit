@@ -1,20 +1,8 @@
-"""Typed-contract alignment tests (DSR-073 / IFC-02).
+"""Typed-contract alignment tests against the 8 authoritative v2.1 JSON Schemas.
 
-Every TypedDict in auditkit.contracts.types is bound to its JSON schema via an
-explicit mapping table and mechanically checked to stay aligned:
-
-- every TypedDict key is declared by the bound schema's properties (no typed
-  field exists that the interchange contract does not define);
-- every schema-required field exists in the TypedDict (no required contract
-  field is missing from the typing layer);
-- every TypedDict stays total=False (typing-only optionality; requiredness
-  belongs to the schemas and runtime validators);
-- the TaskSpec union alias covers exactly the three task_spec.schema.json
-  oneOf branches.
-
-This prevents the typed layer from drifting away from the schemas again: a
-schema field rename or a new required field fails these tests until the
-TypedDict is updated (and vice versa).
+Every TypedDict exported by `auditkit.contracts.types` is bound to its schema or
+`$defs` subschema and mechanically verified for zero undeclared keys and zero
+missing schema-required keys.
 """
 
 import json
@@ -27,52 +15,45 @@ from auditkit.contracts import types
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS_DIR = REPO_ROOT / "skill" / "schemas"
 
-# Mapping table: (TypedDict name, schema file, pointer path into the schema
-# JSON identifying the bound subschema). A pointer of [] binds the schema's
-# top-level object; nested pointers bind $defs branches or property/item
-# subschemas.
 TYPED_CONTRACT_MAP = [
-    # Shared / nested shapes
-    ("Anchor", "anchor.schema.json", []),
-    ("Step", "candidate.schema.json", ["properties", "steps", "items"]),
-    ("CoverageRange", "coverage_observation.schema.json", ["properties", "ranges", "items"]),
-    # Task specification branches (task_spec oneOf)
-    ("HuntTaskSpec", "task_spec.schema.json", ["$defs", "hunt_spec"]),
-    ("ReconTaskSpec", "task_spec.schema.json", ["$defs", "recon_spec"]),
-    ("VerifyTaskSpec", "task_spec.schema.json", ["$defs", "verify_spec"]),
+    ("LineRange", "unit.schema.json", ["$defs", "line_range"]),
+    ("Anchor", "task_spec.schema.json", ["$defs", "anchor"]),
+    ("StepItem", "worker_result.schema.json", ["$defs", "step"]),
+    ("CoverageObservation", "worker_result.schema.json", ["$defs", "coverage_observation"]),
+    ("Candidate", "worker_result.schema.json", ["$defs", "candidate"]),
+    ("Frontier", "worker_result.schema.json", ["$defs", "frontier"]),
+    ("SinkProbe", "worker_result.schema.json", ["$defs", "sink_probe"]),
+    ("Connection", "worker_result.schema.json", ["$defs", "connection"]),
+    ("Guard", "worker_result.schema.json", ["$defs", "guard"]),
+    ("Fingerprint", "finding.schema.json", ["$defs", "fingerprint"]),
+    ("ProveRecord", "finding.schema.json", ["$defs", "prove_record"]),
+    ("EvidenceTransition", "finding.schema.json", ["$defs", "evidence_transition"]),
+    ("Claim", "task_spec.schema.json", ["$defs", "claim"]),
     ("PacketUnit", "task_spec.schema.json", ["$defs", "packet_unit"]),
-    (
-        "KnowledgeHints",
-        "task_spec.schema.json",
-        ["$defs", "recon_spec", "properties", "knowledge_hints"],
-    ),
-    # IFC-02 exchange objects
-    ("Budget", "budget.schema.json", []),
-    ("Capability", "capability.schema.json", []),
-    (
-        "CapabilityFeature",
-        "capability.schema.json",
-        ["properties", "features", "additionalProperties"],
-    ),
-    ("Claim", "claim.schema.json", []),
-    ("Connection", "connection.schema.json", []),
-    ("CoverageObservation", "coverage_observation.schema.json", []),
-    ("ErrorEnvelope", "error.schema.json", []),
-    ("Frontier", "frontier.schema.json", []),
-    ("SinkProbe", "sink_probe.schema.json", []),
-    ("GateCheckData", "gate_result.schema.json", ["properties", "checks", "items"]),
-    ("GateResultData", "gate_result.schema.json", []),
-    ("Guard", "guard.schema.json", []),
-    ("RunScope", "run_config.schema.json", ["properties", "scope"]),
-    ("SafetyAcceptance", "run_config.schema.json", ["properties", "safety_acceptance"]),
+    ("OutputContract", "task_spec.schema.json", ["$defs", "output_contract"]),
+    ("KnowledgeHints", "task_spec.schema.json", ["$defs", "recon_spec", "properties", "knowledge_hints"]),
+    ("ReconTaskSpec", "task_spec.schema.json", ["$defs", "recon_spec"]),
+    ("HuntTaskSpec", "task_spec.schema.json", ["$defs", "hunt_spec"]),
+    ("VerifyTaskSpec", "task_spec.schema.json", ["$defs", "verify_spec"]),
+    ("ProveTaskSpec", "task_spec.schema.json", ["$defs", "prove_spec"]),
+    ("BudgetBucketState", "run_state.schema.json", ["$defs", "bucket_state"]),
+    ("CapabilityFeature", "run_state.schema.json", ["$defs", "capability_feature"]),
+    ("CapabilityData", "run_state.schema.json", ["$defs", "capability"]),
+    ("GateCheckData", "run_state.schema.json", ["$defs", "gate_check"]),
+    ("GateResultData", "run_state.schema.json", ["$defs", "gate_result"]),
+    ("ErrorData", "run_state.schema.json", ["$defs", "error"]),
+    ("RunScope", "run_config.schema.json", ["$defs", "scope"]),
+    ("SafetyAcceptance", "run_config.schema.json", ["$defs", "safety_acceptance"]),
     ("RunConfig", "run_config.schema.json", []),
-    ("SnapshotFileEntry", "snapshot_manifest.schema.json", ["properties", "files", "items"]),
+    ("SnapshotFileEntry", "snapshot_manifest.schema.json", ["$defs", "snapshot_file"]),
     ("SnapshotManifest", "snapshot_manifest.schema.json", []),
     ("Unit", "unit.schema.json", []),
-    # Pipeline objects
-    ("Candidate", "candidate.schema.json", []),
-    ("Usage", "usage.schema.json", []),
+    ("Usage", "worker_result.schema.json", ["$defs", "usage"]),
+    ("WorkerResult", "worker_result.schema.json", []),
     ("Finding", "finding.schema.json", []),
+    ("RunState", "run_state.schema.json", []),
+    ("ChainExport", "dossier_export.schema.json", ["$defs", "chain_export"]),
+    ("PortableReview", "dossier_export.schema.json", ["$defs", "portable_review"]),
 ]
 
 
@@ -89,11 +70,9 @@ def _resolve_pointer(schema: dict, pointer: list) -> dict:
 
 
 class TestTypedContractAlignment(unittest.TestCase):
-    """Every TypedDict stays key-aligned with its JSON schema (DSR-073)."""
+    """Every TypedDict stays key-aligned with its authoritative v2.1 JSON Schema."""
 
-    def test_mapping_table_covers_the_whole_typed_module(self):
-        # The table is the single alignment source of truth: every TypedDict
-        # exported by the module must be bound to a schema through it.
+    def test_mapping_table_covers_every_exported_typed_dict(self):
         mapped = {name for name, _schema, _pointer in TYPED_CONTRACT_MAP}
         exported = {
             name
@@ -102,13 +81,8 @@ class TestTypedContractAlignment(unittest.TestCase):
             and issubclass(getattr(types, name), dict)
             and hasattr(getattr(types, name), "__annotations__")
         }
-        self.assertEqual(
-            exported - mapped,
-            set(),
-            f"TypedDicts missing from the alignment table: {sorted(exported - mapped)}",
-        )
-        # ...and every mapped name really exists on the module.
-        self.assertEqual(mapped - exported, set())
+        self.assertEqual(exported - mapped, set(), f"Missing TypedDicts in map: {sorted(exported - mapped)}")
+        self.assertEqual(mapped - exported, set(), f"Non-existent TypedDicts in map: {sorted(mapped - exported)}")
 
     def test_every_typed_dict_is_total_false(self):
         for name, _schema, _pointer in TYPED_CONTRACT_MAP:
@@ -126,91 +100,20 @@ class TestTypedContractAlignment(unittest.TestCase):
                 schema_required = set(subschema.get("required", []))
 
                 undeclared = typed_keys - schema_props
-                self.assertEqual(
-                    undeclared,
-                    set(),
-                    f"{name} declares keys the schema does not: {sorted(undeclared)}",
-                )
+                self.assertEqual(undeclared, set(), f"{name} declares undeclared keys: {sorted(undeclared)}")
                 missing = schema_required - typed_keys
-                self.assertEqual(
-                    missing,
-                    set(),
-                    f"{name} is missing schema-required keys: {sorted(missing)}",
-                )
+                self.assertEqual(missing, set(), f"{name} missing required schema keys: {sorted(missing)}")
 
-    def test_task_spec_union_covers_exactly_the_schema_branches(self):
-        # TaskSpec is a Union alias (not a TypedDict class) and its args are
-        # exactly the three task_spec.schema.json oneOf branches.
+    def test_task_spec_and_dossier_union_branches(self):
         self.assertNotIsInstance(types.TaskSpec, type)
         self.assertEqual(
             set(get_args(types.TaskSpec)),
-            {types.HuntTaskSpec, types.ReconTaskSpec, types.VerifyTaskSpec},
+            {types.ReconTaskSpec, types.HuntTaskSpec, types.VerifyTaskSpec, types.ProveTaskSpec},
         )
-
-    def test_task_spec_branches_match_schema_discriminators(self):
-        # The branch discriminators (const fields in the schema) are typed.
-        self.assertIn("task_kind", types.HuntTaskSpec.__annotations__)
-        self.assertIn("task_kind", types.ReconTaskSpec.__annotations__)
-        self.assertIn("task_kind", types.VerifyTaskSpec.__annotations__)
-        # The retired speculative TaskSpec shape must not reappear.
-        retired = {"kind", "unit_ids", "packet_digest", "priority", "limits"}
-        for branch in (types.HuntTaskSpec, types.ReconTaskSpec, types.VerifyTaskSpec):
-            self.assertEqual(retired & set(branch.__annotations__.keys()), set())
-
-
-class TestTypedContractsStayUsable(unittest.TestCase):
-    """The typed layer must not break existing runtime consumers."""
-
-    def test_usage_annotation_round_trip(self):
-        # ledger.usage.to_dict() is annotated -> Usage; the keys it emits must
-        # stay within the typed contract.
-        usage: types.Usage = {
-            "schema_version": "1.0",
-            "attempt_id": "att-1",
-            "dimension": "tokens",
-            "availability": "unavailable",
-            "unit": "tokens",
-            "source": "service",
-            "reason": "no host usage block",
-        }
-        self.assertEqual(set(usage.keys()) - set(types.Usage.__annotations__.keys()), set())
-
-    def test_claim_annotation_round_trip(self):
-        claim: types.Claim = {
-            "schema_version": "1.0",
-            "run_id": "run-1",
-            "task_id": "task-1",
-            "attempt_id": "att-1",
-            "generation": 1,
-            "claim_token": "tok",
-            "expires_at": "2026-01-01T00:00:00+00:00",
-            "packet_ref": "tasks/task-1/packet.json",
-            "spec": {"schema_version": "1.0", "task_kind": "hunt"},
-        }
-        self.assertEqual(set(claim.keys()) - set(types.Claim.__annotations__.keys()), set())
-
-    def test_gate_result_annotation_round_trip(self):
-        gate: types.GateResultData = {
-            "schema_version": "1.0",
-            "gate_id": "G4",
-            "status": "pass",
-            "checks": [
-                {
-                    "check_id": "G4-1",
-                    "name": "Report Gate",
-                    "status": "pass",
-                    "message": "ok",
-                }
-            ],
-            "revision": 3,
-        }
         self.assertEqual(
-            set(gate.keys()) - set(types.GateResultData.__annotations__.keys()), set()
+            set(get_args(types.DossierExport)),
+            {types.ChainExport, types.PortableReview},
         )
-        for check in gate["checks"]:
-            self.assertEqual(
-                set(check.keys()) - set(types.GateCheckData.__annotations__.keys()), set()
-            )
 
 
 if __name__ == "__main__":

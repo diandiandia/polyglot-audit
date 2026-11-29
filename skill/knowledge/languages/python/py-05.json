@@ -21,14 +21,16 @@
   "signals": [
     {
       "pattern_id": "sig_py_05",
-      "pattern": "cursor\\.execute\\(f\\\"SELECT.*user_id",
+      "pattern": "\\.\\s*execute\\s*\\(\\s*f[\\\"']\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b",
       "kind": "sink",
       "strength": 3,
-      "card_id": "py-05"
+      "card_id": "py-05",
+      "status": "active"
     }
   ],
   "review_record": {
     "status": "pending_review",
     "note": "awaiting per-language expert review"
-  }
+  },
+  "status": "active"
 }

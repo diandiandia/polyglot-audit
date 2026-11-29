@@ -1,0 +1,150 @@
+{
+  "registry_version": "2.1.0",
+  "required_invariants": [
+    "no_target_exec",
+    "no_network",
+    "readonly_plus_tmpdir",
+    "resource_caps"
+  ],
+  "probes": {
+    "universal-ctags": {
+      "binary_names": ["ctags", "universal-ctags"],
+      "min_version": "5.9.0",
+      "preferred_over_compilers": true,
+      "supported_languages": [
+        "C",
+        "C++",
+        "C#",
+        "Go",
+        "Java",
+        "Rust",
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Kotlin",
+        "Scala",
+        "PHP",
+        "Ruby",
+        "Swift",
+        "Shell"
+      ],
+      "argv_profile": [
+        "--options=NONE",
+        "--output-format=json",
+        "--fields=+nKSe",
+        "--extras=+q",
+        "-f",
+        "-"
+      ],
+      "argv_deny": [
+        "--options",
+        "--options-maybe",
+        "-G",
+        "--regex-",
+        "--langdef",
+        "--exclude=@",
+        "-e",
+        "--etags-include"
+      ],
+      "env_profile": {
+        "allow": ["PATH", "LANG", "LC_ALL", "TMPDIR"],
+        "set": {
+          "CTAGS": ""
+        }
+      },
+      "invariants": {
+        "no_target_exec": true,
+        "no_network": true,
+        "readonly_plus_tmpdir": true,
+        "resource_caps": {
+          "timeout_seconds": 30,
+          "max_memory_mb": 512,
+          "max_output_bytes": 16777216
+        }
+      }
+    },
+    "javac": {
+      "binary_names": ["javac"],
+      "min_version": "11.0.0",
+      "preferred_over_compilers": false,
+      "fallback_only_when_ctags_missing": true,
+      "supported_languages": ["Java"],
+      "argv_profile": [
+        "-proc:none",
+        "-Xlint:none",
+        "-implicit:none",
+        "-d",
+        "{tmpdir}"
+      ],
+      "argv_deny": [
+        "-processor",
+        "-processorpath",
+        "--processor-path",
+        "--processor-module-path",
+        "-Xplugin",
+        "-J",
+        "@"
+      ],
+      "env_profile": {
+        "allow": ["PATH", "JAVA_HOME", "LANG", "LC_ALL", "TMPDIR"],
+        "set": {}
+      },
+      "invariants": {
+        "no_target_exec": true,
+        "no_network": true,
+        "readonly_plus_tmpdir": true,
+        "resource_caps": {
+          "timeout_seconds": 30,
+          "max_memory_mb": 1024,
+          "max_output_bytes": 16777216
+        }
+      }
+    },
+    "go_list": {
+      "binary_names": ["go"],
+      "min_version": "1.18.0",
+      "preferred_over_compilers": false,
+      "fallback_only_when_ctags_missing": true,
+      "supported_languages": ["Go"],
+      "argv_profile": [
+        "list",
+        "-mod=readonly",
+        "-e",
+        "-json"
+      ],
+      "argv_deny": [
+        "run",
+        "test",
+        "build",
+        "generate",
+        "get",
+        "install",
+        "-exec",
+        "-toolexec",
+        "-mod=mod",
+        "-mod=vendor",
+        "-a"
+      ],
+      "env_profile": {
+        "allow": ["PATH", "TMPDIR", "GOPATH", "HOME", "LANG", "LC_ALL"],
+        "set": {
+          "GOPROXY": "off",
+          "GOSUMDB": "off",
+          "GOTOOLCHAIN": "local",
+          "CGO_ENABLED": "0",
+          "GOCACHE": "{tmpdir}"
+        }
+      },
+      "invariants": {
+        "no_target_exec": true,
+        "no_network": true,
+        "readonly_plus_tmpdir": true,
+        "resource_caps": {
+          "timeout_seconds": 30,
+          "max_memory_mb": 1024,
+          "max_output_bytes": 16777216
+        }
+      }
+    }
+  }
+}
