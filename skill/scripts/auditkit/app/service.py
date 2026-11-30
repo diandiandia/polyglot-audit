@@ -123,7 +123,7 @@ from auditkit.analysis.dedup import (
 )
 from auditkit.analysis.guards import VALID_GUARD_STATUSES, GuardManager, GuardRecord
 from auditkit.analysis.hunter import HuntResultParser
-from auditkit.analysis.packets import PacketBuilder
+from auditkit.analysis.packets import PacketBuilder, FIXED_PROMPT_TOKEN_ESTIMATE
 from auditkit.analysis.prover import ProveRunner
 from auditkit.analysis.rating import RatingEngine
 from auditkit.analysis.triage import StrongSignalTriage
@@ -5500,10 +5500,40 @@ class AuditService:
                 for f in all_findings:
                     f.setdefault("run_id", run_id)
 
-                # Calculate coverage
-                cov_calc = CoverageCalculator(manifest_dict.get("files", []))
+                # Calculate coverage — dual denominators (SWR21-023): plan-scoped
+                # paths come from the persisted plan's deep-read units (T4
+                # inventory-only files stay out of the plan denominator), and
+                # worker `skipped_ranges` are subtracted from `context_supplied`
+                # so unreviewed ranges never inflate conditional coverage.
+                plan_scoped_paths: Optional[set] = None
+                for u in (plan_dict.get("units") or []):
+                    if not isinstance(u, dict) or u.get("disposition") == "inventory_only":
+                        continue
+                    for r in (u.get("ranges") or []):
+                        p = str((r or {}).get("path") or "")
+                        if p:
+                            (plan_scoped_paths := plan_scoped_paths or set()).add(p)
+                cov_calc = CoverageCalculator(
+                    manifest_dict.get("files", []), plan_scoped_paths=plan_scoped_paths
+                )
                 for row in conn.execute("SELECT path, dimension, start_line, end_line FROM coverage_intervals WHERE run_id = ?", (run_id,)).fetchall():
                     cov_calc.record_interval(row["path"], row["dimension"], row["start_line"], row["end_line"])
+                tasks_dir = run_path / "tasks"
+                empty_receipt_bytes: List[int] = []
+                if tasks_dir.is_dir():
+                    for res_file in sorted(tasks_dir.glob("*/result.json")):
+                        try:
+                            wr = json.loads(res_file.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            continue
+                        if not (wr.get("records") or []):
+                            empty_receipt_bytes.append(res_file.stat().st_size)
+                        for sr in (wr.get("skipped_ranges") or []):
+                            if isinstance(sr, dict) and sr.get("path"):
+                                cov_calc.record_excluded_interval(
+                                    str(sr["path"]), "context_supplied",
+                                    int(sr.get("line_start", 1)), int(sr.get("line_end", 1)),
+                                )
                 coverage_summary = cov_calc.get_summary()
 
                 store = EventStore(conn)
@@ -5843,6 +5873,7 @@ class AuditService:
                 run_stats = self._build_run_stats(
                     conn, run_id, events, plan_dict, manifest_dict,
                     coverage_summary, cost_metrics, all_findings,
+                    empty_receipt_bytes=empty_receipt_bytes,
                 )
 
                 # SR-012: the report language recorded at prepare time governs the
@@ -5853,6 +5884,15 @@ class AuditService:
                         report_language = json.load(f).get("report_language", "en") or "en"
                 except (OSError, ValueError):
                     pass
+
+                # SDR21-009: capability matrix from run.json feeds the first-screen
+                # host-capability warning (non-`enforced` dimensions must not be silent).
+                capabilities_payload: Optional[Dict[str, Any]] = None
+                try:
+                    with open(run_path / "run.json", "r", encoding="utf-8") as f:
+                        capabilities_payload = (json.load(f) or {}).get("capabilities")
+                except (OSError, ValueError):
+                    capabilities_payload = None
 
                 # --- Build lessons.md before staged report publish (single atomic generation) ---
                 try:
@@ -5916,6 +5956,7 @@ class AuditService:
                         self_review_inputs=run_stats,
                         salvaged_from_corrupt=salvaged_flag,
                         lessons_md=lessons_filled,
+                        capabilities=capabilities_payload,
                     )
                     staging_doc["generator"] = generator
                     staging_doc["run_state"] = state
@@ -6598,6 +6639,7 @@ class AuditService:
         coverage_summary: Dict[str, Any],
         cost_metrics: Dict[str, Any],
         all_findings: List[Dict[str, Any]],
+        empty_receipt_bytes: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """Assemble the self-review inputs from real ledger/plan/finding data.
 
@@ -6717,6 +6759,11 @@ class AuditService:
             "card_catalog_ids": card_inputs["card_catalog_ids"],
             "cited_card_ids": card_inputs["cited_card_ids"],
             "cited_other_tag_count": card_inputs["cited_other_tag_count"],
+            "empty_receipt_bytes": list(empty_receipt_bytes or []),
+            "protocol_overhead_inputs": {
+                "fixed_prompt_tokens": FIXED_PROMPT_TOKEN_ESTIMATE,
+                "executed_tasks": int(total_tasks),
+            },
         }
 
 

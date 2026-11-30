@@ -389,6 +389,8 @@ class SelfReviewCollector:
         events: Optional[List[Dict[str, Any]]] = None,
         fidelity_stats: Optional[Dict[str, Dict[str, int]]] = None,
         untrusted_derived_texts: Optional[Iterable[str]] = None,
+        protocol_overhead_inputs: Optional[Dict[str, int]] = None,
+        empty_receipt_bytes: Optional[List[int]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Compute full v2.1 SLO metrics, per-fidelity rates, and injection alerts.
 
@@ -479,6 +481,68 @@ class SelfReviewCollector:
             }
         else:
             slos["token_total"] = {"value": total_tokens, "status": "computed", "reason": None}
+
+        # SDR21-038: protocol overhead ratio (≤15%) & empty-receipt size (≤1KB).
+        # Overhead is an explicitly-labeled estimate: fixed prompt segments are
+        # deterministic template text (~4,000 tokens/packet at ~4 chars/token);
+        # per-attempt prompt/input token split is not recorded by host telemetry,
+        # so this is never presented as a measured value.
+        poi = protocol_overhead_inputs or (stats.get("protocol_overhead_inputs") or {})
+        fixed_tok = poi.get("fixed_prompt_tokens")
+        executed_tasks = poi.get("executed_tasks")
+        empty_receipts = list(empty_receipt_bytes) if empty_receipt_bytes is not None else list(stats.get("empty_receipt_bytes") or [])
+        if (
+            isinstance(fixed_tok, int) and fixed_tok > 0
+            and isinstance(executed_tasks, int) and executed_tasks > 0
+            and isinstance(total_tokens, (int, float)) and total_tokens > 0
+        ):
+            slos["protocol_overhead_ratio"] = {
+                "value": round((fixed_tok * executed_tasks) / total_tokens, 4),
+                "status": "estimated",
+                "reason": (
+                    "fixed-prompt segment estimate (deterministic template tokens per packet); "
+                    "host telemetry does not split prompt vs context tokens per attempt"
+                ),
+                "target": "<= 0.15",
+            }
+        else:
+            slos["protocol_overhead_ratio"] = {
+                "value": None, "status": "unknown",
+                "reason": "fixed-prompt estimate inputs or total token telemetry unavailable",
+                "target": "<= 0.15",
+            }
+        if empty_receipts:
+            slos["empty_receipt_max_bytes"] = {
+                "value": max(int(b) for b in empty_receipts),
+                "status": "computed",
+                "reason": None,
+                "target": "<= 1024",
+            }
+        else:
+            slos["empty_receipt_max_bytes"] = {
+                "value": None, "status": "unknown",
+                "reason": "no zero-candidate worker receipt recorded this run",
+                "target": "<= 1024",
+            }
+
+        # Programmatic SLO target benchmarking: numeric values with a declared
+        # target get an explicit within/breach flag (never silently green).
+        slos.setdefault("hunt_share_of_executed", {})["target"] = ">= 0.6"
+        slos.setdefault("verify_tasks_per_candidate", {})["target"] = "<= 1.3"
+        slos.setdefault("invalid_task_ratio", {})["target"] = "<= 0.05"
+        for entry in slos.values():
+            val = entry.get("value")
+            tgt = entry.get("target")
+            if isinstance(val, (int, float)) and isinstance(tgt, str):
+                op, _, num = tgt.partition(" ")
+                try:
+                    bound = float(num)
+                except ValueError:
+                    continue
+                if op == "<=":
+                    entry["target_status"] = "within_target" if val <= bound else "breached"
+                elif op == ">=":
+                    entry["target_status"] = "within_target" if val >= bound else "breached"
 
         # Per-parse-fidelity confirmation rates
         raw_fid = dict(fidelity_stats or stats.get("by_fidelity") or {})

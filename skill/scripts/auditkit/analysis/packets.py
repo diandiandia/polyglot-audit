@@ -305,6 +305,20 @@ def split_ranges_by_manifest_width(
     return batches, omitted_ranges
 
 
+# SDR21-038 protocol-overhead input: the fixed 7-segment header is deterministic
+# template text; SD §3.3 三/2 budgets it at ~4,000 tokens (~16,000 chars @ ~4 chars/token).
+FIXED_PROMPT_TOKEN_ESTIMATE = 4000
+
+# SDR21-026a per-segment soft budgets (chars ≈ tokens × 4). Overflow truncates the
+# segment honestly (marker + omitted_counts), never silently.
+SEGMENT_CHAR_BUDGETS = {
+    "guards": 1200,             # ~300 tokens
+    "language_index": 5200,     # ~1,300 tokens
+    "base_language_index": 5200,
+    "derived": 1400,            # ~350 tokens
+}
+
+
 class PacketBuilder:
     """Builds 7-segment bounded prompt packets with `<untrusted_code>` / `<untrusted_derived>` delimiters."""
 
@@ -396,6 +410,18 @@ class PacketBuilder:
         omitted_counts: Dict[str, int] = {"ranges": 0, "chars": 0, "derived_items": 0}
         contract_spec = derive_output_contract(role)
 
+        def _bounded(label: str, body: str) -> str:
+            """Per-segment budget cap (SDR21-026a): honest truncation, counted omission."""
+            budget = SEGMENT_CHAR_BUDGETS.get(label)
+            if budget is None or len(body) <= budget:
+                return body
+            dropped = len(body) - budget
+            omitted_counts["chars"] = int(omitted_counts.get("chars", 0)) + dropped
+            return body[:budget] + (
+                f"\n[segment {label}: truncated {dropped} chars (segment budget); "
+                "omission recorded in omitted_counts — no silent cut]"
+            )
+
         # Segment 1..5: Fixed header + output contract + degraded notes + guards + language indices
         sections: List[str] = [
             f"# {kind.capitalize()} Task: {unit_id}",
@@ -410,7 +436,7 @@ class PacketBuilder:
         for note in guard_notes:
             sections.append(f"[degraded] guard_summary: {note}")
         if guard_lines:
-            guard_text = "\n".join(guard_lines)
+            guard_text = _bounded("guards", "\n".join(guard_lines))
             if guard_text != "No environment guards established yet.":
                 sections.append("## Environment Guards\n" + wrap_untrusted_derived("guard_analysis", guard_text))
             else:
@@ -421,14 +447,14 @@ class PacketBuilder:
             for note in index_notes:
                 sections.append(f"[degraded] language_index: {note}")
             if index_lines:
-                sections.append("## Primary Language Index (Top 10)\n" + "\n".join(index_lines))
+                sections.append("## Primary Language Index (Top 10)\n" + _bounded("language_index", "\n".join(index_lines)))
 
         if base_language_index:
             base_lines, base_notes = _render_index_lines(base_language_index)
             for note in base_notes:
                 sections.append(f"[degraded] base_language_index: {note}")
             if base_lines:
-                sections.append("## Applicable Base Language Index\n" + "\n".join(base_lines))
+                sections.append("## Applicable Base Language Index\n" + _bounded("base_language_index", "\n".join(base_lines)))
 
         if lang == "unknown":
             sections.append(

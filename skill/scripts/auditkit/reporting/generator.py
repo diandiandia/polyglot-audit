@@ -191,6 +191,7 @@ class ReportGenerator:
         salvaged_from_corrupt: Optional[bool] = None,
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         lessons_md: Optional[str] = None,
+        capabilities: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Follow §5.3 causal sequence (SWR21-024):
         1. Evaluate G1–G2 & enforce salvaged_from_corrupt != complete
@@ -252,6 +253,8 @@ class ReportGenerator:
             cost_metrics=cost_met,
             findings=findings_list,
             events=events_list,
+            protocol_overhead_inputs=(self_review_inputs or {}).get("protocol_overhead_inputs"),
+            empty_receipt_bytes=(self_review_inputs or {}).get("empty_receipt_bytes"),
         )
         if anomalies is None and sk_review_doc.get("anomalies"):
             anomalies_list = sk_review_doc["anomalies"]
@@ -266,6 +269,7 @@ class ReportGenerator:
             portable_b2=portable_b2,
             sk_review_doc=sk_review_doc,
             inline_body_max_bytes=inline_body_max_bytes,
+            capabilities=capabilities,
             salvaged=salvaged,
             lessons_md=lessons_md,
             report_generation_id=rep_gen_num,
@@ -324,6 +328,7 @@ class ReportGenerator:
         salvaged_from_corrupt: Optional[bool] = None,
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         lessons_md: Optional[str] = None,
+        capabilities: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Build and STAGE all deliverables WITHOUT publishing (SD §5.3 step 2).
 
@@ -370,6 +375,8 @@ class ReportGenerator:
             cost_metrics=cost_met,
             findings=findings_list,
             events=events_list,
+            protocol_overhead_inputs=(self_review_inputs or {}).get("protocol_overhead_inputs"),
+            empty_receipt_bytes=(self_review_inputs or {}).get("empty_receipt_bytes"),
         )
         if anomalies is None and sk_review_doc.get("anomalies"):
             anomalies_list = sk_review_doc["anomalies"]
@@ -384,6 +391,7 @@ class ReportGenerator:
             portable_b2=portable_b2,
             sk_review_doc=sk_review_doc,
             inline_body_max_bytes=inline_body_max_bytes,
+            capabilities=capabilities,
             lessons_md=lessons_md,
             report_generation_id=rep_gen_num,
         )
@@ -432,6 +440,7 @@ class ReportGenerator:
         salvaged: Optional[bool] = None,
         lessons_md: Optional[str] = None,
         report_generation_id: Optional[int] = None,
+        capabilities: Optional[Dict[str, Any]] = None,
     ) -> List[Tuple[str, str, bool, bytes]]:
         """Return (kind, rel_path, carries_generation_marker, content) tuples."""
         payloads: List[Tuple[str, str, bool, bytes]] = []
@@ -453,6 +462,7 @@ class ReportGenerator:
             half_chains=half_chains,
             inline_body_max_bytes=inline_body_max_bytes,
             salvaged=is_salvaged,
+            capabilities=capabilities,
         )
         payloads.append(("report_md", "report/REPORT.md", True, mask_secrets(report_md).encode("utf-8")))
         for detail_rel, detail_md in offloaded:
@@ -696,6 +706,7 @@ class ReportGenerator:
         half_chains: Optional[List[Dict[str, Any]]] = None,
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         salvaged: bool = False,
+        capabilities: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, List[Tuple[str, str]]]:
         """Render REPORT.md (first-screen executive dashboard + fixed finding card layout)
         and offload oversized finding step traces to ``report/details/<fid>.md``.
@@ -734,6 +745,25 @@ class ReportGenerator:
             else "recorded per unit in run.json / COVERAGE.md"
         )
 
+        # First-screen host-capability warning (SDR21-009 / SD §3.1 二):
+        # any capability not `enforced` must be surfaced on page one — silence
+        # would overclaim the safety posture of the audit environment.
+        cap_warn: List[str] = []
+
+        def _collect_non_enforced(node: Any, prefix: str) -> None:
+            if isinstance(node, dict):
+                st = node.get("state")
+                if st in ("unknown", "mitigated") and prefix:
+                    cap_warn.append(f"`{prefix}` = `{st}`")
+                for k, v in node.items():
+                    if isinstance(v, (dict, list)):
+                        _collect_non_enforced(v, f"{prefix}.{k}" if prefix else str(k))
+            elif isinstance(node, list):
+                for v in node:
+                    _collect_non_enforced(v, prefix)
+
+        _collect_non_enforced(capabilities or {}, "")
+
         # Coverage first-screen line
         dims = coverage_summary.get("dimension_covered_lines") or {}
         dim_unk = coverage_summary.get("dimension_unknown") or {}
@@ -763,6 +793,13 @@ class ReportGenerator:
         ])
         if half_chains:
             lines.append(f"- **{t('half_chain_section').strip('# ').strip()}**: {len(half_chains)}")
+        if cap_warn:
+            lines.append("")
+            lines.append(
+                "> **⚠ Host Capability Warning（宿主能力警示）**: 以下能力维度未达 `enforced`，"
+                "不构成已实证的安全承诺（SD §3.1 二：unknown 视为未受控）: "
+                + ", ".join(cap_warn)
+            )
         if self._lang.fallback_applied:
             lines.append(self._lang.fallback_note)
         lines.append(t("findings_summary"))

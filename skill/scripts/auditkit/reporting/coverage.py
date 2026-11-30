@@ -336,6 +336,24 @@ class CoverageCalculator:
         if canonical == "verified_anchor":
             self._intervals[path].setdefault("review_claimed", []).append((start_line, end_line))
 
+    def record_excluded_interval(
+        self,
+        path: str,
+        dimension: str,
+        start_line: int,
+        end_line: int,
+    ) -> None:
+        """Record an unexamined/skipped interval to subtract from coverage (SWR21-023).
+
+        Excluded intervals (worker `skipped_ranges`, analysis gaps) are subtracted
+        from ``context_supplied`` at summary time so unreviewed ranges never
+        inflate the conditional-coverage claim (SD §3.4 四 G1).
+        """
+        canonical = DIMENSION_ALIASES.get(dimension, dimension)
+        self._excluded.setdefault(str(path), {}).setdefault(canonical, []).append(
+            (int(start_line), int(end_line))
+        )
+
 
 
     def get_summary(self) -> Dict[str, Any]:

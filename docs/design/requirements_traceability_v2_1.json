@@ -41,8 +41,8 @@
       "layers": [
         "L1"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "snapshot_manifest 与 unit 两份 Schema 仍无生产校验调用点（死契约，P1 待补）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-002",
@@ -190,8 +190,8 @@
         "L1",
         "L5"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "REPORT.md 首页能力警示未渲染；CLI 升级重探 needs_reprobe 为死代码（P1）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-010",
@@ -467,8 +467,8 @@
       "layers": [
         "L1"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "跨语言绑定同单元合包未实现（P1）；单元硬上限公式与 20k 红线的文档矛盾待裁决"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-025",
@@ -502,7 +502,7 @@
         "L2"
       ],
       "status": "PARTIAL",
-      "residual_gap": "分段级预算（~250/~450/~500/~300/~350/~800/~1300）未实现，仅全局 16k 字符帽（P1）；溢出时 coverage 按整段登记（P1）"
+      "residual_gap": "分段级预算已实现（SEGMENT_CHAR_BUDGETS+诚实截断）；溢出段 coverage 按整段登记的虚报口径待修（P2）"
     },
     {
       "sdr": "SDR21-027",
@@ -637,8 +637,8 @@
         "L1",
         "L3"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "泄漏关键词归零检查无自动化闭环（lessons 目标派生词 → 载荷全仓扫描，P1）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-035",
@@ -653,8 +653,8 @@
         "L1",
         "L4"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "生产接线退化：finalize 未传 plan_scoped_paths（双分母恒等）、skipped_ranges 不扣 context_supplied（P1）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-036",
@@ -703,8 +703,8 @@
         "L1",
         "L4"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "协议开销比（≤15%）与无发现回执体积（≤1KB）两指标缺失（P1）；SLO 越界标志未程序化对标（P1）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-039",

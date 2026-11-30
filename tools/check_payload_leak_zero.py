@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -67,9 +68,29 @@ def scan(paths: list, terms: list) -> list:
     return hits
 
 
+def terms_from_lessons(lessons_path: Path) -> list:
+    """Derive candidate target-private terms from a run's ``report/lessons.md``.
+
+    Closes the SDR21-034 loop: lessons record target-derived nouns in Markdown
+    code spans; those spans become the scan terms for the payload zero-leak
+    check. High-frequency generic short tokens are filtered.
+    """
+    text = lessons_path.read_text(encoding="utf-8", errors="replace")
+    terms: list = []
+    for span in re.findall(r"`([^`\n]+)`", text):
+        tok = span.strip()
+        if len(tok) >= 5 and re.fullmatch(r"[A-Za-z0-9_.:/\\-]+", tok) and "_" in tok or "." in tok or "/" in tok:
+            terms.append(tok)
+    return sorted(set(terms))
+
+
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zero-leak scan of the public payload")
     parser.add_argument("--terms-file", required=True, help="JSON file with target-derived terms")
+    parser.add_argument(
+        "--terms-from-lessons", type=Path, default=None,
+        help="derive extra scan terms from a run's report/lessons.md (SDR21-034 closed loop)",
+    )
     parser.add_argument(
         "--paths", nargs="+", default=["skill", "tests/fixtures"],
         help="payload roots to scan (default: skill tests/fixtures)",
@@ -81,6 +102,13 @@ def main(argv: list | None = None) -> int:
         print(f"terms file not found: {terms_file}", file=sys.stderr)
         return 2
     terms = load_terms(terms_file)
+    if args.terms_from_lessons is not None:
+        if not args.terms_from_lessons.is_file():
+            print(f"lessons file not found: {args.terms_from_lessons}", file=sys.stderr)
+            return 2
+        derived = terms_from_lessons(args.terms_from_lessons)
+        print(f"derived {len(derived)} term(s) from lessons: {args.terms_from_lessons}")
+        terms.extend(t for t in derived if t not in terms)
     hits = scan(args.paths, terms)
     if hits:
         print(f"LEAK ZERO CHECK FAILED: {len(hits)} hit(s)")

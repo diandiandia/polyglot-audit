@@ -47,10 +47,23 @@ TIER_WEIGHTS: Dict[str, float] = {
 
 
 def compute_unit_hard_cap(context_window_tokens: Optional[int]) -> Tuple[int, str]:
-    """Compute hard token limit `min(window * 20%, 50k)` or default 35k if window unknown."""
+    """Compute hard token limit `clamp(window * 20%, 20k, 50k)`; fail-closed on small windows.
+
+    SD §3.3 一/3 (adjudicated): the ≥20k unit-granularity floor outranks the
+    window-percentage cap — a host whose window×20% cannot fit one minimum unit
+    is rejected instead of silently emitting sub-granularity micro-tasks.
+    """
     if isinstance(context_window_tokens, int) and context_window_tokens > 0:
-        cap = min(max(MIN_BATCH_TOKENS, int(context_window_tokens * 0.2)), HARD_MAX_CAP_TOKENS)
-        return cap, "known"
+        window_share = int(context_window_tokens * 0.2)
+        if window_share < MIN_BATCH_TOKENS:
+            from auditkit.contracts.errors import InvalidInputError
+
+            raise InvalidInputError(
+                f"host context window {context_window_tokens} tokens yields a 20% budget of "
+                f"{window_share} tokens, below the {MIN_BATCH_TOKENS}-token minimum unit "
+                "granularity; run on a larger-window host (fail-closed, SD §3.3 一/3)"
+            )
+        return min(window_share, HARD_MAX_CAP_TOKENS), "known"
     return DEFAULT_TARGET_TOKENS, "unknown"
 
 

@@ -69,6 +69,28 @@ class TestPayloadLeakZeroAutomation(unittest.TestCase):
         args = p.parse_args(["--terms-file", "x"])
         self.assertEqual(set(args.paths), parser_defaults)
 
+    def test_terms_from_lessons_derivation(self):
+        """SDR21-034 closed loop: lessons.md code spans derive scan terms."""
+        import importlib.util
+        import tempfile
+        spec = importlib.util.spec_from_file_location(
+            "check_payload_leak_zero", str(TOOL)
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            lessons = Path(td) / "lessons.md"
+            lessons.write_text(
+                "# Lessons\n- target private module `acme_billing_core` leaked pattern\n"
+                "- path `var/acme/secrets.env` must never appear in payload\n"
+                "short `tok` and prose without spans are ignored\n",
+                encoding="utf-8",
+            )
+            terms = mod.terms_from_lessons(lessons)
+            self.assertIn("acme_billing_core", terms)
+            self.assertTrue(any("acme" in t for t in terms))
+            self.assertNotIn("tok", terms)
+
 
 if __name__ == "__main__":
     unittest.main()
