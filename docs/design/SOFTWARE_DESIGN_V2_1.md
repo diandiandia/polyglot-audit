@@ -93,7 +93,7 @@ sequenceDiagram
 
 - **技术路线**：Python 3 标准库单包应用，零第三方依赖；单一入口 `skill/scripts/audit.py` → `auditkit` 包；SQLite（WAL）为唯一持久化；`flock` 做进程互斥；`subprocess` 拉起无头宿主 CLI；`json`/`hashlib`/`ast` 承载契约、指纹与精确索引。
 - **组装规则**：CLI 与 MCP 是**传输外壳**，二者共用唯一应用服务门面 `auditkit.app.service.AuditService`（下称 Service），**禁止绕过 Service 直接写 SQLite**；所有状态变更都在 Service 方法内经 ledger 完成事务提交。
-- **编码约定**〔实现细化〕：模块内禁用网络与任意 `exec`；仅 `analysis/` 与 `hosts/` 允许构造子进程，且分别严格限于 OS 沙箱动态复现（`S4`）与受控探测（`probes.json` 安全档）/无头宿主 CLI 调用（`ClaudeAdapter`/`CodexAdapter`）；路径一律经 `snapshot.paths` 规范化出口。
+- **编码约定**〔实现细化〕：模块内禁用网络与任意 `exec`；仅 `analysis/` 与 `hosts/` 允许构造子进程，且分别严格限于 OS 沙箱动态复现（`S4`）与受控探测（`probes.json` 安全档）/无头宿主 CLI 调用（`ClaudeDriverAdapter`/`CodexDriverAdapter`）；路径一律经 `snapshot.paths` 规范化出口。
 
 ### 3.2 逻辑视图
 
@@ -233,14 +233,15 @@ class Manifest:
 ### 4.4 `inventory/` — 识别、信号、切块与规划（SNP）
 
 ```python
-class SyntaxIndexProvider(Protocol):
+class AstPythonSyntaxProvider / ToolAssistedSyntaxProvider / HeuristicRegexSyntaxProvider:
+                                                # 三档同构结构契约：fidelity + units(manifest) + neighborhoods()
     fidelity: Literal["ast_exact", "tool_assisted", "heuristic_regex"]
     def units(self, manifest: Manifest) -> list[Unit]: ...      # 甜点区 25k–40k / 硬上限
     def neighborhoods(self) -> CallGraph: ...                   # 连接簇的邻域索引
 class LanguageResolver:
     def resolve(self, manifest: Manifest) -> PlatformMatrix: ...  # TS→JS; C++→C; Kotlin/Scala→JVM else platform_unknown
 def plan_run(manifest: Manifest, probe_caps: CapabilityMatrix, knowledge,
-             strategy: Literal["exhaustive", "tiered"], scope: Scope, buckets: Budget) -> Plan: ...
+             strategy: Literal["exhaustive", "tiered"], scope: Scope, buckets: BudgetLedger) -> Plan: ...
 # reconciler / boundaries：负责 snapshot_total 与 plan_scoped_total 双分母对账及跨语言边界归并
 ```
 
@@ -258,10 +259,10 @@ class TaskQueue:
     def claim(self, task_id: str,
               mode: Literal["driver", "in_session"]) -> Attempt: ...  # generation+1；仅 in_session 写 claim.json
     def submit(self, attempt_id: str, result: WorkerResult) -> Receipt: ...
-class Budget:
+class BudgetLedger:
     def reserve/settle/top_up(...); 桶 1/2/3 互不挪用；桶 2 动态消费规则内嵌
     def cede_bucket2_to_bucket3(...); 桶 2 残余仅可留存或显式让渡桶 3，禁回流桶 1
-class Artifacts:
+class ArtifactManager:
     def publish(self, path, payload) -> ArtifactRef: ...     # 临时文件+fsync+rename+幂等行
 class RunLock: flock(LOCK_EX|LOCK_NB) + holder PID/启动时间/类型(long|short) + kill(pid,0) 陈锁回收
 class ControlInbox: deposit(kind: "pause"|"top-up", payload) / consume_once()
@@ -274,12 +275,12 @@ class ControlInbox: deposit(kind: "pause"|"top-up", payload) / consume_once()
 ```python
 class Doctor:  def probe(self) -> CapabilityMatrix: ...          # 四维 × enforced/mitigated/unknown
 class ProbeRegistry: def build_probe(self, tool: str, files) -> ProbeCommand: ...  # 独占 argv/env + resource_caps
-class ClaudeAdapter / CodexAdapter:                              # 基线参数 + x-* 剥离后下发 + 无头 Worker 子进程
+class ClaudeDriverAdapter / CodexDriverAdapter:                  # 基线参数 + x-* 剥离后下发 + 无头 Worker 子进程
     def execute_worker(self, prompt, timeout, attempt_id, *,
                        json_schema=None, resume_id=None) -> tuple: ...  # (result, usage)
-class SessionAdapter: def offer(self, batch) -> None: ...        # 写 claim.json、stdout 无 token
-class McpAdapter: JSON-RPC 2.0 四工具；read_artifact 按 artifact_id 查表
-class Concurrency: AIMD 窗口；class Retry: 双流故障分类 + 分钟级退避 + 熔断置 paused
+class InSessionAdapter: def offer(self, run_id, batch_size) -> list: ...  # SessionServiceProtocol 定义服务面；写 claim.json、stdout 无 token
+class MCPServer / McpRunAdapter: JSON-RPC 2.0 四工具；read_artifact 按 artifact_id 查表
+class ConcurrencyController: AIMD 窗口；retry.py 函数族（classify_exit_failure/backoff_delay_for_failure）: 双流故障分类 + 分钟级退避 + 熔断置 paused
 ```
 
 机制要点：适配器只做传输层剥离（围栏/散文包裹），语义修复严禁；解析/Schema 拒收时将原始载荷落盘 `tasks/<id>/validation.json` 走有界原会话修复或重排；用量缺失记 `null` 不伪造；认证类确定性错误不重试，无签名异常默认可重试。失败语义：`ProbeRefusedError`（安全档不过 → 降级）、`HostAuthError`（不可重试）、`CircuitOpenError`（Run → paused）。
