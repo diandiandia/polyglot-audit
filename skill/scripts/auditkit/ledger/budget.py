@@ -8,7 +8,12 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §7, SYSTEM_DESIGN §3.4 and SWR21-0
 - Atomic single-row conditional UPDATE inside BEGIN IMMEDIATE enforces mutex on the last 1 slot.
 - `top_up(run_id, bucket, amount)` proportionally adjusts `bucket_2_verify` when topping up Bucket 1,
   and NEVER alters `runs.state` (`paused` stays `paused`).
-- Forbids idle `bucket_2_verify -> bucket_1_hunt` backflow; permits explicit `bucket_2_verify -> bucket_3_escalate`.
+- Forbids idle `bucket_2_verify -> bucket_1_hunt` backflow; permits explicit `bucket_2_verify -> bucket_3_escalate`
+  only once the Hunt/Verify backlog has drained (tail residual, `resume --cede-verify N`).
+- Bucket-3 metadata is enforced, not decorative: `max_second_opinion_per_candidate` (effective 0|1)
+  gates second-opinion dispatch, and S4 reservations go through `reserve_s4`/`settle_s4`, which
+  require `enable_s4` and keep `s4_consumed <= s4_limit` (S4 shares bucket 3, so an authorized
+  `s4_limit` follows the bucket-3 limit across top-up/cede).
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ import math
 import sqlite3
 from typing import Any, Dict, List, Optional
 
-from auditkit.contracts.errors import BudgetExhaustedError, InvalidInputError, LedgerCorruptError
+from auditkit.contracts.errors import BudgetExhaustedError, InvalidInputError, LedgerCorruptError, StateError
 from auditkit.ledger.event_store import EventStore
 
 BUCKET_1_HUNT = "bucket_1_hunt"
@@ -45,7 +50,7 @@ class BudgetLedger:
         max_continuation_per_unit: int = 8,
         verify_ratio: float = 1.0,
         token_soft_limit: Optional[int] = None,
-        max_second_opinion_per_candidate: int = 2,
+        max_second_opinion_per_candidate: int = 1,
         enable_s4: bool = False,
         in_tx: bool = False,
     ) -> None:
@@ -63,8 +68,12 @@ class BudgetLedger:
                 "token_soft_limit": token_soft_limit,
                 "token_soft_consumed": 0,
             }
+            if int(max_second_opinion_per_candidate) < 0:
+                raise InvalidInputError("max_second_opinion_per_candidate must be >= 0")
             b3_meta = {
-                "max_second_opinion_per_candidate": int(max_second_opinion_per_candidate),
+                # Effective cap: the idempotency key `verify:second-opinion:<finding_id>`
+                # admits at most one task per finding, so values > 1 act as 1; 0 disables.
+                "max_second_opinion_per_candidate": min(int(max_second_opinion_per_candidate), 1),
                 "enable_s4": bool(enable_s4),
                 "s4_limit": int(bucket_3_escalate if enable_s4 else 0),
                 "s4_consumed": 0,
@@ -373,6 +382,8 @@ class BudgetLedger:
                 {"operation": "top_up", "bucket_id": bucket, "delta": amount, "new_limit": new_lim},
                 in_tx=True,
             )
+            if bucket == BUCKET_3_ESCALATE:
+                self._grow_s4_limit(run_id, amount)
 
             verify_added = 0
             if bucket == BUCKET_1_HUNT:
@@ -421,7 +432,14 @@ class BudgetLedger:
         target_bucket: str = BUCKET_3_ESCALATE,
         in_tx: bool = False,
     ) -> Dict[str, int]:
-        """Transfer idle Verify quota ONLY to Escalate Pool B3; strictly blocks backflow into Hunt B1."""
+        """Transfer idle tail Verify quota ONLY to Escalate Pool B3; strictly blocks backflow into Hunt B1.
+
+        Only the *tail* residual may move: while any Hunt (bucket 1) or Verify
+        (bucket 2) task is still pending/claimed/retryable, the reservation is
+        still needed and the cede is refused (`StateError`). Two
+        `budget_adjusted` events (bucket 2 `-amount`, bucket 3 `+amount`) keep
+        event replay of per-bucket limits exact.
+        """
         if target_bucket != BUCKET_3_ESCALATE:
             raise InvalidInputError(
                 f"Verify Bucket 2 backflow to '{target_bucket}' is forbidden; only '{BUCKET_3_ESCALATE}' allowed"
@@ -431,6 +449,18 @@ class BudgetLedger:
         if not in_tx:
             self.conn.execute("BEGIN IMMEDIATE;")
         try:
+            backlog = int(self.conn.execute(
+                """
+                SELECT count(*) FROM tasks
+                WHERE run_id = ? AND bucket_id IN (?, ?) AND state IN ('pending', 'claimed', 'failed')
+                """,
+                (run_id, BUCKET_1_HUNT, BUCKET_2_VERIFY),
+            ).fetchone()[0])
+            if backlog:
+                raise StateError(
+                    f"Cede refused: {backlog} Hunt/Verify task(s) not yet drained; only the tail "
+                    "bucket-2 residual may be ceded to bucket 3"
+                )
             cur = self.conn.execute(
                 """
                 UPDATE budget_dimensions
@@ -450,12 +480,14 @@ class BudgetLedger:
                 "UPDATE budget_dimensions SET limit_val = limit_val + ? WHERE run_id = ? AND dimension = ?",
                 (amount, run_id, BUCKET_3_ESCALATE),
             )
-            self.events.append_event(
-                run_id,
-                "budget_adjusted",
-                {"operation": "cede_b2_to_b3", "bucket_id": BUCKET_3_ESCALATE, "delta": amount},
-                in_tx=True,
-            )
+            self._grow_s4_limit(run_id, amount)
+            for bucket_id, delta in ((BUCKET_2_VERIFY, -amount), (BUCKET_3_ESCALATE, amount)):
+                self.events.append_event(
+                    run_id,
+                    "budget_adjusted",
+                    {"operation": "cede_b2_to_b3", "bucket_id": bucket_id, "delta": delta},
+                    in_tx=True,
+                )
             if not in_tx:
                 self.conn.execute("COMMIT;")
             return {
@@ -468,6 +500,113 @@ class BudgetLedger:
                     self.conn.execute("ROLLBACK;")
                 except sqlite3.Error:
                     pass
+            raise
+
+    # ------------------------------------------------------------------
+    # Bucket-3 sub-controls: second-opinion cap and S4 sub-quota.
+    # ------------------------------------------------------------------
+    def _write_dimension_metadata(self, run_id: str, dimension: str, meta: Dict[str, Any]) -> None:
+        self.conn.execute(
+            "UPDATE budget_dimensions SET metadata_json = ? WHERE run_id = ? AND dimension = ?",
+            (json.dumps(meta), run_id, dimension),
+        )
+
+    def _grow_s4_limit(self, run_id: str, amount: int) -> None:
+        """S4 shares bucket 3: an authorized S4 sub-quota grows with bucket-3 additions."""
+        meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
+        if meta.get("enable_s4"):
+            meta["s4_limit"] = int(meta.get("s4_limit") or 0) + int(amount)
+            self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
+
+    def second_opinion_cap(self, run_id: str) -> int:
+        """Effective per-finding second-opinion cap (0 disables dispatch, otherwise 1)."""
+        meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
+        try:
+            return max(0, min(1, int(meta.get("max_second_opinion_per_candidate", 1))))
+        except (TypeError, ValueError):
+            return 1
+
+    def authorize_s4(self, run_id: str, *, in_tx: bool = False) -> Dict[str, int]:
+        """`run --enable-s4` authorization: open the S4 sub-quota at the current bucket-3 limit.
+
+        Idempotent; a run prepared with `enable_s4` is already authorized.
+        """
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = self.conn.execute(
+                "SELECT limit_val FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+                (run_id, BUCKET_3_ESCALATE),
+            ).fetchone()
+            if row is None:
+                raise LedgerCorruptError(f"Bucket '{BUCKET_3_ESCALATE}' missing for run '{run_id}'")
+            meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
+            if not meta.get("enable_s4"):
+                meta["enable_s4"] = True
+                meta["s4_limit"] = int(row["limit_val"])
+                meta["s4_consumed"] = int(meta.get("s4_consumed") or 0)
+                self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
+                self.events.append_event(
+                    run_id,
+                    "budget_adjusted",
+                    {
+                        "operation": "authorize_s4",
+                        "bucket_id": BUCKET_3_ESCALATE,
+                        "delta": 0,
+                        "s4_limit": meta["s4_limit"],
+                    },
+                    in_tx=True,
+                )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+            return {"s4_limit": int(meta.get("s4_limit") or 0), "s4_consumed": int(meta.get("s4_consumed") or 0)}
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
+
+    def reserve_s4(self, run_id: str, reservation_key: str) -> None:
+        """Reserve one bucket-3 unit for an S4 prove, enforcing the S4 gate and sub-quota."""
+        self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
+            limit = int(meta.get("s4_limit") or 0)
+            consumed = int(meta.get("s4_consumed") or 0)
+            if not meta.get("enable_s4") or consumed >= limit:
+                raise BudgetExhaustedError(
+                    f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_limit={limit})",
+                    bucket=BUCKET_3_ESCALATE,
+                    dimension=BUCKET_3_ESCALATE,
+                    details={"s4_limit": limit, "s4_consumed": consumed},
+                )
+            self._apply_reserve(run_id, BUCKET_3_ESCALATE, reservation_key, 1)
+            self.conn.execute("COMMIT;")
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+
+    def settle_s4(self, run_id: str, reservation_key: str) -> int:
+        """Settle an S4 reservation and count it in `s4_consumed` in the same transaction."""
+        self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            settled = self._apply_settle(reservation_key, 1, run_id)
+            if settled:
+                meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
+                meta["s4_consumed"] = int(meta.get("s4_consumed") or 0) + settled
+                self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
+            self.conn.execute("COMMIT;")
+            return settled
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
             raise
 
     def allocate_adjudicate_pool(self, run_id: str, count: int, *, in_tx: bool = False) -> int:

@@ -40,6 +40,46 @@ class TestRegistryAndDagGuard(unittest.TestCase):
         with self.assertRaises(RegistryUnregisteredError):
             assert_registered_probe("gcc")
 
+    def test_source_event_literals_are_all_registered(self):
+        """SDR21-003: CI scans every literal `append_event(..., "<type>")` in skill/scripts."""
+        verify_registry_integrity(check_code_events=True)
+
+    def test_unregistered_source_event_literal_fails_ci(self):
+        skill_root = Path(__file__).resolve().parents[2] / "skill"
+        tmp = tempfile.mkdtemp(prefix="event-scan-test-")
+        try:
+            skill_copy = Path(tmp) / "skill"
+            for sub in ("schemas", "registry"):
+                shutil.copytree(skill_root / sub, skill_copy / sub)
+            (skill_copy / "scripts").mkdir()
+            (skill_copy / "scripts" / "rogue.py").write_text(
+                "store.append_event(run_id, 'rogue_event_16', {})\n", encoding="utf-8"
+            )
+            verify_registry_integrity(skill_copy, check_code_events=False)
+            with self.assertRaises(RegistryUnregisteredError):
+                verify_registry_integrity(skill_copy, check_code_events=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_finding_schema_annotations_match_semantic_validator(self):
+        """SDR21-004: `x-*` annotations in finding.schema and validator constants are one source of truth."""
+        import json
+
+        from auditkit.contracts.semantic_validator import (
+            ALLOWED_BLOCKERS,
+            ALLOWED_EVIDENCE_TRANSITIONS,
+            CLOSED_VERDICT_LEVEL_MATRIX,
+        )
+
+        schema_path = Path(__file__).resolve().parents[2] / "skill" / "schemas" / "finding.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        matrix = {k: tuple(v) for k, v in schema["x-verdict-evidence-matrix"].items()}
+        self.assertEqual(matrix, CLOSED_VERDICT_LEVEL_MATRIX)
+        self.assertEqual(set(schema["properties"]["verdict"]["enum"]), set(CLOSED_VERDICT_LEVEL_MATRIX))
+        transitions = {(src, dst) for src, dsts in schema["x-evidence-transitions"].items() for dst in dsts}
+        self.assertEqual(transitions, set(ALLOWED_EVIDENCE_TRANSITIONS))
+        self.assertEqual(tuple(schema["properties"]["blockers"]["items"]["enum"]), ALLOWED_BLOCKERS)
+
     def test_dag_guard_blocks_reverse_imports_and_direct_sqlite3(self):
         tmp = tempfile.mkdtemp(prefix="dag-guard-test-")
         try:

@@ -485,6 +485,10 @@ class PacketBuilder:
         leftover_entries: List[Dict[str, Any]] = []
         continuations: List[Dict[str, Any]] = []
         overflow: Optional[Dict[str, Any]] = None
+        # Ranges whose real source text is rendered IN FULL in this packet -- the only
+        # ranges the caller may register as `context_supplied` (no over-claiming for
+        # unavailable files, partial char chunks, or overflowed tail ranges).
+        supplied_ranges: List[Dict[str, Any]] = []
 
         for position, entry in enumerate(range_entries, start=1):
             block, note, meta = _render_range_entry(entry, contents, position)
@@ -578,6 +582,10 @@ class PacketBuilder:
 
             code_blocks.append(block)
             current_len += len(block)
+            if meta is not None and "raw_numbered" in meta:
+                supplied_ranges.append(
+                    {"path": meta["path"], "line_start": meta["line_start"], "line_end": meta["line_end"]}
+                )
 
         sections.extend(code_blocks)
         full_text = "\n\n".join(sections)
@@ -593,6 +601,7 @@ class PacketBuilder:
             "output_contract_spec": contract_spec,
             "untrusted_derived_paths": list(self._untrusted_paths),
             "omitted_counts": omitted_counts,
+            "supplied_ranges": supplied_ranges,
             "prompt_text": full_text,
             "packet_digest": packet_digest,
         }

@@ -3,8 +3,9 @@
 Aligned with SOFTWARE_DESIGN_V2_1.md §4.4 and SWR21-008, SWR21-009:
 - Supports `exhaustive` and `tiered` coverage strategies.
 - Target unit sweet spot `25k-40k` tokens (default `35k`), hard cap `min(window * 20%, 50k)`
-  with `window="unknown"` fallback to `35k`.
-- Coalesces `sub-20k` deep-audit fragments and `T3` triage neighbors (`>= 20k`).
+  (fail-closed when `window * 20% < 20k`) with `window="unknown"` fallback to `35k`.
+- Coalesces `sub-20k` deep-audit fragments and `T3` triage neighbors toward `>= 20k`; a residual
+  pack that indivisible fragments cannot lift to 20k within the hard cap is explicitly marked.
 - Splits oversized files on syntax symbol boundaries with `~40` line overlap and attaches
   symbol outlines; degrades honestly to `heuristic_regex` when symbols unavailable.
 - Never plans units for binary files (`encoding == 'binary'` / `is_binary == True`).
@@ -47,7 +48,7 @@ TIER_WEIGHTS: Dict[str, float] = {
 
 
 def compute_unit_hard_cap(context_window_tokens: Optional[int]) -> Tuple[int, str]:
-    """Compute hard token limit `clamp(window * 20%, 20k, 50k)`; fail-closed on small windows.
+    """Compute hard token limit `min(window * 20%, 50k)`; fail-closed when window * 20% < 20k.
 
     SD §3.3 一/3 (adjudicated): the ≥20k unit-granularity floor outranks the
     window-percentage cap — a host whose window×20% cannot fit one minimum unit
@@ -509,19 +510,63 @@ class UnitPlanner:
 
         # Final sweep across remaining tiny heterogeneous fragments so fragmented repos hit >=20k
         if leftover:
+            groups: List[List[Dict[str, Any]]] = []
             cur = []
             cur_tok = 0
             for u in sorted(leftover, key=lambda x: (-float(x["priority_score"]), x["unit_id"])):
                 ut = int(u["estimated_tokens"])
                 if cur and cur_tok + ut > self.hard_cap_tokens:
-                    ready.append(self._merge_unit_group(cur, batch_kind))
+                    groups.append(cur)
                     cur, cur_tok = [u], ut
                 else:
                     cur.append(u)
                     cur_tok += ut
             if cur:
-                ready.append(self._merge_unit_group(cur, batch_kind))
+                groups.append(cur)
+            self._rebalance_tail_group(groups)
+            for g in groups:
+                ready.append(self._mark_under_minimum(self._merge_unit_group(g, batch_kind)))
         return ready
+
+    def _rebalance_tail_group(self, groups: List[List[Dict[str, Any]]]) -> None:
+        """Lift a sub-20k tail pack by merging it into, or repartitioning it with, the previous pack.
+
+        Repartition is a deterministic two-way largest-first split of the last two packs, accepted
+        only when both halves land in `[20k, hard cap]`; fragments are indivisible, so a residual
+        below 20k can remain (it is then marked by `_mark_under_minimum`).
+        """
+        if len(groups) < 2:
+            return
+
+        def _tok(g: List[Dict[str, Any]]) -> int:
+            return sum(int(u["estimated_tokens"]) for u in g)
+
+        prev, tail = groups[-2], groups[-1]
+        if _tok(tail) >= MIN_BATCH_TOKENS:
+            return
+        if _tok(prev) + _tok(tail) <= self.hard_cap_tokens:
+            groups[-2:] = [prev + tail]
+            return
+        halves: List[List[Dict[str, Any]]] = [[], []]
+        for u in sorted(prev + tail, key=lambda x: (-int(x["estimated_tokens"]), x["unit_id"])):
+            halves[0 if _tok(halves[0]) <= _tok(halves[1]) else 1].append(u)
+        if all(MIN_BATCH_TOKENS <= _tok(h) <= self.hard_cap_tokens for h in halves):
+            prio = lambda x: (-float(x["priority_score"]), x["unit_id"])  # noqa: E731
+            groups[-2:] = [sorted(halves[0], key=prio), sorted(halves[1], key=prio)]
+
+    @staticmethod
+    def _mark_under_minimum(unit: Dict[str, Any]) -> Dict[str, Any]:
+        """Record an explicit trace on a coalesced pack that still falls below the 20k floor."""
+        if int(unit["estimated_tokens"]) >= MIN_BATCH_TOKENS:
+            return unit
+        marked = dict(unit)
+        note = (
+            f"Below {MIN_BATCH_TOKENS}-token granularity floor: remaining plan-scope fragments "
+            "cannot be coalesced further within the hard cap"
+        )
+        factors = [rf for rf in (unit.get("risk_factors") or []) if rf != note]
+        marked["risk_factors"] = (factors[:19] + [note])
+        return marked
 
     def _pack_group_map(
         self,
@@ -648,7 +693,10 @@ def plan_run(
 
     # 3. Signal scan (binary files skipped strictly)
     knowledge_root = getattr(knowledge, "knowledge_root", knowledge) if knowledge is not None else None
-    scanner = SignalScanner(knowledge_dir=knowledge_root)
+    extension_roots = (
+        knowledge.active_extension_roots() if hasattr(knowledge, "active_extension_roots") else []
+    )
+    scanner = SignalScanner(knowledge_dir=knowledge_root, extension_dirs=extension_roots)
     if snapshot_root:
         scan_out = scan_snapshot_files(scanner, files, snapshot_root)
         file_signals = scan_out["file_signals"]

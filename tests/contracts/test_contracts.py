@@ -422,6 +422,34 @@ class TestContractsV21(unittest.TestCase):
         )
         self.assertEqual(g2_pass.status, "pass")
 
+        # G2-2 in isolation (conservation consistent): a confirmed High/Critical
+        # finding fails G2 exactly when no completed second opinion is recorded;
+        # both accepted strategies (heterogeneous corroboration, single-model
+        # reverse challenge) satisfy it.
+        def _g2(finding):
+            verdict = engine.evaluate("run-1", "G2", {
+                "total_verify_tasks": 1, "verified_done": 1, "quarantined_verify": 0,
+                "unverified_on_halt": 0, "findings": [finding], "revision": 2,
+            })
+            return verdict.status, {c.check_id: c.status for c in verdict.checks if c.check_id == "G2-2"}
+
+        self.assertEqual(_g2(_sample_finding()), ("fail", {"G2-2": "fail"}))
+        self.assertEqual(_g2(_sample_finding(second_opinion={})), ("fail", {"G2-2": "fail"}))
+        self.assertEqual(
+            _g2(_sample_finding(second_opinion={"resolution": "corroborated", "strategy": "heterogeneous"})),
+            ("pass", {"G2-2": "pass"}),
+        )
+        self.assertEqual(
+            _g2(_sample_finding(second_opinion={"resolution": "reverse_challenge_reviewed"})),
+            ("pass", {"G2-2": "pass"}),
+        )
+        # A conflict-demoted finding is no longer confirmed: G2-2 is not owed.
+        self.assertEqual(
+            _g2(_sample_finding(verdict="needs_validation", evidence_level="E1",
+                                second_opinion={"resolution": "conflict_demoted"}))[1],
+            {"G2-2": "pass"},
+        )
+
         # G3 blocks 'complete' if salvaged_from_corrupt=True
         g3_blocked = engine.evaluate(
             "run-1",

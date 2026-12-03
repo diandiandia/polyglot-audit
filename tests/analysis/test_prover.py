@@ -1,7 +1,11 @@
 """Tests for optional OS-sandboxed S4 `ProveRunner` (`SWR21-021`, `SD §4.7`)."""
 
 import json
+import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +38,18 @@ def _sample_e2_finding() -> dict:
         exploitability_why="HTTP input flows unvalidated into shell sink",
         verify_attempt_id="att-verify-1",
     )
+
+
+def _bwrap_netns_available() -> bool:
+    if not shutil.which("bwrap"):
+        return False
+    try:
+        return subprocess.run(
+            ["bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
+            capture_output=True, timeout=10,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 class TestProveRunnerS4(unittest.TestCase):
@@ -97,7 +113,7 @@ class TestProveRunnerS4(unittest.TestCase):
             target_dir=self.target_dir,
             attempt_id="att-prove-1",
             prove_task_id="pt-001",
-            command=["/bin/true"],
+            executor=lambda _f, _c: {"exit_code": 0, "reproduced": True, "command": ["/bin/true"]},
         )
         self.assertTrue(res["reproduced"])
         rec = res["prove_record"]
@@ -110,6 +126,7 @@ class TestProveRunnerS4(unittest.TestCase):
         self.assertTrue(art_file.is_file())
         saved = json.loads(art_file.read_text(encoding="utf-8"))
         self.assertEqual(saved["finding_id"], finding["finding_id"])
+        self.assertEqual(saved["os_probe"], {"mode": "executor_attested"})
 
         upgraded = res["finding"]
         self.assertEqual(upgraded["evidence_level"], "E3")
@@ -135,6 +152,86 @@ class TestProveRunnerS4(unittest.TestCase):
         f["verdict"] = "needs_validation"
         with self.assertRaises(InvalidInputError):
             ProveRunner().execute(f, self.valid_cfg, run_dir=self.run_dir)
+
+
+
+
+class TestProveRunnerOsProbe(unittest.TestCase):
+    """SDR21-031: the `command` path measures the four conditions at OS level."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="prover-osprobe-"))
+        self.run_dir = self.tmp / "run"
+        self.target_dir = self.tmp / "target"
+        self.sandbox_tmp = self.tmp / "sandbox_tmp"
+        for d in (self.run_dir, self.target_dir, self.sandbox_tmp):
+            d.mkdir(parents=True)
+        self.cfg = {
+            "no_network": True,
+            "readonly_target": True,
+            "tmpdir": str(self.sandbox_tmp),
+            "timeout_seconds": 20,
+            "max_memory_mb": 512,
+        }
+        self.marker = self.sandbox_tmp / "target-ran"
+        self.command = [sys.executable, "-c", f"open({str(self.marker)!r}, 'w').write('x')"]
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _execute(self, cfg):
+        return ProveRunner().execute(
+            _sample_e2_finding(), cfg, run_dir=self.run_dir,
+            target_dir=self.target_dir, command=self.command,
+        )
+
+    def test_declared_config_contradicted_by_host_is_refused_before_target_runs(self):
+        host_net = {n for _, n in socket.if_nameindex()} - {"lo"}
+        host_target_writable = os.access(self.target_dir, os.W_OK)
+        if not host_net and not host_target_writable:
+            self.skipTest("host already isolates network and target; nothing to contradict")
+        with self.assertRaises(SandboxUnavailableError) as ctx:
+            self._execute(self.cfg)
+        details = ctx.exception.details
+        self.assertEqual(details["checks"]["no_network"], not host_net)
+        self.assertEqual(details["checks"]["readonly_target"], not host_target_writable)
+        self.assertTrue(details["checks"]["tmpdir_only"])
+        self.assertTrue(details["checks"]["resource_caps"])
+        self.assertEqual(details["measured"]["rlimit_as"], 512 * 1024 * 1024)
+        self.assertFalse(self.marker.exists(), "target command must not run after a failed probe")
+        self.assertFalse((self.run_dir / "prove").exists())
+
+    @unittest.skipUnless(shutil.which("prlimit"), "prlimit not installed")
+    def test_wrapper_that_lifts_rlimits_is_refused(self):
+        # Without CAP_SYS_RESOURCE the wrapper cannot lift the runner's hard limits
+        # (probe fails to start); with it, the lifted limits are measured.
+        cfg = {**self.cfg, "wrapper": ["prlimit", "--as=unlimited", "--cpu=unlimited", "--"]}
+        with self.assertRaises(SandboxUnavailableError) as ctx:
+            self._execute(cfg)
+        missing = ctx.exception.details["missing_checks"]
+        self.assertTrue("os_probe" in missing or "resource_caps" in missing, missing)
+        self.assertFalse(self.marker.exists())
+
+    def test_malformed_wrapper_or_unrunnable_probe_fails_closed(self):
+        for wrapper in ("bwrap", [""], [str(self.tmp / "no-such-wrapper")]):
+            with self.assertRaises(SandboxUnavailableError) as ctx:
+                self._execute({**self.cfg, "wrapper": wrapper})
+            self.assertEqual(ctx.exception.details["missing_checks"], ["os_probe"])
+        self.assertFalse(self.marker.exists())
+
+    @unittest.skipUnless(_bwrap_netns_available(), "needs bwrap with user/net namespaces (real sandbox host)")
+    def test_measured_sandbox_upgrades_to_e3(self):
+        cfg = {**self.cfg, "wrapper": [
+            "bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--bind", str(self.sandbox_tmp), str(self.sandbox_tmp),
+        ]}
+        res = self._execute(cfg)
+        self.assertTrue(res["reproduced"])
+        self.assertEqual(res["finding"]["evidence_level"], "E3")
+        saved = json.loads((self.run_dir / res["artifact_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(saved["os_probe"]["mode"], "measured")
+        self.assertEqual(saved["os_probe"]["measured"]["interfaces"], ["lo"])
+        self.assertFalse(saved["os_probe"]["measured"]["target_writable"])
 
 
 if __name__ == "__main__":

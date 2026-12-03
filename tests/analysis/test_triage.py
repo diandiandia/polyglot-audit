@@ -114,6 +114,19 @@ class TestStrongSignalTriage(unittest.TestCase):
         self.assertNotIn("retry_specs", out)
         self.assertEqual({g["gap_kind"] for g in out["analysis_gaps"]}, {"skipped_range_exhausted", "unexamined_category"})
 
+    def test_process_s2_signals_accepts_dict_unexamined_categories(self):
+        """SDR21-027: dict-shaped unexamined categories are symmetric with string ones."""
+        from auditkit.analysis.triage import Triage
+
+        out = Triage().process_s2_signals(
+            [],
+            unexamined_categories=[{"category": "xxe", "reason": "parser config unreachable"}, "ssrf", {"reason": "no category"}],
+        )
+        gaps = {g["category"]: g for g in out["analysis_gaps"]}
+        self.assertEqual(set(gaps), {"xxe", "ssrf"})
+        self.assertIn("parser config unreachable", gaps["xxe"]["reason"])
+        self.assertTrue(all(g["blocking_complete"] for g in gaps.values()))
+
 
 if __name__ == "__main__":
     unittest.main()

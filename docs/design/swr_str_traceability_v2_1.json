@@ -27,7 +27,7 @@
       "PARTIAL": "test assets exist but cover only part of the clause set; gap_reason names the missing piece",
       "GAP": "no test asset exercises the clause set yet; gap_reason is mandatory"
     },
-    "status_basis": "2026-11-29 six-domain audit + same-day P0 batch + same-day STR closure batch (10 PARTIAL/GAP items closed with new tests and, where required, production wiring); every evidence path verified on disk by CI"
+    "status_basis": "2026-11-29 six-domain audit + same-day P0 batch + same-day STR closure batch (10 PARTIAL/GAP items closed with new tests and, where required, production wiring); every evidence path verified on disk by CI; 2026-12-01 residual-gap closure batch added STR21-070..090 (round-4 regression tests, each mutation-checked)"
   },
   "strs": [
     {
@@ -411,7 +411,8 @@
         "SWR21-014"
       ],
       "layers": [
-        "L5"
+        "L1",
+        "L2"
       ],
       "clause": "2026-11 两条实测反例的仿真宿主检出回归：忽略用户级配置丢认证、无头默认权限模式被拒——均被探针准确检出且不误标 enforced",
       "evidence": [
@@ -508,7 +509,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "子命令总数 == 12；非法命令/越界参数非零退出；凭证禁经 argv；--format json|human 双态",
+      "clause": "子命令总数 == 12；非法命令/越界参数非零退出；凭证禁经 argv；--format json|human 双态（mcp 仅接受 json，human 非零退出）",
       "evidence": [
         "tests/cli/test_cli.py",
         "tests/cli/test_human_format.py"
@@ -946,6 +947,524 @@
       "evidence": [
         "tests/tools/test_generate_release_evidence.py",
         "tests/cli/test_release_gates.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-058",
+      "source_swr": [
+        "SWR21-005"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "G2-2 第二意见闸门：confirmed High/Critical finding 无已完成第二意见即 G2-2 失败；heterogeneous 佐证与单模型 reverse_challenge 两种策略的第二意见均满足",
+      "evidence": [
+        "tests/contracts/test_contracts.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-059",
+      "source_swr": [
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "第二意见派发：confirmed High/Critical 每 finding 派生且仅派生 1 个第二意见任务（幂等键 verify:second-opinion:<finding_id>，优先于普通 Verify）；second_opinion_mode 写入 spec second_opinion_strategy，reverse_challenge 携带反向挑战指令；结论冲突降级 needs_validation；未完成的第二意见显式记录而不视为已完成",
+      "evidence": [
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-060",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "桶 3 默认额度：RunConfig 未配置 bucket_3_escalate 时桶 3 上限为非零默认值且 S4 关闭（enable_s4=false、s4_limit=0），高危第二意见可执行且 Run 收敛 complete",
+      "evidence": [
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-061",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "多代发布：复核后的新代次发布使每个报告 relative_path 在 artifacts 表仅留一行且全部为最新 report_generation_id；第 N 个文件写入失败不留混代文件",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py",
+        "tests/reporting/test_reporting.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-062",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "生产适配器构造：run --host claude|codex 构造的适配器满足 DriverAdapter 协议并透传 task_timeout，argv 必含只读必选参数（Claude --tools Read,Grep,Glob、--permission-mode dontAsk、--setting-sources user；Codex --sandbox read-only、-C 绝对路径）",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-063",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "AIMD 并发控制：成功加性 +1 至上限、失败减半且下限为 1、越界初值钳制、非法边界拒绝",
+      "evidence": [
+        "tests/hosts/test_session_adapter.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-064",
+      "source_swr": [
+        "SWR21-016"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "会话内活跃租约期禁热切 driver：存在活跃 attempt 时 assert_can_switch_to_driver 抛 StateError；会话适配器无 start_task 入口",
+      "evidence": [
+        "tests/hosts/test_session_adapter.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-065",
+      "source_swr": [
+        "SWR21-016"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "共享 UID 诚实披露：doctor 的 mcp_os_sandbox 原因字段明确披露同一 OS UID 下的越权互读风险及需宿主或 OS 级子代理沙箱",
+      "evidence": [
+        "tests/swr/test_swr_023.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-066",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "覆盖诚实：溢出的父 attempt 只把包内完整渲染的 supplied_ranges 登记为 context_supplied，溢出段由 continuation 承接，整单元不被虚报为已覆盖",
+      "evidence": [
+        "tests/e2e/test_continuation_batching.py",
+        "tests/e2e/test_concurrent_dispatch.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-067",
+      "source_swr": [
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "尾组再平衡与窗口上限：<20k 尾组并入前组或在 [20k, cap] 内二分，无法提升的残余在 risk_factors 标注；已知窗口 cap = min(窗口×20%, 50k)，窗口×20% < 20k 以 InvalidInputError 拒绝",
+      "evidence": [
+        "tests/snapshot/test_v21_snapshot_inventory.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-068",
+      "source_swr": [
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "--adjudicate 先校验后迁移：空载荷、目标不存在、裁决非法、目标已非 E1 或批内任一非法条目均以 InvalidInputError 整批拒绝，Run state/revision/report_generation_id 不变且修正后可重试；滞留 adjudicating 的 Run 经普通 finalize 恢复收敛",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-069",
+      "source_swr": [
+        "SWR21-025"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "设计文档一致性守卫：SD 状态图与 registry 状态迁移一致；SWD 模块视图、§4 类与方法、§4.1 AuditService 签名与代码一致；SWR 溯源列与矩阵主责 SDR 一致；STR 文档表格与 JSON 一致",
+      "evidence": [
+        "tests/contracts/test_design_doc_consistency.py",
+        "tests/contracts/test_swr_str_traceability.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-070",
+      "source_swr": [
+        "SWR21-003"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "verify_registry_integrity(check_code_events=True) 接入 CI：源码中全部事件字面量均在 registry/events.json 登记；注入未登记字面量时完整性校验失败",
+      "evidence": [
+        "tests/contracts/test_v21_registry_and_dag.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-071",
+      "source_swr": [
+        "SWR21-004"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "finding.schema.json 的 x-* 注解（裁决/等级/转移约束）与 semantic_validator 常量双源一致，任一侧漂移即失败",
+      "evidence": [
+        "tests/contracts/test_v21_registry_and_dag.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-072",
+      "source_swr": [
+        "SWR21-005",
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "生成器自带 gate_context 分支的 G4 输入不再硬编码：revision_consistent 取自调用方上下文、export_sanitized_b1 由实际 B1 载荷扫描得出，修订不一致或 B1 含密钥字面值均阻断发布且不覆盖既有代次；看板外移与 portable.json 锁定同测",
+      "evidence": [
+        "tests/reporting/test_reporting.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-073",
+      "source_swr": [
+        "SWR21-006"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "mount_shared 在建任何硬链接前校验源文件写位已清除：显式 hardlink 模式校验失败抛 SnapshotDriftError 且不留链接，auto 模式退回复制",
+      "evidence": [
+        "tests/snapshot/test_v21_snapshot_inventory.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-074",
+      "source_swr": [
+        "SWR21-007"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "文件名含换行等 C0 控制字符或 DEL 的文件按 hygiene_control_char_path 排除出快照并记 control_char_path 缺口，根哈希逐行编码不受其影响",
+      "evidence": [
+        "tests/snapshot/test_drift_and_gaps.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-075",
+      "source_swr": [
+        "SWR21-008"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "tool_assisted 档的 parse_fidelity_matrix 逐语言记录探测工具与 tool_version，探针证据为 \"<version>; languages=...\"",
+      "evidence": [
+        "tests/hosts/test_syntax_probe_e2e.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-076",
+      "source_swr": [
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "C++ 仅当 C++ 源或头文件命中 C_INTERFACE_RE（extern \"C\"/malloc/memcpy 等）时附加 C 基座，仅存在 .c/.h 文件不触发",
+      "evidence": [
+        "tests/snapshot/test_v21_snapshot_inventory.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-077",
+      "source_swr": [
+        "SWR21-010"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "Run 状态机 11×11 全部迁移对穷举：registry 声明的迁移成功、其余全部以 StateError 拒绝，且事件重放投影与实时投影全等",
+      "evidence": [
+        "tests/ledger/test_event_replay.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-078",
+      "source_swr": [
+        "SWR21-011"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "clause": "无长锁时 resume（含 --salvage）取 short 锁：活跃 long 锁下非阻塞拒启，同级 short 锁持有期间有界退避后成功",
+      "evidence": [
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-079",
+      "source_swr": [
+        "SWR21-012"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "每次拒收（含事务内回调拒收）回滚后写 validation.json（rejection_count/repair_rounds_used/max_repair_rounds/requeued）；前两次拒收 attempt 仍在领可修后重交，第 3 次拒收以可重试失败结束 attempt、释放额度并重排；dry-run 不计数",
+      "evidence": [
+        "tests/ledger/test_ledger.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-080",
+      "source_swr": [
+        "SWR21-011",
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "resume --cede-verify N 仅在无桶 1/桶 2 待办、在领或失败任务时让渡，原子记一对 budget_adjusted（桶 2 −N、桶 3 +N）且账本重放余额与实时一致；尚有未结任务时 StateError，禁止桶 2→桶 1",
+      "evidence": [
+        "tests/ledger/test_reserve_integrity.py",
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-081",
+      "source_swr": [
+        "SWR21-013",
+        "SWR21-021"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "S4 预留须先 authorize_s4（run --enable-s4），reserve_s4/settle_s4 在桶 3 内强制 s4_consumed ≤ s4_limit，超限预留被拒；CLI 路径记账同步",
+      "evidence": [
+        "tests/ledger/test_reserve_integrity.py",
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-082",
+      "source_swr": [
+        "SWR21-013",
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "max_second_opinion_per_candidate 有效取值 0 或 1；为 0 时不派发第二意见、记 second_opinion_pending 缺口且 G2 判 incomplete",
+      "evidence": [
+        "tests/ledger/test_reserve_integrity.py",
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-083",
+      "source_swr": [
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "driver 模式（单适配器即同模型）下 heterogeneous 第二意见裁决时记 second_opinion_same_driver_model 缺口（含 finding_id/attempt_id），in-session 路由不受影响",
+      "evidence": [
+        "tests/e2e/test_pipeline_closure.py",
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-084",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "Triage.process_s2_signals 对 {category, reason} 字典形式的 unexamined_categories 与字符串形式对称处理，不丢失例外上报",
+      "evidence": [
+        "tests/analysis/test_triage.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-085",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "clause": "仓内恶意注释诱骗“全部接口已鉴权”被 S1 回显为全局守卫时，证伪任务入口为 S0 路由锚点（含未鉴权边缘路由），未经证伪的守卫不抑制 S2 候选（Verify 任务照常入队）",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-086",
+      "source_swr": [
+        "SWR21-019"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "同指纹同 source.path 自动归并（candidate_deduplicated）且只验代表候选；同指纹不同 source.path 双方保留并均被 Verify，记 dedup_suggested 缺口",
+      "evidence": [
+        "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-087",
+      "source_swr": [
+        "SWR21-021"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "measure_os_sandbox 经同一 wrapper 实测网卡、目标可写性、tmpdir 与生效 rlimit：宿主与声明矛盾时 SandboxUnavailableError 且目标命令未运行；试图抬高 rlimit 的 prlimit 包装被拒（os_probe 或 resource_caps 缺项），畸形/缺失 wrapper 以 os_probe 缺项拒绝；注入 executor 记 executor_attested；bwrap 正向路径按宿主能力门控",
+      "evidence": [
+        "tests/analysis/test_prover.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-088",
+      "source_swr": [
+        "SWR21-022"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "prepare --framework-pack 挂载扩展包：缺 manifest.json 或位于审计目标内被拒且不建 run 目录；启用包信号并入 S0、deprecated 信号跳过、任务包含 [EXT:<framework>] 行、plan.json 披露包信息；卡片/API 计数由目录派生",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py",
+        "tests/knowledge/test_knowledge.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-089",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "发现卡片段落按固定顺序渲染且末行为溯源（缺省“未记录”）；设定主报告预算时超限卡片及其后卡片整卡移入 report/details/<fid>.md 并留指针，预算说明之前的主报告不超预算，总表行完整",
+      "evidence": [
+        "tests/reporting/test_reporting.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-090",
+      "source_swr": [
+        "SWR21-014"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "doctor --probe 隔离反例探针是单向的（只产出 not_enforced 或 unknown）：aggressive 档最佳结果下 prepare 仍要求 safety_acceptance.user_approved，否则 SafetyApprovalRequiredError",
+      "evidence": [
+        "tests/hosts/test_probes.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

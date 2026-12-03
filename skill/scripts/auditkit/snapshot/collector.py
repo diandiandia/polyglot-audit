@@ -33,6 +33,12 @@ GAP_DECODE_FAILURE = "decode_failure"
 GAP_DRIFT_DETECTED = "drift_detected"
 GAP_READ_FAILURE = "read_failure"
 GAP_SYMLINK_EXCLUDED = "symlink_excluded"
+GAP_CONTROL_CHAR_PATH = "control_char_path"
+
+
+def has_control_char(relpath: str) -> bool:
+    """True when a path carries C0/DEL control characters (e.g. `\n`) that would corrupt line-oriented records."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in relpath)
 
 LANGUAGE_SNIFF_BYTES = 4096
 STREAM_CHUNK_BYTES = 65536
@@ -246,6 +252,24 @@ class SnapshotCollector:
                     continue
 
                 if not src_path.is_file():
+                    continue
+
+                # SDR21-021 hardening: control characters in a path are excluded
+                # (not hashed) so manifests, ledgers and reports stay line-safe.
+                if has_control_char(relpath):
+                    shown = relpath.encode("unicode_escape").decode("ascii")
+                    excluded_files.append(
+                        {"path": shown, "rule": "hygiene_control_char_path", "reason": GAP_CONTROL_CHAR_PATH}
+                    )
+                    gaps.append(
+                        {
+                            "kind": GAP_CONTROL_CHAR_PATH,
+                            "reason": GAP_CONTROL_CHAR_PATH,
+                            "path": shown,
+                            "message": "path contains control characters; excluded from snapshot",
+                            "detail": "path contains control characters; excluded from snapshot",
+                        }
+                    )
                     continue
 
                 # Hygiene exclusion priority ALWAYS beats include rules
@@ -664,7 +688,10 @@ class Collector:
                         )
                     chosen_mode = "copy"
                 else:
-                    if self._hardlink_tree(prior_manifest, prior_snap_dir, temp_snap):
+                    # SDR21-006: clear and verify write bits on the shared source
+                    # inodes BEFORE linking; a failed check never yields a hardlink.
+                    source_readonly = self._lock_and_verify_readonly(prior_manifest, prior_snap_dir)
+                    if source_readonly and self._hardlink_tree(prior_manifest, prior_snap_dir, temp_snap):
                         chosen_mode = "hardlink"
                         readonly_verified = self._lock_and_verify_readonly(prior_manifest, temp_snap)
                     elif mode == "hardlink":

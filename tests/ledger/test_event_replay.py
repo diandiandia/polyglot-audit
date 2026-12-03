@@ -110,5 +110,74 @@ class TestEventReplayProjection(unittest.TestCase):
             store2.transition_state(self.run_id, "adjudicating", "adjudicate needs terminal first")
 
 
+class TestExhaustiveRunStateMachine(unittest.TestCase):
+    """SDR21-016: every (from, to) pair of the 11-state FSM — legal edges succeed
+    and replay to the same projection; every other pair fails closed."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-fsm-"))
+        self.db_path = self.temp_dir / "events.db"
+        init_database(self.db_path)
+        self.ledger = Ledger(self.db_path)
+        self.store = EventStore(self.ledger.conn)
+
+    def tearDown(self):
+        self.ledger.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _path_to(self, legal, target):
+        from collections import deque
+
+        prev = {"preparing": None}
+        queue = deque(["preparing"])
+        while queue:
+            cur = queue.popleft()
+            if cur == target:
+                break
+            for frm, to in sorted(legal):
+                if frm == cur and to not in prev:
+                    prev[to] = cur
+                    queue.append(to)
+        path = []
+        node = target
+        while node != "preparing":
+            path.append(node)
+            node = prev[node]
+        return list(reversed(path))
+
+    def test_all_pairs_legal_succeed_and_illegal_fail_closed(self):
+        from auditkit.contracts.registry import get_allowed_state_transitions, load_event_registry
+
+        states = list(load_event_registry()["allowed_states"])
+        legal = get_allowed_state_transitions()
+        self.assertEqual(len(states), 11)
+        self.assertEqual(len(legal), 20)
+        checked_legal = checked_illegal = 0
+        for idx_from, from_state in enumerate(states):
+            for idx_to, to_state in enumerate(states):
+                run_id = f"run-fsm-{idx_from:02d}-{idx_to:02d}"
+                self.store.create_run(run_id, "snp-fsm")
+                for step in self._path_to(legal, from_state):
+                    self.store.transition_state(run_id, step, "walk")
+                before = self.store.replay_events(run_id)
+                self.assertEqual(before["state"], from_state)
+                if (from_state, to_state) in legal:
+                    self.store.transition_state(run_id, to_state, "legal edge")
+                    checked_legal += 1
+                else:
+                    with self.assertRaises(StateError, msg=f"{from_state}->{to_state}"):
+                        self.store.transition_state(run_id, to_state, "illegal edge")
+                    checked_illegal += 1
+                row = self.ledger.conn.execute(
+                    "SELECT state, revision FROM runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                replay = self.store.replay_events(run_id)
+                self.assertEqual((replay["state"], replay["revision"]), (row["state"], row["revision"]))
+                expected = to_state if (from_state, to_state) in legal else from_state
+                self.assertEqual(row["state"], expected)
+        self.assertEqual(checked_legal, 20)
+        self.assertEqual(checked_illegal, 121 - 20)
+
+
 if __name__ == "__main__":
     unittest.main()

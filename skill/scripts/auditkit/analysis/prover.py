@@ -9,6 +9,13 @@ Implements SWR21-021 / SDR21-031:
      `target_writable` not True, `tmpdir` disjoint from target tree).
   3. `tmpdir_only`: non-empty writable `tmpdir` isolated outside target tree (`tmpdir_only is True`).
   4. `resource_caps`: positive `timeout_seconds >= 1` and `max_memory_mb >= 16` + OS caps available.
+- The `command` path (the runner itself launches target code) additionally MEASURES
+  the four conditions at OS level before the target runs: a probe child is launched
+  through the same optional `wrapper` prefix (e.g. `bwrap --unshare-net ...`), env,
+  cwd and rlimits, and reports its network interfaces (only `lo` allowed), whether the
+  target root is writable (`os.access`, non-mutating), whether `tmpdir` is writable and
+  the effective `RLIMIT_CPU`/`RLIMIT_AS`. Any contradiction with the declared config
+  refuses execution. The injected `executor` path is attested by the embedder.
 - Failure of ANY precondition raises `SandboxUnavailableError` immediately without
   launching target code, preserving finding at `evidence_level == 'E2'`.
 - Sole `E3` producer: writes `prove/<prove_id>.json` atomically (`fsync` + `os.replace`)
@@ -23,6 +30,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -35,6 +43,32 @@ except ImportError:  # pragma: no cover - non-POSIX
 from auditkit.contracts.errors import InvalidInputError, PathEscapeError, SandboxUnavailableError
 
 SANDBOX_CHECKS = ("no_network", "readonly_target", "tmpdir_only", "resource_caps")
+
+# Runs inside the same wrapper/env/cwd/rlimits as the target command (argv: target, tmpdir).
+_OS_PROBE_SCRIPT = r"""
+import json, os, socket, sys
+try:
+    import resource
+    cpu = resource.getrlimit(resource.RLIMIT_CPU)[0]
+    mem = resource.getrlimit(resource.RLIMIT_AS)[0]
+except Exception:
+    cpu = mem = None
+try:
+    ifaces = sorted(n for _, n in socket.if_nameindex())
+except OSError:
+    try:
+        ifaces = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        ifaces = None
+target, tmpdir = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "interfaces": ifaces,
+    "target_writable": os.path.exists(target) and os.access(target, os.W_OK),
+    "tmpdir_writable": os.path.isdir(tmpdir) and os.access(tmpdir, os.W_OK),
+    "rlimit_cpu": cpu,
+    "rlimit_as": mem,
+}))
+"""
 
 
 def _utc_now_iso() -> str:
@@ -163,6 +197,63 @@ class ProveRunner:
 
         return checks
 
+    @staticmethod
+    def measure_os_sandbox(
+        wrapper: List[str],
+        *,
+        target_dir: Optional[str | Path],
+        tmpdir: Path,
+        env: Dict[str, str],
+        preexec: Optional[Callable[[], None]],
+        timeout_s: int,
+        cpu_limit: int,
+        mem_limit_bytes: int,
+    ) -> Dict[str, Any]:
+        """Measure the four sandbox conditions from inside the execution context (SDR21-031).
+
+        Raises `SandboxUnavailableError` when the probe cannot run or any measured
+        condition contradicts the declared configuration; returns the measurements.
+        """
+        target = str(Path(target_dir).resolve()) if target_dir is not None else ""
+        try:
+            proc = subprocess.run(
+                [*wrapper, sys.executable, "-c", _OS_PROBE_SCRIPT, target, str(tmpdir)],
+                cwd=str(tmpdir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                preexec_fn=preexec,
+            )
+            measured = json.loads((proc.stdout or "").strip().splitlines()[-1])
+            if proc.returncode != 0 or not isinstance(measured, dict):
+                raise ValueError(f"probe exit {proc.returncode}")
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+            raise SandboxUnavailableError(
+                f"OS sandbox self-probe could not run ({type(exc).__name__}: {exc}); S4 execution refused and finding stays E2",
+                details={"missing_checks": ["os_probe"]},
+            ) from exc
+
+        ifaces = measured.get("interfaces")
+        cpu = measured.get("rlimit_cpu")
+        mem = measured.get("rlimit_as")
+        checks = {
+            "no_network": isinstance(ifaces, list) and set(ifaces) <= {"lo"},
+            "readonly_target": bool(target) and measured.get("target_writable") is False,
+            "tmpdir_only": measured.get("tmpdir_writable") is True,
+            "resource_caps": (
+                isinstance(cpu, int) and 0 < cpu <= cpu_limit
+                and isinstance(mem, int) and 0 < mem <= mem_limit_bytes
+            ),
+        }
+        failed = [k for k in SANDBOX_CHECKS if not checks[k]]
+        if failed:
+            raise SandboxUnavailableError(
+                f"OS sandbox self-probe contradicts declared config ({', '.join(failed)}); S4 execution refused and finding stays E2",
+                details={"missing_checks": failed, "checks": checks, "measured": measured},
+            )
+        return measured
+
     def execute(
         self,
         finding: Dict[str, Any],
@@ -195,6 +286,7 @@ class ProveRunner:
         max_mem_mb = int(sandbox_cfg["max_memory_mb"])
         max_cpu_s = int(sandbox_cfg.get("max_cpu_seconds") or timeout_s)
 
+        os_probe: Dict[str, Any] = {"mode": "executor_attested"}
         if executor is not None:
             raw_exec = executor(copy.deepcopy(finding), dict(sandbox_cfg)) or {}
             exit_code = int(raw_exec.get("exit_code", 0 if raw_exec.get("reproduced") else 1))
@@ -203,7 +295,14 @@ class ProveRunner:
             stdout_text = str(raw_exec.get("stdout") or "")
             stderr_text = str(raw_exec.get("stderr") or "")
         elif command is not None and len(command) > 0:
-            cmd_used = [str(c) for c in command]
+            raw_wrapper = sandbox_cfg.get("wrapper") or []
+            if not isinstance(raw_wrapper, list) or not all(isinstance(w, str) and w for w in raw_wrapper):
+                raise SandboxUnavailableError(
+                    "sandbox_cfg.wrapper must be a list of non-empty strings",
+                    details={"missing_checks": ["os_probe"]},
+                )
+            wrapper = list(raw_wrapper)
+            cmd_used = [*wrapper, *(str(c) for c in command)]
             clean_env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "TMPDIR": str(tmpdir_path),
@@ -218,6 +317,20 @@ class ProveRunner:
                     _resource.setrlimit(_resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
                     mem_bytes = max(16, max_mem_mb) * 1024 * 1024
                     _resource.setrlimit(_resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+
+            cpu_lim = max(1, max_cpu_s)
+            mem_bytes_lim = max(16, max_mem_mb) * 1024 * 1024
+            measured = self.measure_os_sandbox(
+                wrapper,
+                target_dir=target_dir,
+                tmpdir=tmpdir_path,
+                env=clean_env,
+                preexec=_apply_rlimits if _resource is not None else None,
+                timeout_s=timeout_s,
+                cpu_limit=cpu_lim,
+                mem_limit_bytes=mem_bytes_lim,
+            )
+            os_probe = {"mode": "measured", "wrapper": wrapper, "measured": measured}
 
             proc = subprocess.run(
                 cmd_used,
@@ -254,6 +367,7 @@ class ProveRunner:
             "exit_code": exit_code,
             "command": cmd_used,
             "sandbox_checks": checks,
+            "os_probe": os_probe,
             "stdout_excerpt": stdout_text[:4096],
             "stderr_excerpt": stderr_text[:4096],
             "reproduced_at": _utc_now_iso(),

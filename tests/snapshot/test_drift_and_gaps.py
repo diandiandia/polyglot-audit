@@ -204,6 +204,19 @@ class TestDirtyGitDetection(DriftAndGapTestBase):
         self.assertEqual(persisted.source_control["status"], "dirty")
 
 
+class TestControlCharPaths(DriftAndGapTestBase):
+    """SDR21-021 hardening: control characters in file names never enter the root hash."""
+
+    def test_newline_filename_excluded_with_gap(self):
+        (self.target / "evil\nname.py").write_bytes(b"x = 1\n")
+        manifest = SnapshotCollector(self.target, self.run_dir / "snapshot").collect()
+        self.assertEqual([f["path"] for f in manifest.files], ["main.py"])
+        excluded = {e["path"]: e["rule"] for e in manifest.excluded}
+        self.assertEqual(excluded.get("evil\\nname.py"), "hygiene_control_char_path")
+        self.assertIn("control_char_path", {g["reason"] for g in manifest.gaps})
+        self.assertFalse(any("\n" in e["path"] for e in manifest.excluded))
+
+
 class TestSymlinkSafety(DriftAndGapTestBase):
     """DSR-011: symlinks pointing outside the target are excluded, never read."""
 

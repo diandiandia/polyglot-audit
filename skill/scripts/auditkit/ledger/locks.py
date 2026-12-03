@@ -9,7 +9,7 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §5.2 and SWR21-011:
 - `short` lock backs off deterministically aligned to `busy_timeout` against peer `short`
   locks, while immediately refusing with `LockHeldError` if an active `long` holder exists
   from another process.
-- `<run-dir>/control/` supports wait-free deposits of `pause` and `top-up` control
+- `<run-dir>/control/` supports wait-free deposits of `pause`, `top-up` and `cede` control
   messages when a `long` lock is active, consumed once by driver ticks.
 """
 
@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from auditkit.contracts.errors import InvalidInputError, LockHeldError
 
 LOCK_KINDS = ("long", "short")
-CONTROL_KINDS = ("pause", "top-up")
+CONTROL_KINDS = ("pause", "top-up", "cede")
 
 
 def _is_pid_alive(pid: Optional[int]) -> bool:
@@ -199,7 +199,7 @@ class RunLock:
 
 
 class ControlInbox:
-    """Wait-free `<run-dir>/control/` inbox for `pause` and `top-up` signals under long lock."""
+    """Wait-free `<run-dir>/control/` inbox for `pause`, `top-up` and `cede` signals under long lock."""
 
     def __init__(self, run_dir: str | Path) -> None:
         self.run_dir = Path(run_dir)
@@ -207,7 +207,7 @@ class ControlInbox:
         self.processed_dir = self.inbox_dir / "processed"
 
     def deposit(self, kind: str, payload: Optional[Dict[str, Any]] = None) -> Path:
-        """Atomically deposit a `pause` or `top-up` control message without acquiring the run lock."""
+        """Atomically deposit a `pause`, `top-up` or `cede` control message without acquiring the run lock."""
         if kind not in CONTROL_KINDS:
             raise InvalidInputError(f"Unsupported control message kind '{kind}'; must be one of {CONTROL_KINDS}")
         self.inbox_dir.mkdir(parents=True, exist_ok=True)

@@ -140,7 +140,7 @@ class TestSWR003(unittest.TestCase):
         self.assertTrue(evidence, "pom.xml is JVM build evidence")
 
         _, base = self.catalog.get_applicable_indices("kotlin", is_jvm=True)
-        self.assertEqual(len(base), 10)
+        self.assertEqual(len(base), len(self.catalog.get_language_index("java")))
         self.assertTrue(all(line.startswith("- [JAVA]") for line in base))
 
     def test_known_non_jvm_kotlin_excludes_java_base(self):

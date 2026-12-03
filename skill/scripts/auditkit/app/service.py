@@ -163,8 +163,7 @@ from auditkit.contracts.semantic_validator import (
     calculate_validation_priority,
 )
 from auditkit.hosts.capabilities import Capability
-from auditkit.hosts.claude_adapter import ClaudeDriverAdapter
-from auditkit.hosts.codex_adapter import CodexDriverAdapter
+from auditkit.hosts.driver_protocol import DriverAdapter, build_driver_adapter
 from auditkit.hosts.concurrency import ConcurrencyController
 from auditkit.hosts.doctor import Doctor
 from auditkit.hosts.errors import TerminationUncertainError
@@ -223,6 +222,19 @@ RECON_TASK_KEY = "recon:baseline"
 RECON_UNIT_MAX_RANGES = 8
 # Second-opinion task keys carry an explicit marker (DSR-061).
 SECOND_OPINION_TASK_KEY_PREFIX = "verify:second-opinion:"
+# Strategy-specific worker instructions (SWR21-020: heterogeneous preferred; a
+# single-model host argues the counter-hypothesis instead).
+SECOND_OPINION_STRATEGY_CONTRACTS = {
+    "heterogeneous": (
+        "Strategy heterogeneous: the host should route this task to a different model "
+        "than the one that produced the primary verdict."
+    ),
+    "reverse_challenge": (
+        "Strategy reverse_challenge: adopt the adversarial perspective -- actively try to "
+        "refute the primary verdict (missed guards, unreachable source, non-exploitable sink) "
+        "and confirm only if the refutation fails."
+    ),
+}
 # Connector evaluation budget dimension and upper estimate cap (ANA -> LED).
 CONNECTOR_BUDGET_DIMENSION = "connector_evaluations"
 CONNECTOR_EVALUATION_CAP = 200
@@ -597,6 +609,10 @@ class AuditService:
         cap = Capability("safety_check", "2.1")
         cap.verify_safety_policy(cfg.get("safety_acceptance", {}))
 
+        if "framework_packs" in cfg:
+            cfg["framework_packs"] = self._resolve_framework_packs(cfg, target_path)
+        knowledge_catalog = self._knowledge_catalog(packs=list(cfg.get("framework_packs") or []))
+
         effective_snapshot_from = cfg.get("snapshot_from")
         effective_link_prior = cfg.get("link_prior_run")
         enable_s4 = bool(cfg.get("enable_s4", False))
@@ -699,7 +715,7 @@ class AuditService:
                 plan_out = plan_run(
                     manifest,
                     probe_caps,
-                    self.knowledge_dir,
+                    knowledge_catalog,
                     strategy=coverage_strategy,
                     scope=cfg.get("scope"),
                     buckets=cfg.get("budgets"),
@@ -743,7 +759,10 @@ class AuditService:
                 verify_ratio = float(budgets_cfg.get("verify_ratio", 1.0))
                 b2_default = max(1, math.ceil(b1_limit * verify_ratio)) if units else 0
                 b2_limit = int(budgets_cfg.get("bucket_2_verify", b2_default))
-                b3_default = max(4, math.ceil(0.2 * max(1, len(dispatch_units)))) if enable_s4 else 0
+                # Bucket 3 always reserves High/Critical second-opinion capacity (SD §3.4:
+                # second opinion + optional S4); only the S4 share defaults to 0 and is
+                # gated separately (`s4_limit`) by `--enable-s4`.
+                b3_default = max(4, math.ceil(0.2 * max(1, len(dispatch_units))))
                 b3_limit = int(budgets_cfg.get("bucket_3_escalate", b3_default))
 
                 budget_ledger = BudgetLedger(conn)
@@ -756,7 +775,7 @@ class AuditService:
                     max_continuation_per_unit=int(cfg.get("max_continuation_per_unit", 8)),
                     verify_ratio=verify_ratio,
                     token_soft_limit=budgets_cfg.get("token_soft_limit"),
-                    max_second_opinion_per_candidate=int(budgets_cfg.get("max_second_opinion_per_candidate", 2)),
+                    max_second_opinion_per_candidate=int(budgets_cfg.get("max_second_opinion_per_candidate", 1)),
                     enable_s4=enable_s4,
                 )
 
@@ -780,6 +799,7 @@ class AuditService:
                     "parse_fidelity_matrix": plan_out.get("parse_fidelity_matrix", {}),
                     "platform_matrix": plan_out.get("platform_matrix", {}),
                     "framework_anchors": plan_out.get("framework_anchors", []),
+                    "knowledge_extension_packs": knowledge_catalog.active_extension_summary(),
                     "source_control": manifest.source_control,
                     "snapshot_gaps": snapshot_gaps,
                     "drift_detected": manifest.drift_detected,
@@ -878,7 +898,7 @@ class AuditService:
                     )
 
                 recon_unit = self._build_recon_unit(units, snapshot_id)
-                catalog = KnowledgeCatalog(self.knowledge_dir)
+                catalog = knowledge_catalog
                 recon_primary_index, recon_base_index = catalog.get_applicable_indices(
                     recon_unit.get("language", "unknown"), is_jvm=platform_is_jvm
                 )
@@ -1173,7 +1193,7 @@ class AuditService:
                     run_dir=run_path,
                     ttl_seconds=int(lease_seconds),
                 )
-                catalog = KnowledgeCatalog(self.knowledge_dir)
+                catalog = self._knowledge_catalog(run_path)
                 builder = PacketBuilder()
                 published: List[Dict[str, Any]] = []
                 for claim in claims:
@@ -1417,9 +1437,10 @@ class AuditService:
                     conn, run_path, run_id, claim, spec, kind, unit, leftover
                 )
 
-        # Coverage wiring: the ranges supplied in the packet are recorded in the
-        # context_supplied dimension (DSR-034), sourced from the packet itself.
-        for anchor in unit.get("ranges", []):
+        # Coverage wiring (DSR-034 / SDR21-026): only ranges whose source text the packet
+        # actually rendered in full are recorded as context_supplied; overflowed tail
+        # ranges are covered by their continuation tasks or stay a packet_overflow gap.
+        for anchor in packet.get("supplied_ranges", unit.get("ranges", [])):
             conn.execute(
                 """
                 INSERT INTO coverage_intervals (run_id, snapshot_id, unit_id, path, dimension, start_line, end_line, attempt_id, source, confidence)
@@ -1964,10 +1985,40 @@ class AuditService:
         dry_run: bool = False,
         claim_token: Optional[str] = None,
         usage: Optional[Dict[str, Any]] = None,
-        _mode: Optional[str] = None,
-        _hold_lock: bool = True,
     ) -> Dict[str, Any]:
-        """Single-transaction submission with transport stripping, SHA-256 verification, and `--dry-run` (`SD §5.1`, `SWR21-012`)."""
+        """Single-transaction submission with transport stripping, SHA-256 verification, and `--dry-run` (`SD §5.1`, `SWR21-012`).
+
+        `claim_token` is the claim-integrity digest binding claim.json to the ledger row
+        (not an authentication factor); `usage` is the host-reported token usage.
+        """
+        return self._submit_impl(
+            run_id,
+            attempt_id,
+            result_path_or_obj,
+            run_dir=run_dir,
+            dry_run=dry_run,
+            claim_token=claim_token,
+            usage=usage,
+            mode=None,
+            hold_lock=True,
+        )
+
+    def _submit_impl(
+        self,
+        run_id: str,
+        attempt_id: str,
+        result_path_or_obj: Any,
+        *,
+        run_dir: Optional[str | Path],
+        dry_run: bool,
+        claim_token: Optional[str],
+        usage: Optional[Dict[str, Any]],
+        mode: Optional[str],
+        hold_lock: bool,
+    ) -> Dict[str, Any]:
+        """Submission core. `mode="driver"` and `hold_lock=False` are reserved for the
+        in-process dispatch loop, which already holds the run's long lock."""
+        _mode, _hold_lock = mode, hold_lock
         if run_dir is None:
             raise InvalidInputError("run_dir is required for submit")
         run_path = Path(run_dir)
@@ -3443,7 +3494,7 @@ class AuditService:
                 },
                 in_tx=in_tx,
             )
-        self._enqueue_second_opinion_tasks(conn, run_id, stamped, store, in_tx=in_tx)
+        self._enqueue_second_opinion_tasks(conn, run_id, stamped, store, in_tx=in_tx, run_path=run_path)
         return stamped
 
     # ------------------------------------------------------------------
@@ -3607,6 +3658,63 @@ class AuditService:
     # ------------------------------------------------------------------
     # DSR-061 wiring: independent second opinion for High/Critical findings.
     # ------------------------------------------------------------------
+    @staticmethod
+    def _second_opinion_strategy(run_path: Optional[Path]) -> str:
+        """Second-opinion strategy from the run config (`SWR21-020`): heterogeneous preferred."""
+        cfg: Dict[str, Any] = {}
+        if run_path is not None:
+            try:
+                cfg = json.loads((Path(run_path) / "config.json").read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                cfg = {}
+        mode = cfg.get("second_opinion_mode") if isinstance(cfg, dict) else None
+        return mode if mode in SECOND_OPINION_STRATEGY_CONTRACTS else "heterogeneous"
+
+    @staticmethod
+    def _resolve_framework_packs(cfg: Dict[str, Any], target_path: Path) -> List[str]:
+        """Validate RunConfig `framework_packs` at prepare (SDR21-032 / SWR21-022).
+
+        Packs are an explicit opt-in: each entry must be a directory holding a
+        `manifest.json`, and a pack inside the audit target is refused because
+        target content is untrusted data and must never become audit guidance.
+        """
+        resolved: List[str] = []
+        target_real = Path(os.path.realpath(target_path))
+        for raw in cfg.get("framework_packs") or []:
+            root = Path(os.path.realpath(os.path.abspath(str(raw))))
+            if not (root / "manifest.json").is_file():
+                raise InvalidInputError(f"framework pack has no manifest.json: {raw}")
+            if root == target_real or target_real in root.parents:
+                raise InvalidInputError(
+                    f"framework pack must not live inside the audit target (untrusted content): {raw}"
+                )
+            if str(root) not in resolved:
+                resolved.append(str(root))
+        return resolved
+
+    def _knowledge_catalog(
+        self,
+        run_path: Optional[Path] = None,
+        *,
+        packs: Optional[List[str]] = None,
+    ) -> KnowledgeCatalog:
+        """Core catalog plus the framework packs the run enabled at prepare (SDR21-032)."""
+        if packs is None:
+            packs = []
+            if run_path is not None:
+                try:
+                    cfg = json.loads((Path(run_path) / "config.json").read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError, ValueError):
+                    cfg = {}
+                if isinstance(cfg, dict):
+                    packs = [str(p) for p in cfg.get("framework_packs") or []]
+        try:
+            return KnowledgeCatalog(self.knowledge_dir, extension_packs=packs)
+        except (OSError, ValueError) as exc:
+            raise InvalidInputError(
+                f"framework pack enabled for this run is no longer loadable: {exc}"
+            ) from exc
+
     def _enqueue_second_opinion_tasks(
         self,
         conn: Any,
@@ -3615,11 +3723,16 @@ class AuditService:
         store: EventStore,
         *,
         in_tx: bool = False,
+        run_path: Optional[Path] = None,
     ) -> List[str]:
         """Enqueue an independent second-opinion verify task per High/Critical confirmation.
 
         The task key carries the second-opinion marker and its priority is
-        higher than normal verify work. If the task cannot be enqueued —
+        higher than normal verify work. The run config `second_opinion_mode`
+        selects the strategy carried in the spec: `heterogeneous` (default --
+        the host should route it to a different model than the primary) or
+        `reverse_challenge` (single-model hosts: argue the counter-hypothesis).
+        If the task cannot be enqueued —
         including a spec that fails the task_spec contract (DSR-073) — the
         fact is recorded as a second_opinion_pending event: the run never
         pretends a finding was double-reviewed when it was not.
@@ -3627,6 +3740,8 @@ class AuditService:
         Requirements: SWR-008(第二意见) / DSR-061(缺位即留痕)
         """
         enqueued: List[str] = []
+        strategy = self._second_opinion_strategy(run_path)
+        so_cap = BudgetLedger(conn).second_opinion_cap(run_id)
         for f in findings:
             if f.get("verdict") != "confirmed":
                 continue
@@ -3634,6 +3749,18 @@ class AuditService:
             if severity not in SECOND_OPINION_SEVERITIES:
                 continue
             finding_id = f.get("finding_id", "")
+            if so_cap <= 0:
+                # SDR21-019: the operator disabled second-opinion dispatch; record
+                # the gap so G2-2 (missing second opinion) explains the incomplete run.
+                self._record_gap(
+                    store,
+                    run_id,
+                    "second_opinion_pending",
+                    "second-opinion dispatch disabled by budgets.max_second_opinion_per_candidate=0",
+                    finding_id=finding_id,
+                    in_tx=in_tx,
+                )
+                continue
             try:
                 spec = self._validated_task_spec({
                     "schema_version": "2.1",
@@ -3642,12 +3769,14 @@ class AuditService:
                     "verify_task_id": f"vt-{uuid.uuid4().hex[:8]}",
                     "candidate_id": (f.get("candidate_refs") or [""])[0] or finding_id,
                     "second_opinion": True,
+                    "second_opinion_strategy": strategy,
                     "target_finding_id": finding_id,
                     "target_severity": severity,
                     "output_contract": (
                         "Independently re-derive a verdict (confirmed | needs_validation | "
                         "rejected | unverified) for the target finding; agreement corroborates, "
-                        "conflict demotes the finding to needs_validation with both sides kept."
+                        "conflict demotes the finding to needs_validation with both sides kept. "
+                        + SECOND_OPINION_STRATEGY_CONTRACTS[strategy]
                     ),
                     "requires_new_attempt": True,
                     "input": {"finding": f},
@@ -3938,6 +4067,27 @@ class AuditService:
             )
             return None
 
+        strategy = spec.get("second_opinion_strategy")
+        if strategy in SECOND_OPINION_STRATEGY_CONTRACTS and isinstance(adjudicated.get("second_opinion"), dict):
+            adjudicated["second_opinion"]["strategy"] = strategy
+        if strategy == "heterogeneous":
+            mode_row = conn.execute(
+                "SELECT mode FROM attempts WHERE attempt_id = ?", (claim["attempt_id"],)
+            ).fetchone()
+            if mode_row is not None and str(mode_row["mode"]) == "driver":
+                # SDR21-029: the driver dispatches every task through one host adapter
+                # (one model), so a "heterogeneous" second opinion is same-model here.
+                self._record_gap(
+                    store,
+                    run_id,
+                    "second_opinion_same_driver_model",
+                    "driver mode dispatches every task through a single host adapter/model; "
+                    "the heterogeneous second opinion was not model-diverse "
+                    "(use second_opinion_mode=reverse_challenge for single-model hosts)",
+                    in_tx=in_tx,
+                    finding_id=target_id,
+                    attempt_id=claim["attempt_id"],
+                )
         adjudicated["run_id"] = run_id
         rel_path = f"findings/adjudicated-{claim['attempt_id']}.json"
         ArtifactManager(run_path, conn).publish_artifact(
@@ -4140,10 +4290,15 @@ class AuditService:
         max_verify_tasks: Optional[int] = None,
         enable_s4: bool = False,
         s4_sandbox_cfg: Optional[Dict[str, Any]] = None,
-        driver_adapter: Any = None,
+        driver_adapter: Optional[DriverAdapter] = None,
         execute_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> Dict[str, Any]:
-        """Activate run and execute driver dispatch (`claude`/`codex`) or return `session` next/submit instructions."""
+        """Activate run and execute driver dispatch (`claude`/`codex`) or return `session` next/submit instructions.
+
+        `driver_adapter` / `execute_fn` are test and embedding injection seams (not CLI
+        parameters): when both are omitted the production adapter is built by
+        `build_driver_adapter`, which fixes the read-only host parameters.
+        """
         run_path = Path(run_dir)
         self._require_events_db(run_path)
 
@@ -4179,13 +4334,7 @@ class AuditService:
 
         if driver_adapter is None and execute_fn is None:
             binary = self._resolve_host_binary(host)
-            driver_adapter = (
-                ClaudeDriverAdapter(claude_binary=binary)
-                if host == "claude"
-                else CodexDriverAdapter(codex_binary=binary)
-            )
-            if task_timeout:
-                driver_adapter.timeout_seconds = int(task_timeout)
+            driver_adapter = build_driver_adapter(host, binary, timeout_seconds=task_timeout)
 
         with RunLock(run_path, lock_kind="long", command="run"):
             with contextlib.closing(self._open_run_db(run_path)) as conn:
@@ -4256,6 +4405,9 @@ class AuditService:
         runner = ProveRunner()
         outcomes: List[Dict[str, Any]] = []
         findings = self._load_run_findings(run_path)
+        # `run --enable-s4` is the authorization (SDR21-031): open the S4 sub-quota
+        # if prepare did not; reservations below enforce `s4_consumed <= s4_limit`.
+        ledger.authorize_s4(run_id)
         for fid, finding in sorted(findings.items()):
             if finding.get("verdict") != "confirmed" or finding.get("evidence_level") != "E2":
                 continue
@@ -4267,7 +4419,7 @@ class AuditService:
                 break
             res_key = f"s4:{run_id}:{fid}"
             try:
-                ledger.reserve(run_id, BUCKET_3_ESCALATE, res_key, 1)
+                ledger.reserve_s4(run_id, res_key)
             except BudgetExhaustedError:
                 break
             cfg_copy = dict(sandbox_cfg or {})
@@ -4299,7 +4451,7 @@ class AuditService:
                 outcomes.append({"finding_id": fid, "status": "failed", "evidence_level": "E2"})
                 continue
 
-            ledger.settle(res_key, 1, run_id=run_id)
+            ledger.settle_s4(run_id, res_key)
             prove_rec = upgraded.get("prove_record") or {}
             pid = str(prove_rec.get("prove_id") or f"prove-{fid}")
             reproduced = bool(upgraded.get("reproduced"))
@@ -4405,6 +4557,25 @@ class AuditService:
                         amount = int(payload.get("amount") or 0)
                         if bucket and amount > 0:
                             BudgetLedger(c).top_up(run_id, bucket, amount)
+                    elif cmd_type == "cede":
+                        amount = int(payload.get("amount") or 0)
+                        try:
+                            BudgetLedger(c).cede_bucket2_to_bucket3(run_id, amount)
+                        except (BudgetExhaustedError, StateError, InvalidInputError) as exc:
+                            # A queued cede that is no longer admissible (backlog
+                            # not drained / insufficient idle quota) must not crash
+                            # the driver; the refusal is recorded, quotas unchanged.
+                            EventStore(c).append_event(
+                                run_id,
+                                "budget_adjusted",
+                                {
+                                    "operation": "cede_rejected",
+                                    "bucket_id": BUCKET_2_VERIFY,
+                                    "delta": 0,
+                                    "requested": amount,
+                                    "reason": str(exc),
+                                },
+                            )
 
             inbox.consume_once(_handle)
             return paused_requested
@@ -4453,7 +4624,7 @@ class AuditService:
                             )
                     return []
                 claim = claims[0]
-                catalog = KnowledgeCatalog(self.knowledge_dir)
+                catalog = self._knowledge_catalog(run_path)
                 builder = PacketBuilder()
                 try:
                     self._publish_claim_packet(conn, run_path, catalog, builder, claim)
@@ -4656,15 +4827,16 @@ class AuditService:
 
             try:
                 with db_lock:
-                    self.submit(
+                    self._submit_impl(
                         run_id,
                         claim["attempt_id"],
                         result,
                         run_dir=run_dir,
+                        dry_run=False,
                         claim_token=claim.get("claim_token"),
                         usage=usage,
-                        _mode="driver",
-                        _hold_lock=not _holds_long_lock,
+                        mode="driver",
+                        hold_lock=not _holds_long_lock,
                     )
             except (ValidationRejected, InvalidInputError, StaleAttemptError) as e:
                 _report_failure_safe(
@@ -4967,23 +5139,37 @@ class AuditService:
         *,
         salvage: bool = False,
         top_up: Optional[Any] = None,
+        cede_verify: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Verify integrity & resume paused run, `--salvage` corrupt run via replay, or `--top-up` budget (`SD §2.2`)."""
+        """Verify integrity & resume paused run, `--salvage` corrupt run via replay, `--top-up` budget,
+        or `--cede-verify N` (tail bucket-2 residual -> bucket 3) (`SD §2.2`, `§3.4 三/2`)."""
         if run_dir is None:
             raise InvalidInputError("run_dir is required for resume")
         run_path = Path(run_dir)
         self._require_events_db(run_path)
 
-        if top_up is not None:
-            bucket, amount = self._parse_top_up(top_up)
+        if top_up is not None and cede_verify is not None:
+            raise InvalidInputError("--top-up and --cede-verify are mutually exclusive")
+        if top_up is not None or cede_verify is not None:
+            if top_up is not None:
+                bucket, amount = self._parse_top_up(top_up)
+                kind, command = "top-up", "resume --top-up"
+                inbox_payload: Dict[str, Any] = {"bucket": bucket, "amount": amount}
+            else:
+                amount = int(cede_verify)
+                if amount <= 0:
+                    raise InvalidInputError(f"--cede-verify amount must be positive, got {amount}")
+                bucket = BUCKET_3_ESCALATE
+                kind, command = "cede", "resume --cede-verify"
+                inbox_payload = {"amount": amount}
             try:
-                short_lock = RunLock(run_path, lock_kind="short", command="resume --top-up")
+                short_lock = RunLock(run_path, lock_kind="short", command=command)
                 short_lock.acquire()
             except LockHeldError as lhe:
                 with contextlib.closing(self._open_run_db(run_path)) as conn:
                     eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
                     cur_state = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()["state"]
-                ControlInbox(run_path).deposit("top-up", {"run_id": eff_run_id, "bucket": bucket, "amount": amount})
+                ControlInbox(run_path).deposit(kind, {"run_id": eff_run_id, **inbox_payload})
                 return {
                     "run_id": eff_run_id,
                     "state": cur_state,
@@ -4997,19 +5183,23 @@ class AuditService:
                     eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
                     cur_state = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()["state"]
                     if not salvage and cur_state in ("complete", "prepare_failed", "corrupt"):
-                        raise StateError(f"Cannot top up run '{eff_run_id}' in terminal/corrupt state '{cur_state}'")
+                        raise StateError(f"Cannot adjust budget of run '{eff_run_id}' in terminal/corrupt state '{cur_state}'")
                     # NEVER alters runs.state (`paused` remains `paused`, `SWR21-013`).
-                    top_res = BudgetLedger(conn).top_up(eff_run_id, bucket, amount)
-                    return {
-                        "run_id": eff_run_id,
-                        "state": cur_state,
-                        "top_up": top_res,
-                        "budgets": BudgetLedger(conn).get_summary(eff_run_id),
-                    }
+                    ledger = BudgetLedger(conn)
+                    result: Dict[str, Any] = {"run_id": eff_run_id, "state": cur_state}
+                    if kind == "top-up":
+                        result["top_up"] = ledger.top_up(eff_run_id, bucket, amount)
+                    else:
+                        result["cede"] = {"amount": amount, **ledger.cede_bucket2_to_bucket3(eff_run_id, amount)}
+                    result["budgets"] = ledger.get_summary(eff_run_id)
+                    return result
             finally:
                 short_lock.release()
 
-        with RunLock(run_path, lock_kind="long", command="resume"):
+        # SDR21-018 (SD §3.2 三 级 2): resume / resume --salvage hold the `short`
+        # lock — exclusive for the whole recovery, but concurrent writers back
+        # off instead of depositing control requests no driver would consume.
+        with RunLock(run_path, lock_kind="short", command="resume"):
             with contextlib.closing(self._open_run_db(run_path)) as conn:
                 eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
                 run_row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()
@@ -5109,6 +5299,23 @@ class AuditService:
             )
         return recomputed_root
 
+    def _check_finalize_integrity(self, art_mgr: ArtifactManager, eff_run_id: str, run_path: Path) -> None:
+        """Side-effect-free integrity check of ledger artifacts and the snapshot (raises on drift)."""
+        art_mgr.verify_artifacts(eff_run_id)
+        manifest_path = run_path / "snapshot" / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                mf_meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise CorruptRunError(f"Unparseable snapshot manifest: {exc}") from exc
+            root_h = mf_meta.get("root_hash")
+            if (
+                bool(mf_meta.get("files"))
+                or bool(mf_meta.get("mount_info"))
+                or (isinstance(root_h, str) and len(root_h) == 64)
+            ):
+                self._verify_snapshot_integrity(run_path)
+
     def _verify_finalize_integrity(
         self,
         art_mgr: ArtifactManager,
@@ -5120,20 +5327,7 @@ class AuditService:
     ) -> None:
         """Verify ledger artifacts and v2.1 / shared snapshot integrity, marking `corrupt` on drift."""
         try:
-            art_mgr.verify_artifacts(eff_run_id)
-            manifest_path = run_path / "snapshot" / "manifest.json"
-            if manifest_path.is_file():
-                try:
-                    mf_meta = json.loads(manifest_path.read_text(encoding="utf-8"))
-                except ValueError as exc:
-                    raise CorruptRunError(f"Unparseable snapshot manifest: {exc}") from exc
-                root_h = mf_meta.get("root_hash")
-                if (
-                    bool(mf_meta.get("files"))
-                    or bool(mf_meta.get("mount_info"))
-                    or (isinstance(root_h, str) and len(root_h) == 64)
-                ):
-                    self._verify_snapshot_integrity(run_path)
+            self._check_finalize_integrity(art_mgr, eff_run_id, run_path)
         except (LedgerCorruptError, SnapshotDriftError):
             if from_adjudicating:
                 store.transition_state(eff_run_id, "finalizing", reason="corrupt_detected_pre_adjudication")
@@ -5179,15 +5373,29 @@ class AuditService:
                         raise StateError(
                             f"--adjudicate requires terminal state 'complete' or 'incomplete', got '{cur_state}'"
                         )
-                    store.transition_state(eff_run_id, "adjudicating", reason="external_adjudication")
-                    # Verify artifacts & snapshot before external adjudication mutations (SWR21-007)
-                    self._verify_finalize_integrity(art_mgr, store, eff_run_id, run_path, from_adjudicating=True)
+                    # Validate-before-transition: integrity is checked first (drift still
+                    # routes adjudicating -> finalizing -> corrupt), then the whole payload is
+                    # parsed and every adjudicated finding is built and semantically validated
+                    # in memory. Only a fully valid payload enters `adjudicating`, so a bad
+                    # payload leaves the run in its terminal state and can simply be retried.
+                    try:
+                        self._check_finalize_integrity(art_mgr, eff_run_id, run_path)
+                    except (LedgerCorruptError, SnapshotDriftError):
+                        store.transition_state(eff_run_id, "adjudicating", reason="external_adjudication")
+                        store.transition_state(eff_run_id, "finalizing", reason="corrupt_detected_pre_adjudication")
+                        store.transition_state(
+                            eff_run_id, "corrupt", reason="artifact/snapshot verification failed during finalize"
+                        )
+                        raise
 
-                    raw_adj = (
-                        json.loads(Path(adjudicate).read_text(encoding="utf-8"))
-                        if isinstance(adjudicate, (str, Path)) and Path(str(adjudicate)).is_file()
-                        else adjudicate
-                    )
+                    try:
+                        raw_adj = (
+                            json.loads(Path(adjudicate).read_text(encoding="utf-8"))
+                            if isinstance(adjudicate, (str, Path)) and Path(str(adjudicate)).is_file()
+                            else adjudicate
+                        )
+                    except (OSError, ValueError) as exc:
+                        raise InvalidInputError(f"--adjudicate payload is not readable JSON: {exc}") from exc
                     if isinstance(raw_adj, list):
                         adj_items = [x for x in raw_adj if isinstance(x, dict)]
                     elif isinstance(raw_adj, dict):
@@ -5201,7 +5409,6 @@ class AuditService:
                     if not adj_items:
                         raise InvalidInputError("--adjudicate payload must contain at least one adjudication entry")
 
-                    BudgetLedger(conn).allocate_adjudicate_pool(eff_run_id, len(adj_items))
                     manifest_for_adj = json.loads((run_path / "snapshot" / "manifest.json").read_text(encoding="utf-8"))
                     existing_findings = self._load_run_findings(run_path)
                     sem_adj = SemanticValidator(
@@ -5210,6 +5417,7 @@ class AuditService:
                         snapshot_root=run_path / "snapshot",
                     )
 
+                    prepared_adj: List[Tuple[str, str, Dict[str, Any], str]] = []
                     for adj_obj in adj_items:
                         target_fid = str(adj_obj.get("finding_id") or "").strip()
                         target_verdict = str(adj_obj.get("verdict") or "confirmed").strip()
@@ -5220,6 +5428,10 @@ class AuditService:
 
                         updated = json.loads(json.dumps(existing_findings[target_fid], ensure_ascii=False))
                         prev_level = str(updated.get("evidence_level") or "E1")
+                        if prev_level != "E1":
+                            raise InvalidInputError(
+                                f"--adjudicate only supplements E1 findings; '{target_fid}' is already {prev_level}"
+                            )
                         adj_att_id = f"att-adj-{uuid.uuid4().hex[:8]}"
                         ext_facts = str(adj_obj.get("external_facts") or adj_obj.get("reason") or "external adjudication").strip()
 
@@ -5301,7 +5513,11 @@ class AuditService:
                             })
                             updated["evidence_history"] = hist
                         sem_adj.validate_finding(updated)
+                        prepared_adj.append((target_fid, target_verdict, updated, adj_att_id))
 
+                    store.transition_state(eff_run_id, "adjudicating", reason="external_adjudication")
+                    BudgetLedger(conn).allocate_adjudicate_pool(eff_run_id, len(prepared_adj))
+                    for target_fid, target_verdict, updated, adj_att_id in prepared_adj:
                         adj_rel = f"findings/adjudicated-{adj_att_id}.json"
                         art_mgr.publish_artifact(
                             eff_run_id,

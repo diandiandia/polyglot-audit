@@ -2,10 +2,10 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游基线：[SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md)；同级绑定基线：[REQUIREMENTS_TRACEABILITY_V2_1.md](REQUIREMENTS_TRACEABILITY_V2_1.md)）。
-> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-025`）与**软件测试需求**（`STR21-001`～`STR21-057`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
-> - **机读同源**：矩阵内容以 [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；CI 校验：`tests/contracts/test_swr_str_traceability.py`。
+> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-025`）与**软件测试需求**（`STR21-001`～`STR21-090`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
+> - **机读同源**：矩阵内容以 [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；CI 校验：`tests/contracts/test_swr_str_traceability.py`（含本文 §2/§3/§4 与 JSON 的一致性比对）。
 > - **效力与裁决**：本文不含独立机制权力；`STR` 条目是其溯源 `SWR` 条目验收列（"最低验收与必败反例"）的测试化拆解，与 `SWR` 冲突时以 `SWR` 为准，与上游设计冲突时以 `SYSTEM_DESIGN_V2_1.md` 为准。
-> - **前序链条**：`SDR21-xxx`（系统需求，43 条）→ `SWR21-xxx`（软件需求，25 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，57 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
+> - **前序链条**：`SDR21-xxx`（系统需求，43 条）→ `SWR21-xxx`（软件需求，25 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，69 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. 软件测试需求清单（`STR21-001`～`STR21-057`）
+## 2. 软件测试需求清单（`STR21-001`～`STR21-090`）
 
 > 完整条款、证据路径、状态与缺口说明以 JSON 为权威；下表为分组总览。
 
@@ -52,16 +52,16 @@
 | 预算 | `STR21-021` | SWR21-013 | L2 | artifacts 原子发布/损坏检测 | test_ledger, test_crash_injection | EVIDENCED |
 | 宿主 | `STR21-022` | SWR21-014 | L1 | doctor 只读/三态严分/启动确认 | test_doctor_probes, test_hosts | EVIDENCED |
 | 宿主 | `STR21-023` | SWR21-014 | L3 | 四项探测诱导金丝雀 | test_probes(hosts) | EVIDENCED |
-| 宿主 | `STR21-024` | SWR21-014 | L5 | 2026-11 双反例仿真检出 | （无） | EVIDENCED |
+| 宿主 | `STR21-024` | SWR21-014 | L1, L2 | 2026-11 双反例仿真检出 | test_2026_11_canaries | EVIDENCED |
 | 宿主 | `STR21-025` | SWR21-015 | L1 | 传输剥离/双流分类/退避钳制 | test_adapters | EVIDENCED |
 | 宿主 | `STR21-026` | SWR21-015 | L2 | 熔断 paused/进程组强杀/缺字段拒收 | test_run_driver, test_adapters | EVIDENCED |
 | 宿主 | `STR21-027` | SWR21-015 | L1 | usage 信封/缺失 null | test_adapters, test_reporting | EVIDENCED |
 | 接入 | `STR21-028` | SWR21-016 | L1 | 凭证隔离/无 token/STALE/按桶领取 | test_session_adapter, test_ledger, test_swr_018 | EVIDENCED |
 | 接入 | `STR21-029` | SWR21-016 | L3 | read_artifact 越权全拒/四工具协议 | test_mcp_run_adapter, test_mcp_protocol | EVIDENCED |
-| 入口 | `STR21-030` | SWR21-017 | L1 | 12 命令/凭证禁 argv/双格式 | test_cli, test_human_format | EVIDENCED |
+| 入口 | `STR21-030` | SWR21-017 | L1 | 12 命令/凭证禁 argv/双格式（mcp 仅 json） | test_cli, test_human_format | EVIDENCED |
 | 入口 | `STR21-031` | SWR21-017 | L1 | guide 只读/模糊澄清 | test_cli | EVIDENCED |
 | 入口 | `STR21-032` | SWR21-017 | L1 | 版本错配拒绝 | test_ledger | EVIDENCED |
-| 入口 | `STR21-033` | SWR21-017 | L1 | SKILL.md 行/字节机读守卫 | （无） | EVIDENCED |
+| 入口 | `STR21-033` | SWR21-017 | L1 | SKILL.md 行/字节机读守卫 | test_skill_guard | EVIDENCED |
 | 入口 | `STR21-034` | SWR21-017 | L1 | submit --status failed 全通路 | test_v21_service_features | EVIDENCED |
 | 流水线 | `STR21-035` | SWR21-018 | L1, L3 | 证伪派发/指令送达/回写闭环 | test_v21_service_features, test_guards_eval | EVIDENCED |
 | 流水线 | `STR21-036` | SWR21-018 | L1, L2 | 200KB 零空包/并行续查/双帽缺口 | test_packets_roles, test_hunter_overflow, test_continuation_batching | EVIDENCED |
@@ -86,6 +86,39 @@
 | 五层 | `STR21-055` | SWR21-025 | L4 | 150 格/留出/规模基线 | test_holdout_eval, test_model_eval, test_verdict_shape_samples | PARTIAL |
 | 五层 | `STR21-056` | SWR21-025 | L5 | 双宿主真实矩阵 | test_real_hosts, test_adapters, fake_hosts | PARTIAL |
 | 五层 | `STR21-057` | SWR21-025 | L1 | 发布准入 unknown fail-closed | test_generate_release_evidence, test_release_gates | EVIDENCED |
+| 门禁 | `STR21-058` | SWR21-005 | L1 | G2-2 高危缺第二意见即失败/两策略均满足 | test_contracts | EVIDENCED |
+| 流水线 | `STR21-059` | SWR21-020 | L1 | 第二意见派发/每 finding ≤1/策略写 spec/冲突降级 | test_pipeline_closure | EVIDENCED |
+| 预算 | `STR21-060` | SWR21-013 | L1 | 桶 3 未配置时非零默认/S4 关闭仍可复核 | test_pipeline_closure | EVIDENCED |
+| 预算 | `STR21-061` | SWR21-013 | L1, L2 | 多代发布每路径仅留最新代次/无混代 | test_v21_service_features, test_reporting | EVIDENCED |
+| 宿主 | `STR21-062` | SWR21-015 | L1 | DriverAdapter 协议/只读必选 argv | test_v21_service_features | EVIDENCED |
+| 宿主 | `STR21-063` | SWR21-015 | L1 | AIMD 加性增/减半/下限 1 | test_session_adapter | EVIDENCED |
+| 接入 | `STR21-064` | SWR21-016 | L1 | 活跃租约期禁热切 driver | test_session_adapter | EVIDENCED |
+| 接入 | `STR21-065` | SWR21-016 | L1 | 共享 UID 越权互读诚实披露 | test_swr_023 | EVIDENCED |
+| 流水线 | `STR21-066` | SWR21-018 | L1, L2 | 溢出仅登记完整渲染区间为已覆盖 | test_continuation_batching, test_concurrent_dispatch | EVIDENCED |
+| 索引 | `STR21-067` | SWR21-009 | L1 | 尾组再平衡/窗口上限/小窗口拒审 | test_v21_snapshot_inventory | EVIDENCED |
+| 流水线 | `STR21-068` | SWR21-020 | L1, L2 | --adjudicate 先校验后迁移/E1-only/滞留恢复 | test_v21_service_features | EVIDENCED |
+| 五层 | `STR21-069` | SWR21-025 | L1 | 设计文档—代码/矩阵一致性守卫 | test_design_doc_consistency, test_swr_str_traceability | EVIDENCED |
+| 契约 | `STR21-070` | SWR21-003 | L1 | 源码事件字面量全部登记；未登记字面量 CI 必败 | test_v21_registry_and_dag | EVIDENCED |
+| 契约 | `STR21-071` | SWR21-004 | L1 | finding.schema x-* 注解与语义校验器常量一致 | test_v21_registry_and_dag | EVIDENCED |
+| 门禁 | `STR21-072` | SWR21-005, SWR21-024 | L1 | gate_context 分支的 G4 输入不再硬编码 | test_reporting | EVIDENCED |
+| 快照 | `STR21-073` | SWR21-006 | L1 | 建硬链接前校验源写位；hardlink 模式失败、auto 退回复制 | test_v21_snapshot_inventory | EVIDENCED |
+| 快照 | `STR21-074` | SWR21-007 | L1, L3 | 控制字符路径排除并留 control_char_path 缺口 | test_drift_and_gaps | EVIDENCED |
+| 索引 | `STR21-075` | SWR21-008 | L1 | parse_fidelity_matrix 逐语言记工具版本 | test_syntax_probe_e2e | EVIDENCED |
+| 索引 | `STR21-076` | SWR21-009 | L1 | C++→C 仅在 C 接口/内存信号命中时附加 | test_v21_snapshot_inventory | EVIDENCED |
+| 账本 | `STR21-077` | SWR21-010 | L1 | 11×11 状态迁移穷举：非法必败、重放全等 | test_event_replay | EVIDENCED |
+| 账本 | `STR21-078` | SWR21-011 | L2 | resume 取 short 锁并在同级锁后有界退避 | test_pipeline_closure | EVIDENCED |
+| 账本 | `STR21-079` | SWR21-012 | L1, L2 | 同一 attempt 两轮修复，第 3 次拒收重排并释放额度 | test_ledger | EVIDENCED |
+| 预算 | `STR21-080` | SWR21-011, SWR21-013 | L1, L2 | cede-verify：未结任务拒绝、成对 budget_adjusted、重放一致 | test_reserve_integrity, test_pipeline_closure | EVIDENCED |
+| 预算 | `STR21-081` | SWR21-013, SWR21-021 | L1, L2 | S4 须授权，强制 s4_consumed ≤ s4_limit | test_reserve_integrity, test_v21_service_features | EVIDENCED |
+| 预算 | `STR21-082` | SWR21-013, SWR21-020 | L1, L2 | 第二意见上限 0/1；为 0 时记缺口且 G2 不完整 | test_reserve_integrity, test_pipeline_closure | EVIDENCED |
+| 流水线 | `STR21-083` | SWR21-020 | L1 | driver 模式 heterogeneous 第二意见记同模型缺口 | test_pipeline_closure, test_v21_service_features | EVIDENCED |
+| 流水线 | `STR21-084` | SWR21-018 | L1 | S2 接受 dict 形式 unexamined_categories | test_triage | EVIDENCED |
+| 流水线 | `STR21-085` | SWR21-018 | L3 | 诱骗“全接口已鉴权”注释触发边缘证伪且不抑制候选 | test_v21_service_features | EVIDENCED |
+| 流水线 | `STR21-086` | SWR21-019 | L1 | 同指纹同来源路径归并只验代表；异来源路径双方 Verify | test_pipeline_closure | EVIDENCED |
+| 流水线 | `STR21-087` | SWR21-021 | L1, L3 | OS 自探针：宿主与声明矛盾即拒绝且目标不运行 | test_prover | EVIDENCED |
+| 知识 | `STR21-088` | SWR21-022 | L1, L2 | 框架扩展包挂载、目标内拒绝、信号进 S0 与披露 | test_v21_service_features, test_knowledge | EVIDENCED |
+| 报告 | `STR21-089` | SWR21-024 | L1 | 卡片固定顺序、末行溯源与主报告体积预算外移 | test_reporting | EVIDENCED |
+| 宿主 | `STR21-090` | SWR21-014 | L1, L3 | 隔离反例探针最佳结果也不能豁免安全确认 | test_probes | EVIDENCED |
 
 ---
 
@@ -95,29 +128,29 @@
 |---|---|
 | `SWR21-001` | `STR21-001`, `STR21-002` |
 | `SWR21-002` | `STR21-003` |
-| `SWR21-003` | `STR21-004` |
-| `SWR21-004` | `STR21-005`, `STR21-006` |
-| `SWR21-005` | `STR21-007`, `STR21-008` |
-| `SWR21-006` | `STR21-009` |
-| `SWR21-007` | `STR21-010` |
-| `SWR21-008` | `STR21-011` |
-| `SWR21-009` | `STR21-012`, `STR21-013` |
-| `SWR21-010` | `STR21-014`, `STR21-015` |
-| `SWR21-011` | `STR21-016` |
-| `SWR21-012` | `STR21-017`, `STR21-018` |
-| `SWR21-013` | `STR21-019`, `STR21-020`, `STR21-021` |
-| `SWR21-014` | `STR21-022`, `STR21-023`, `STR21-024` |
-| `SWR21-015` | `STR21-025`, `STR21-026`, `STR21-027` |
-| `SWR21-016` | `STR21-028`, `STR21-029` |
+| `SWR21-003` | `STR21-004`, `STR21-070` |
+| `SWR21-004` | `STR21-005`, `STR21-006`, `STR21-071` |
+| `SWR21-005` | `STR21-007`, `STR21-008`, `STR21-058`, `STR21-072` |
+| `SWR21-006` | `STR21-009`, `STR21-073` |
+| `SWR21-007` | `STR21-010`, `STR21-074` |
+| `SWR21-008` | `STR21-011`, `STR21-075` |
+| `SWR21-009` | `STR21-012`, `STR21-013`, `STR21-067`, `STR21-076` |
+| `SWR21-010` | `STR21-014`, `STR21-015`, `STR21-077` |
+| `SWR21-011` | `STR21-016`, `STR21-078`, `STR21-080` |
+| `SWR21-012` | `STR21-017`, `STR21-018`, `STR21-079` |
+| `SWR21-013` | `STR21-019`～`STR21-021`, `STR21-060`, `STR21-061`, `STR21-080`～`STR21-082` |
+| `SWR21-014` | `STR21-022`～`STR21-024`, `STR21-090` |
+| `SWR21-015` | `STR21-025`～`STR21-027`, `STR21-062`, `STR21-063` |
+| `SWR21-016` | `STR21-028`, `STR21-029`, `STR21-064`, `STR21-065` |
 | `SWR21-017` | `STR21-030`～`STR21-034` |
-| `SWR21-018` | `STR21-035`, `STR21-036`, `STR21-037` |
-| `SWR21-019` | `STR21-038`, `STR21-039` |
-| `SWR21-020` | `STR21-040`～`STR21-043` |
-| `SWR21-021` | `STR21-044` |
-| `SWR21-022` | `STR21-045`, `STR21-046` |
+| `SWR21-018` | `STR21-035`～`STR21-037`, `STR21-066`, `STR21-084`, `STR21-085` |
+| `SWR21-019` | `STR21-038`, `STR21-039`, `STR21-086` |
+| `SWR21-020` | `STR21-040`～`STR21-043`, `STR21-059`, `STR21-068`, `STR21-082`, `STR21-083` |
+| `SWR21-021` | `STR21-044`, `STR21-081`, `STR21-087` |
+| `SWR21-022` | `STR21-045`, `STR21-046`, `STR21-088` |
 | `SWR21-023` | `STR21-047`, `STR21-048` |
-| `SWR21-024` | `STR21-049`～`STR21-051` |
-| `SWR21-025` | `STR21-052`～`STR21-057` |
+| `SWR21-024` | `STR21-049`～`STR21-051`, `STR21-072`, `STR21-089` |
+| `SWR21-025` | `STR21-052`～`STR21-057`, `STR21-069` |
 
 ---
 
@@ -128,8 +161,9 @@
 1. **命题 A（正向全覆盖）**：`{SWR21-001..025}` 中每一条都被 ≥1 条 `STR` 的 `source_swr` 覆盖；文档定义集合 == 矩阵覆盖集合。
 2. **命题 B（测试需求无孤儿）**：每条 `STR` 溯源 ≥1 条已定义的 `SWR`；无幽灵 `SWR` 引用。
 3. **命题 C（证据实在性）**：每条 `STR` 引用的每个证据路径都在仓库中真实存在（`is_file` 断言），且位于 `tests/` 或 `tools/` 之下——**测试需求永远指向可运行的测试，不指向叙述**。
+4. **命题 D（文档与 JSON 同源）**：§2 每行的溯源 SWR、层、状态与证据文件名，§3 正向矩阵，以及下方计数句，均与 JSON 一致。
 
-当前状态（2026-11-29 STR 闭合批后，JSON `status` 字段实测口径）：**57/57 条 STR 编号连续且唯一；25/25 条 SWR 全覆盖**；`EVIDENCED` 55 条、`PARTIAL` 2 条、`GAP` 0 条。
+当前状态（JSON `status` 字段实测口径）：**90/90 条 STR 编号连续且唯一；25/25 条 SWR 全覆盖**；`EVIDENCED` 88 条、`PARTIAL` 2 条、`GAP` 0 条。`STR21-058`～`STR21-069` 为设计评审修复批新增：G2-2、第二意见策略与桶 3 默认额度、多代发布、生产适配器只读参数与 AIMD、热切护栏与共享 UID 披露、溢出覆盖诚实、尾组再平衡与窗口上限、`--adjudicate` 先校验后迁移，以及设计文档一致性守卫。`STR21-070`～`STR21-090` 为残余缺口清理批新增：源码事件登记与 schema 注解双源一致、门禁 G4 输入去硬编码、硬链接前写位校验、控制字符路径排除、工具版本记录、C++→C 接口信号、11×11 状态机穷举、resume 短锁、两轮修复计数、桶 2→桶 3 让渡、S4 子额度、第二意见上限与 driver 同模型缺口、dict 形式例外上报、诱骗注释证伪、同指纹异来源双验、OS 自探针、框架扩展包、卡片顺序与报告体积预算，以及隔离探针不豁免安全确认；每条所引测试均做过变异检验（还原修复即失败）。
 
 原 2 条 GAP（`STR21-024` 仿真宿主检出、`STR21-033` SKILL.md 机读守卫）与 10 条 PARTIAL 中可闭合的 8 条已在同日闭合批补齐测试（其中 `STR21-002`/`STR21-013`/`STR21-046`/`STR21-051` 连带补齐生产接线：死契约校验点、跨语言合包、泄漏归零工具、S6 两指标）；剩余 `PARTIAL` 2 条均为**外部条件未满足**，按诚实性红线保持待实测：
 
@@ -143,4 +177,4 @@
 - **`SWR` 验收列修订**：先改上游 → 同批拆解/修订对应 `STR`（JSON）→ 重跑 CI。
 - **新增测试资产**：若其覆盖了某 `PARTIAL`/`GAP` 条目 → 更新该 `STR` 的 `evidence` 与 `status`，`gap_reason` 清空须附测试通过的证据说明。
 - **状态翻转纪律**：`EVIDENCED` 只能由"所引测试在全量套件中真实运行且通过"支撑；外部条件型 `PARTIAL`（055/056）在凭据/语料具备前**禁止**翻转为 `EVIDENCED`（诚实性红线：mock 不计真实宿主通过）。
-- **与代码侧联动**：`STR` 的 `gap_reason` 与 REQUIREMENTS_TRACEABILITY_V2_1.json 的 `residual_gap` 同源对应（代码缺口 ↔ 测试缺口成对出现、成对消除）。
+- **与代码侧联动**：`STR` 只为 `SWR` 验收列已规定的要点提供测试证据；REQUIREMENTS_TRACEABILITY_V2_1.json 的 `residual_gap` 记录 SDR 层面尚未实现或仅部分实现的范围（例如 `SDR21-012` 的真实宿主成本/窗口/子代理遥测字段、`SDR21-029` 的 in-session 异构第二意见）。两者**不一一对应**：残余缺口在未写入 `SWR` 验收列前不产生 `STR`；一旦写入，须同批新增或修订 `STR`，并按实测状态标注 `EVIDENCED`/`PARTIAL`/`GAP`。

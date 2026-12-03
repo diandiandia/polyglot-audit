@@ -89,6 +89,41 @@ class TestV21SnapshotIsolationAndSharing(unittest.TestCase):
         with self.assertRaises(SnapshotDriftError):
             m2.verify(self.run2 / "snapshot")
 
+    def test_mount_shared_verifies_source_write_bits_before_linking(self):
+        """SDR21-006: write-bit verification precedes os.link; failure never yields a hardlink."""
+        collector = Collector()
+        collector.freeze(self.target, {}, self.run1 / "snapshot", is_excluded_fn=ExclusionRules().evaluate)
+        calls = []
+        real_verify = Collector._lock_and_verify_readonly
+        real_link = Collector._hardlink_tree
+
+        def tracking_verify(manifest, root):
+            calls.append(("verify", Path(root).name))
+            return real_verify(manifest, root)
+
+        def tracking_link(manifest, src, dst):
+            calls.append(("link", Path(src).name))
+            return real_link(manifest, src, dst)
+
+        with mock.patch.object(Collector, "_lock_and_verify_readonly", staticmethod(tracking_verify)), \
+                mock.patch.object(Collector, "_hardlink_tree", staticmethod(tracking_link)):
+            m = collector.mount_shared(self.run1, self.run2, mode="hardlink", euid_override=1000)
+        self.assertEqual(m.mount_info["mode"], "hardlink")
+        self.assertEqual(calls[:2], [("verify", "snapshot"), ("link", "snapshot")])
+
+        run3 = self.tmp / "run3"
+        run3.mkdir()
+        linked = []
+        with mock.patch.object(Collector, "_lock_and_verify_readonly", staticmethod(lambda m, r: False)), \
+                mock.patch.object(Collector, "_hardlink_tree", staticmethod(lambda *a: linked.append(a) or True)):
+            with self.assertRaises(SnapshotDriftError):
+                collector.mount_shared(self.run1, run3, mode="hardlink", euid_override=1000)
+            m_auto = collector.mount_shared(
+                self.run1, run3, mode="auto", euid_override=1000, reflink_fn=lambda s, d: False
+            )
+        self.assertEqual(linked, [])
+        self.assertEqual(m_auto.mount_info["mode"], "copy")
+
     def test_enospc_aborts_cleanly_and_cleans_temp_dir(self):
         collector = SnapshotCollector(self.target, self.run1 / "snapshot")
         with mock.patch.object(
@@ -158,6 +193,22 @@ class TestV21InventoryAndPlanning(unittest.TestCase):
         self.assertEqual(plat["languages"]["kotlin"]["platform_base"], "platform_unknown")
         self.assertEqual(plat["languages"]["cpp"]["base_languages"], [])
 
+        # SDR21-023: a plain .c/.h file next to C++ is not a C-interface signal ...
+        (snap / "util.c").write_text("int util(void) { return 0; }\n", encoding="utf-8")
+        (snap / "util.h").write_text("int util(void);\n", encoding="utf-8")
+        c_files = [
+            {"path": "util.c", "sha256": "6" * 64, "bytes": 30, "line_count": 1, "encoding": "utf-8", "component": "native", "language": "c"},
+            {"path": "util.h", "sha256": "7" * 64, "bytes": 16, "line_count": 1, "encoding": "utf-8", "component": "native", "language": "c"},
+        ]
+        mixed = dict(manifest, files=manifest["files"] + c_files)
+        plat_mixed = LanguageResolver().resolve(mixed, snapshot_root=snap)
+        self.assertEqual(plat_mixed["languages"]["cpp"]["base_languages"], [])
+        self.assertFalse(plat_mixed["has_c_interface_signals"])
+        # ... but an extern "C" boundary in a shared header is.
+        (snap / "util.h").write_text('extern "C" int util(void);\n', encoding="utf-8")
+        plat_ffi = LanguageResolver().resolve(mixed, snapshot_root=snap)
+        self.assertEqual(plat_ffi["languages"]["cpp"]["base_languages"], ["c"])
+
         # AST exact provider builds call graph edge main.py -> lib.py
         ast_prov = AstPythonSyntaxProvider(snap)
         ast_units = ast_prov.units(manifest)
@@ -212,6 +263,51 @@ class TestV21InventoryAndPlanning(unittest.TestCase):
         rec = reconcile(manifest, units=plan["units"] + [cont_unit])
         self.assertEqual(rec["original_unit_count"], len(plan["units"]))
         self.assertEqual(rec["continuation_unit_count"], 1)
+
+    def test_sweep_rebalances_sub20k_tail_and_marks_unliftable_residual(self):
+        from auditkit.inventory.slicer import UnitPlanner
+
+        def _u(uid, lang, tokens, prio):
+            return {
+                "schema_version": "2.1", "unit_id": uid, "snapshot_id": "snp-sweep", "component": "c",
+                "language": lang, "ranges": [{"path": f"{uid}.{lang}", "line_start": 1, "line_end": 10}],
+                "risk_factors": ["Tier: T2"], "tier": "T2", "disposition": "deep_audit",
+                "fidelity": "heuristic_regex", "estimated_tokens": tokens, "surface_class": "unknown",
+                "batch_kind": "standard", "source_units": [uid], "overlap_lines": 0, "symbol_outline": [],
+                "priority_score": prio,
+            }
+
+        planner = UnitPlanner("snp-sweep", "exhaustive")  # unknown window -> 35k hard cap
+        floor_note = "granularity floor"
+        # Greedy alone packs [15k, 15k] + tail [8k, 6k] (14k < 20k); 44k total splits into 23k / 21k.
+        frags = [_u("a", "py", 15_000, 4.0), _u("b", "go", 15_000, 3.0),
+                 _u("c", "js", 8_000, 2.0), _u("d", "rb", 6_000, 1.0)]
+        packs = planner._sweep_under_threshold(frags, batch_kind="sub20k_merged")
+        self.assertEqual(sorted(p["estimated_tokens"] for p in packs), [21_000, 23_000])
+        self.assertEqual(sorted(s for p in packs for s in p["source_units"]), ["a", "b", "c", "d"])
+        self.assertFalse(any(floor_note in rf for p in packs for rf in p["risk_factors"]))
+
+        # A whole plan scope below 20k cannot reach the floor: one pack, explicitly marked.
+        tiny = planner._sweep_under_threshold(
+            [_u("e", "py", 3_000, 2.0), _u("f", "go", 2_000, 1.0)], batch_kind="sub20k_merged"
+        )
+        self.assertEqual(len(tiny), 1)
+        self.assertEqual(tiny[0]["estimated_tokens"], 5_000)
+        self.assertTrue(any(floor_note in rf for rf in tiny[0]["risk_factors"]))
+        self.assertEqual(validate(tiny[0], load_schema("unit")), [])
+
+    def test_known_window_caps_units_and_small_window_fails_closed(self):
+        from auditkit.contracts.errors import InvalidInputError
+
+        manifest = Manifest("snp-win", [], [])
+        for window, cap in ((100_000, 20_000), (200_000, 40_000), (1_000_000, 50_000)):
+            with self.subTest(window=window):
+                plan = plan_run(manifest, probe_caps={}, knowledge=None, strategy="tiered",
+                                context_window_tokens=window)
+                self.assertEqual((plan["hard_cap_tokens"], plan["context_window_status"]), (cap, "known"))
+        # window x 20% = 19,999 < the 20k unit floor: refused, never planned into micro-units.
+        with self.assertRaises(InvalidInputError):
+            plan_run(manifest, probe_caps={}, knowledge=None, strategy="tiered", context_window_tokens=99_999)
 
 
 if __name__ == "__main__":

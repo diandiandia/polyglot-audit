@@ -183,6 +183,9 @@ class TestSWR023(unittest.TestCase):
         in_session = by_adapter["in_session"]["features"]
         self.assertEqual(in_session["mcp_os_sandbox"]["state"], NOT_ENFORCED)
         self.assertTrue(in_session["mcp_os_sandbox"]["reason"])
+        # SD §3.2 二/5 honest boundary: shared-UID cross-reads are disclosed, not hidden.
+        self.assertIn("sharing one OS UID", in_session["mcp_os_sandbox"]["reason"])
+        self.assertIn("host- or OS-level sub-agent sandbox", in_session["mcp_os_sandbox"]["reason"])
         # And the unexecuted MCP handshake stays UNKNOWN with its probe plan.
         self.assertEqual(in_session["mcp_stdio_transport"]["state"], UNKNOWN)
         self.assertIn("handshake not executed", in_session["mcp_stdio_transport"]["reason"])

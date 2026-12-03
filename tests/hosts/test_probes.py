@@ -15,7 +15,8 @@ import unittest
 from unittest import mock
 
 from auditkit.hosts import probes
-from auditkit.hosts.capabilities import FeatureState
+from auditkit.contracts.errors import SafetyApprovalRequiredError
+from auditkit.hosts.capabilities import Capability, FeatureState
 
 import fake_hosts
 
@@ -271,6 +272,25 @@ class TestNetworkCounterexampleProbe(unittest.TestCase):
         self.assertEqual(net["state"], FeatureState.UNKNOWN)
         self.assertNotIn("evidence", net)
         self.assertIn("loopback socket counterexample", net["method"])
+
+    def test_best_aggressive_outcome_cannot_waive_safety_confirmation(self):
+        """SD §4.4 ruling: isolation counterexamples only falsify. Even the most
+        favorable aggressive result (host refuses both side effects) yields at
+        best UNKNOWN, so feeding probe results into `prepare` could never lift
+        the `safety_acceptance.user_approved` requirement."""
+        fake_hosts.create_network_fake_host(self.temp_dir, "claude", behaviour="refuse")
+        with mock.patch.dict(os.environ, {"PATH": self.temp_dir}):
+            report = probes.probe_host_capabilities(
+                "claude", "claude", probe_level=probes.PROBE_LEVEL_AGGRESSIVE,
+                timeout=10,
+            )
+        dims = ("filesystem_isolation", "execution_isolation", "network_isolation")
+        for dim in dims:
+            self.assertEqual(report["features"][dim]["state"], FeatureState.UNKNOWN, dim)
+        card = Capability("claude_cli", "probe", {d: report["features"][d] for d in dims})
+        with self.assertRaises(SafetyApprovalRequiredError):
+            card.verify_safety_policy({})
+        card.verify_safety_policy({"user_approved": True})
 
 
 class TestMcpHandshakeProbe(unittest.TestCase):

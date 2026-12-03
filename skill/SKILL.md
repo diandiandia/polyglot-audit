@@ -30,13 +30,13 @@ Entry point: `python3 -I skill/scripts/audit.py <subcommand> [--format json|huma
 |---|---|
 | `guide` | Read-only security Q&A; asks one clarification question on ambiguous queries. |
 | `doctor` | Non-destructive capability probe (`enforced` / `mitigated` / `unknown`); declares MCP non-sandbox. |
-| `prepare` | Validates roots, freezes/mounts snapshot (`--snapshot-from`), plans S0 index & units, seeds 3 buckets, checks `G0`. Optional `--link-prior-run`, `--enable-s4`. |
+| `prepare` | Validates roots, freezes/mounts snapshot (`--snapshot-from`), plans S0 index & units, seeds 3 buckets, checks `G0`. Optional `--link-prior-run`, `--enable-s4`, repeatable `--framework-pack <dir>` (pack outside the target). |
 | `run` | Acquires `long` lock (`--host claude\|codex`) and runs AIMD dispatch + `control/` inbox; `--host session` activates `in_session` mode without spinning. |
 | `next` | Short-lock atomic per-bucket claim (`Verify > Hunt`), writes `0600 claim.json` + packet; token omitted from stdout DTO. |
 | `submit` | Single-transaction validation (`--attempt <id> <file\|->`, `--dry-run`), server SHA-256 recomputation, coverage & usage commit. |
 | `status` | Lock-free read-only projection of state, dual-denominator coverage, 3 buckets, and `unknown` capabilities. |
 | `pause` | Zero-hold pause: deposits into `control/` inbox if a `long` lock is active; otherwise transitions to `paused` and reports in-flight leases. |
-| `resume` | Verifies version, artifacts, and snapshot hash; `--salvage` replays events from `corrupt`; `--top-up <bucket>=<N>` expands budget (inbox-capable, keeps `paused`). |
+| `resume` | Verifies version, artifacts, and snapshot hash; `--salvage` replays events from `corrupt`; `--top-up <bucket>=<N>` expands budget; `--cede-verify <N>` cedes idle tail bucket-2 quota to bucket 3 (both inbox-capable, keep `paused`). |
 | `finalize` | Short-lock staged `G1/G2 -> B1/B2 -> G3/G4` atomic multi-generation publish; optional `--adjudicate <path>` for `E1 -> E2` external adjudication. |
 | `report` | Lock-free read of latest complete generation; supports `--export sarif\|csv\|portable\|chains`. |
 | `mcp` | Stdio JSON-RPC 2.0 server exposing `next`, `submit`, `status`, and strict `artifact_id`-only `read_artifact`. |

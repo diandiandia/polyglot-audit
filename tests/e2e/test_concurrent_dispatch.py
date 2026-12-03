@@ -628,7 +628,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         prep = self._prepared(config)
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
 
-        real_submit = AuditAppService.submit
+        real_submit = AuditAppService._submit_impl
         state = {"crashed": False}
 
         def submit_crashing_once(self, *args, **kwargs):
@@ -640,7 +640,7 @@ class TestConcurrentDispatch(unittest.TestCase):
         def execute_fn(claim):
             return self._worker_result(claim), _usage_for(claim)
 
-        with mock.patch.object(AuditAppService, "submit", submit_crashing_once):
+        with mock.patch.object(AuditAppService, "_submit_impl", submit_crashing_once):
             summary = self.app.run_dispatch_loop(
                 run_id, run_dir, execute_fn,
                 adapter=_FakeAdapter(), controller=ConcurrencyController(initial=1),

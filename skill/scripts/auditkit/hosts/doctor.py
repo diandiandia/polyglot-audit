@@ -106,7 +106,12 @@ class Doctor:
             "mcp_os_sandbox": make_feature(
                 FeatureState.MITIGATED,
                 method="protocol review",
-                reason="MCP protocol is a transport adapter, NOT an OS sandbox; read_artifact restricted to published IDs",
+                reason=(
+                    "MCP protocol is a transport adapter, NOT an OS sandbox; read_artifact restricted to published IDs. "
+                    "Concurrent sub-agents sharing one OS UID and the unauthenticated stdio MCP pipe can read each "
+                    "other's files; the application layer cannot prevent this -- isolation requires a host- or "
+                    "OS-level sub-agent sandbox (SD §3.2 二/5)"
+                ),
             ),
             "hard_token_budget": make_feature(
                 FeatureState.UNKNOWN,

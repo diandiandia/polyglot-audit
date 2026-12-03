@@ -5,6 +5,7 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.6 and SWR21-015:
 - Supports candidate CLI flags (`-p/--print`, `--output-format json|stream-json`, `--json-schema`,
   `--tools`, `--permission-mode`, `--setting-sources user`, `--add-dir`, `--resume`,
   `--max-budget-usd`, `--model`, `--effort`).
+- Read-only by default: `--tools Read,Grep,Glob` and explicit `--permission-mode dontAsk`.
 - Closes stdin dedicated pipe cleanly after writing prompt (never inherits runner stdin).
 - Runs inside isolated empty `cwd` (never target root) to avoid loading target configs.
 - Transport-only fence/prose stripping (zero semantic repair; bad JSON raises `category=format`).
@@ -63,6 +64,12 @@ def _extract_transport_json(text: str) -> Dict[str, Any]:
         raise
 
 
+READ_ONLY_TOOLS = "Read,Grep,Glob"
+# Explicit headless permission mode (2026-11 counterexample #2): anything that
+# would prompt is denied, so only the non-prompting read-only tools above run.
+HEADLESS_PERMISSION_MODE = "dontAsk"
+
+
 class ClaudeDriverAdapter:
     """Invokes Claude CLI cleanly as a headless read-only worker."""
 
@@ -78,9 +85,9 @@ class ClaudeDriverAdapter:
         rate_backoff_max: float = 120.0,
         *,
         output_format: str = "json",
-        permission_mode: Optional[str] = None,
+        permission_mode: Optional[str] = HEADLESS_PERMISSION_MODE,
         setting_sources: Optional[str] = "user",
-        tools: Optional[str] = None,
+        tools: Optional[str] = READ_ONLY_TOOLS,
         add_dir: Optional[str] = None,
         model: Optional[str] = None,
         effort: Optional[str] = None,

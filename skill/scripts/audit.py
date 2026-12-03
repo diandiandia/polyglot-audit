@@ -306,6 +306,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--snapshot-from", default=None, help="Reuse read-only frozen snapshot from prior run directory")
     p_prep.add_argument("--link-prior-run", default=None, help="Link prior run directory for differential comparison")
     p_prep.add_argument("--enable-s4", action="store_true", default=False, help="Enable optional OS-sandboxed S4 dynamic proof")
+    p_prep.add_argument(
+        "--framework-pack",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Mount an optional third-party framework knowledge extension pack (repeatable; adds to config.framework_packs)",
+    )
     p_prep.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_prep)
 
@@ -372,6 +379,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--run-dir", required=True, help="Run directory")
     p_res.add_argument("--salvage", action="store_true", default=False, help="Rebuild corrupt ledger via event replay")
     p_res.add_argument("--top-up", default=None, help="Add quota to a bucket without changing state (<bucket>=<N>)")
+    p_res.add_argument(
+        "--cede-verify",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Explicitly cede N idle tail bucket-2 (Verify) units to bucket 3; refused while Hunt/Verify work is pending",
+    )
     p_res.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_res)
 
@@ -443,6 +457,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 raise InvalidInputError(f"Invalid JSON in RunConfig '{args.config}': {exc}") from exc
             if args.enable_s4:
                 cfg["enable_s4"] = True
+            if args.framework_pack:
+                cfg["framework_packs"] = list(cfg.get("framework_packs") or []) + list(args.framework_pack)
             res = app.prepare(
                 args.target,
                 args.run_dir,
@@ -514,6 +530,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 run_dir=args.run_dir,
                 salvage=args.salvage,
                 top_up=args.top_up,
+                cede_verify=args.cede_verify,
             )
             emit_result(res, args.format, args.subcommand)
             return 0

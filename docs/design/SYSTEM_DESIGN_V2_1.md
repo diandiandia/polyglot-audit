@@ -4,7 +4,7 @@
 > - **系统代号**：`polyglot-audit`（通用多语言静态源码安全审计 Skill）
 > - **文档地位**：单一权威系统设计基线（整合 v2.0 及其全部 35 项演进优化，按“问题与边界 → 顶层架构 → 核心组件与权衡 → 瓶颈、扩展与风险”四步组织；**取代并归档早期 [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md)、[SYSTEM_DESIGN_V2.md](SYSTEM_DESIGN_V2.md) 与 [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)**）。
 > - **阅读导航**：
->   - 想在 5 分钟内看懂“系统解决什么问题、边界在哪、怎么做取舍”：读 **第 1～2 章**；
+>   - 想在约 10 分钟内看懂“系统解决什么问题、边界在哪、怎么做取舍”：读 **第 1～2 章**；
 >   - 想理解核心模块机制、协议 API、数据读写与状态持久化：读 **第 3 章**；
 >   - 想评估系统极限、扩展路径、风险应对与验收标准：读 **第 4 章**。
 > - **安全约定**：本文不包含任何真实被审计项目的名称、路径、标识符或结论，文中示例路径与符号均为虚构。
@@ -72,7 +72,7 @@ sequenceDiagram
 #### 一、 不可逾越的硬性约束（Hard Constraints）
 1. **依赖约束**：工具包核心完全由 **Python 3 标准库实现（零第三方 Python 包依赖）**，保证受限离线容器开箱即用。
 2. **宿主不假定约束**：不能假设宿主 CLI 一定强制结构化输出、一定支持硬 token 上限、一定暴露完整工具调用日志；一切未经 `doctor` 实测确认的能力一律标为 `unknown` 并由自身协议兜底。
-3. **机制复杂度红线**：CLI 核心子命令 **≤ 12 个**；持久化领域事件枚举 **≤ 16 个**；顶层权威 Schema **≤ 8 份**；协调侧 `SKILL.md` 入口文本 **≤ 200 行 / 12 KB**；单个模型任务最低有效工作粒度 **≥ 20k token**（消除高固定开销微任务）。
+3. **机制复杂度红线**：CLI 核心子命令 ≤ 12 个；持久化领域事件枚举 ≤ 16 个；顶层权威 Schema ≤ 8 份；协调侧 `SKILL.md` 入口文本 ≤ 200 行 / 12 KB；单个模型任务最低有效工作粒度 ≥ 20k token（消除高固定开销微任务；适用于 Hunt 深审包、`T3` 批量分诊包与批量连接簇，适用范围、豁免项与残余留痕见 §3.3 一/3）。
 
 #### 二、 核心服务等级指标与工程目标（SLI / SLO）
 下表指标在自审阶段自动核算；**任何依赖外部遥测而不可得的数据必须记录 `null` 并写明原因，严禁以 `0` 填充**：
@@ -84,8 +84,9 @@ sequenceDiagram
 | **输出稀疏度** | 无发现单元的 Worker 单次输出体积；模型撰写收尾材料 | **≤ 1 KB / 次；收尾为 0** | 全部报告与对账由程序机械派生；`REPORT.md` 发现总表置第一屏，逐路径明细入附属文件 |
 | **验证扇出度** | 每条候选触发的后续验证任务均值 | **≤ 1.3** | 依赖邻域合批与机械预检控制扇出 |
 | **遥测完整度** | 带真实 token 用量记录的任务比例 | `driver` **100%**；`in-session` 缺则 `null` | 禁止由 Worker 自报用量 |
-| **上下文甜点区** | Hunt 单任务目标源码容量与硬上限 | **25k～40k**（默认 35k），上限 **clamp(窗口×20%, 20k, 50k)**——20k 粒度下限优先于窗口比例，`窗×20% < 20k` 的小窗口宿主 fail-closed 拒审 | 避免长上下文注意力衰减与 `sub-20k` 微任务税 |
+| **上下文甜点区** | Hunt 单任务目标源码容量与硬上限 | **25k～40k**（默认 35k），硬上限 **`min(窗口×20%, 50k)`**；`窗口×20% < 20k` 的小窗口宿主 fail-closed 拒审（20k 粒度下限优先于窗口比例，不向上抬升） | 避免长上下文注意力衰减与 `sub-20k` 微任务税 |
 | **恢复一致性** | 进程崩溃、限流熔断或迟到提交后的数据错乱与任务误隔离 | **零静默数据覆盖，熔断零误隔离** | 单事务原子落账 + 熔断只暂停不丢任务 |
+| **容量与成本（仅记录）** | `total_tokens`、`tokens_per_kloc`、`tasks_per_kloc`、`tasks_per_finding`、`cache_hits`、重试/隔离损失 | **不设 SLO**（宿主计费口径与模型单价各异，只做跨 Run 对比基线） | 由 `reporting/cost.py` 写入 `report/COST.md`；遥测不可得记 `null` 并注原因 |
 
 #### 三、 核心架构特性取舍（Architecture Trade-offs，CAP 视角）
 
@@ -97,11 +98,34 @@ sequenceDiagram
 | **Simplicity vs. Engine Symmetry** | 采用**非对称双引擎**：`driver` 无墙钟租约、单写者集中入库；仅 `in-session` 保留 `attempt` 级短租约 | 放弃了“运行中途不暂停直接无缝热切换引擎”的对称灵活性 | 前代为了少数协同场景给全部单写者任务挂租约与手写协调状态，70% 代码都在维护状态机自身；主路径减负收益巨大 |
 | **Fidelity vs. Pure Zero-Dependency** | 保持标准库底座同时引入**三档保真 `SyntaxIndexProvider`**（内置 `ast` → 受控探测外部工具 → 启发式正则） | 放弃了“同一仓库在不同宿主机环境上永远产出完全一致的切片行号”的绝对环境无感性（通过元数据披露解决） | 纯正则无法看清跨文件调用拓扑，会逼出大量低效微连接任务；渐进提升静态保真度是提升真仓召回与省 token 的核心杠杆 |
 
+#### 四、 关键决策记录（ADR 摘要）
+
+| 决策 | 被否决的备选 | 选择依据 | 回看触发条件 |
+|---|---|---|---|
+| 单 SQLite WAL 事件账本 + 投影视图 | JSON 文件状态 / 外部数据库 / 模型会话自协调 | 标准库内置；`BEGIN IMMEDIATE` 单事务覆盖“done + 覆盖 + 下游入队”；崩溃可凭事件重放 | 需要跨主机并发调度（当前为非目标，§1.3） |
+| Python 标准库零依赖 | 内置 tree-sitter / 第三方 SAST 引擎 | 受限离线容器开箱即用；外部工具改为 `probes.json` 受控可选增强 | 某语言长期停留 `heuristic_regex` 且召回不达标 |
+| 非对称双引擎 | 对称租约引擎 | 主路径单写者无需租约，见上表 | 宿主普遍提供稳定无头 CLI 后可收敛为单引擎 |
+| 报告 100% 程序机械渲染 | 模型撰写报告 | 可黄金比对、与账本同代对账（`G3`）、零模型撰写成本 | — |
+| `tasks` 维度三桶硬预算 | token 维度硬预算 | 多数宿主不提供可强制的单次 token 上限（§1.4 一/2），token 仅作软告警 | 宿主提供可强制的 token 上限 |
+| 8 份顶层 Schema + 3 份注册表 | 每对象一份 Schema（v1 的 22 份） | 一处定义、同源派生，消灭不运行校验的死契约 | 新对象无法纳入既有 `$defs` |
+
 ### 1.5 核心假设与外部依赖
 
-1. **宿主能力边界**：假设宿主至少支持“只读文件访问”与某种形式的结构化文本输出；当宿主不提供 OS 级写入/执行/网络强制沙箱（能力矩阵为 `unknown` / `mitigated`）时，系统必须阻断无授权运行并要求操作者知情确认。
+1. **宿主能力边界**：假设宿主至少支持“只读文件访问”与某种形式的结构化文本输出；文件写入、命令执行、网络三维中**任一维非 `enforced`（`unknown` 或 `mitigated`）**时，`prepare` 要求 `RunConfig.safety_acceptance.user_approved = true` 的操作者知情确认，否则以 `SafetyApprovalRequiredError` 拒绝建 Run（当前 `prepare` 按保守默认能力卡判定：写入/执行 `mitigated`、网络 `unknown`，因此实际总是需要确认）。
 2. **局部文件系统语义**：`events.db` 的事务一致性依赖本地文件系统正常的 POSIX `flock` 与原子 `rename` 语义；网络文件系统（NFS/SMB）明确列为不受支持的运行目录位置。
 3. **冻结期稳定性前提**：系统假设 `S0` 短暂的文件采集复查窗口内底层操作系统或用户未在毫秒内改写并回滚原文件元数据；采集复查发现漂移即中止准备。
+4. **模型侧假设**：Worker 模型能按下发的 `output_contract` 产出可解析 JSON（不合格即拒收重排，不做语义修补）；Hunter 与 Verifier 可能是同一模型，故同源误判靠独立 attempt、强锚点与第二意见缓解而非消除；**系统无法检测宿主实际调度的是否为异构模型**——`heterogeneous` 只是路由指示，单模型环境应配置 `reverse_challenge`；token 用量以宿主上报为准，Worker 自报不计。
+
+**兼容性矩阵**（未列版本一律视为未验证，宿主 CLI 升级须重过 `doctor`）：
+
+| 依赖 | 要求 / 本基线验证情况 | 不满足时的行为 |
+|---|---|---|
+| Python | 声明 `≥ 3.10`（仅标准库）；本基线测试在 3.14 上执行 | — |
+| OS / 文件系统 | POSIX 本地盘（`fcntl.flock`、同 FS 原子 `rename`）；Windows 与 NFS/SMB 等网络挂载不支持 | 三根校验与快照采集以 `FsUnsupportedError` 拒绝（Windows 缺 `fcntl` 无法启动） |
+| SQLite | Python 内置 `sqlite3`，需 WAL 与 `BEGIN IMMEDIATE` | `doctor` 将 `sqlite_wal` 标记为 `unknown`；账本打开失败即报错退出 |
+| Claude Code | 2.1.332 真实宿主端到端通过 | 其他版本须重测，能力保持 `unknown` |
+| Codex CLI | 参数语法按 `codex-cli 0.167.0` 校验；真实宿主端到端受宿主时延影响，未稳定通过 | 能力保持 `unknown` |
+| 探测工具 | `universal-ctags ≥ 5.9.0`、`javac ≥ 11`、`go ≥ 1.18`（`registry/probes.json` `min_version`） | 降级 `heuristic_regex` 并披露 |
 
 ---
 
@@ -119,7 +143,7 @@ flowchart TB
     end
 
     subgraph L2 ["2. 接入与执行适配层"]
-        CLI["12 个标准 CLI 子命令 (--format json|human)"]
+        CLI["12 个标准 CLI 子命令 (--format json|human；mcp 仅 json)"]
         MCP["MCP stdio 4 工具协议 (next/submit/status/read_artifact)"]
         ENG{"非对称执行引擎"}
         DRV["driver 主引擎 (无租约单进程循环 + AIMD/熔断暂停)"]
@@ -177,6 +201,16 @@ flowchart TB
 | **Finding & Grade** | 经独立 Verify 裁决（`confirmed`/`needs_validation`/`rejected`/`unverified`）的最终记录，绑定严格单调的三档证据等级（`E1` 静态未完整 / `E2` 静态完整独立证实 / `E3` OS 沙箱动态复现） |
 | **Dossier (层 A/B1/B2)** | `<run-dir>/` 内的完整卷宗，按本地原始证据（A）、凭据脱敏后的项目交付报告（B1）、匿名可移植自审导出（B2）严格分级 |
 
+**统一角色表**（全文“操作者/协调者/Worker”等称谓均指下表角色）：
+
+| 角色 | 由谁担任 | 可做 | 不可做 |
+|---|---|---|---|
+| **操作者（Operator）** | 发起审计的人 | 配置 `RunConfig`、确认 `safety_acceptance`、`pause`/`resume --top-up`、`finalize --adjudicate` 授权复核、调整严重度 ±1 档（须记录理由） | 直接改写账本或报告 |
+| **协调者（Coordinator）** | 宿主会话按 `SKILL.md` 执行 | 调用 CLI / MCP 命令；`in-session` 模式下 `next` 领取并委派子 Agent | 自行判定覆盖、定级或撰写报告 |
+| **调度器（Driver）** | `run` 主进程（`AuditService.run_dispatch_loop`） | 唯一写者集中入库、拉起无头 Worker、AIMD 并发、熔断置 `paused`、消费 `control/` | 绕过 `submit` 校验直写 Findings |
+| **Worker：Recon / Hunter / Verifier / Prover** | 无头 CLI 子进程或宿主子 Agent（Recon/Hunt/Verify 提示见 `skill/prompts/`） | 只读审读提示包内容并按 `output_contract` 回执；Verifier 必须是不同于 Hunter 的独立 attempt | 写目标仓或工具目录、自报 token 用量、自判 `E3`（仅 Prover 经 S4 沙箱产出） |
+| **确定性服务（AuditService）** | `auditkit` 程序 | 快照、切分、预算、校验、门禁、机械渲染报告 | 调用模型或修补 Worker 回执语义 |
+
 ---
 
 ## 3. 核心组件设计（Core Components Design）
@@ -188,16 +222,16 @@ flowchart TB
 ### 3.1 安全边界、信任隔离与三档敏感模型
 
 #### 一、 三根物理分离与双定界防注入
-1. **三根路径与信任单向封闭**：**Skill 载荷目录**（运行期只读，**严禁任何从运行结果自动回写 Skill 资产的通道**）、**目标代码目录**（仅 S0 默认不跟随符号链接的流式快照读取，之后彻底脱离接触）与 **运行输出目录 `<run-dir>/`**（必须位于前两者路径树外，唯一可写位置）在 `prepare` 阶段完成规范化解析与防符号链接逃逸校验。
+1. **三根路径与信任单向封闭**：Skill 载荷目录（运行期只读，**严禁任何从运行结果自动回写 Skill 资产的通道**）、目标代码目录（仅 S0 默认不跟随符号链接的流式快照读取，之后彻底脱离接触）与 运行输出目录 `<run-dir>/`（必须位于前两者路径树外，唯一可写位置）在 `prepare` 阶段完成规范化解析与防符号链接逃逸校验。
 2. **不可信输入双定界隔离**：目标仓的源码、注释、文档与 Agent 配置文件，以及 **Hunter 产出的自由文本字段（`note`、`guard_analysis`、`impact_claim` 等）** 均处于同一不可信信任级（防“目标代码 → Hunter 输出 → Verifier 上下文”二段注入）。无头 Worker 以独立任务目录为 `cwd` 启动；代码片段包入 `<untrusted_code>`，上游派生自由文本按 Schema 注解自动包入 `<untrusted_derived>`。同时，面向人类工程师的层 B1 报告保持忠实机械渲染（不采用脆弱的正则去删改可能包含 PoC 指令的漏洞描述，避免破坏证据保真度）。
 
 #### 二、 能力诚实分级矩阵
-`doctor` 在启动审计前探测并产出宿主真实能力状态，**`unknown` 视为未受控，启动前须用户显式接受风险，禁止静默降级**：
+`doctor` 在启动审计前探测并产出宿主真实能力状态，**`unknown` 视为未受控，禁止静默降级**。写入/执行/网络三维中任一维非 `enforced` 时，`prepare` 要求 `RunConfig.safety_acceptance.user_approved = true`，否则以 `SafetyApprovalRequiredError` 拒绝建 Run；报告首页逐维列出非 `enforced` 项警示（`prepare` 按保守默认能力卡判定，不读取 `doctor --probe` 结果——隔离反例探针是单向的，只能判 `not_enforced` 或 `unknown`，无法据以豁免确认，见 §1.5/1、§4.4）：
 
 | 安全维度 | `enforced`（已实证强制） | `mitigated`（应用层缓解） | `unknown`（未验证，默认） |
 |---|---|---|---|
-| **文件写入与路径限制** | OS 沙箱或已验参数将写操作锁死在指定范围 | 仅凭切换 `cwd` 与提示词约束 | 启动前须用户确认接受 |
-| **命令执行与联网** | 沙箱禁止 Shell 执行与网络拨号（经反例探针实证） | 仅在工具白名单隐藏执行/联网工具 | 严禁宣称受控，报告首页警示 |
+| **文件写入与路径限制** | OS 沙箱或已验参数将写操作锁死在指定范围 | 仅凭切换 `cwd` 与提示词约束；须用户确认 | 须用户确认，报告首页警示 |
+| **命令执行与联网** | 沙箱禁止 Shell 执行与网络拨号（经反例探针实证） | 仅在工具白名单隐藏执行/联网工具；须用户确认 | 严禁宣称受控，须用户确认，报告首页警示 |
 | **目标配置防加载** | 已验证无头调用忽略目标仓内置设置/Hook | 仅通过独立工作目录切换规避 | 若隔离开关导致认证失败则拒绝静默退回 |
 | **MCP 定位声明** | **MCP 永远不是安全沙箱**，仅作接口传输约束 | — | 子 Agent 若未剥离宿主读写/执行工具，不得标为只读 |
 
@@ -225,46 +259,47 @@ flowchart TB
 为消除“过期子 Agent 读取已被新代次覆写的 `claim.json` 进而冒名交卷”的并发漏洞，设计遵循以下通信协议：
 1. `next` 在 `BEGIN IMMEDIATE` 事务内分配唯一 `attempt_id` 与递增 `generation`，并将凭证只写一次落盘至 **`tasks/<task_id>/attempts/<attempt_id>/claim.json`**（权限 `0600`，层 A，记录 `attempt_id`、`generation`、`claim_token` 与时限；**绝不覆写旧文件**）。`driver` 主引擎不产生 `claim.json`，`attempt` 上下文由主进程内存独占持有。
 2. `next` 返回的 stdout/MCP 结果只包含 `task_id`、`attempt_id` 与提示包路径（**绝不含 token**）；提示包内指令绑定为 `submit --attempt <attempt_id>`，由 `submit` 进程自行核对对应凭证文件与账本状态。
-3. 一旦超时重派，旧 `<attempt_id>` 在账本中标为 `expired`，新代次生成全新文件。即便迟到的旧子 Agent 自己去读取旧文件，提交时也会确定性触发 `STALE_ATTEMPT` 拒收。
-4. **诚实边界声明**：在多个并发子 Agent 共享同一操作系统 UID 读文件权限且共享无身份鉴权的 stdio MCP 管道时，纯应用层无法阻止同 UID 越权互读，该场景的隔离必须依赖宿主或 OS 级子 Agent 沙箱。
+3. 一旦超时重派，旧 `<attempt_id>` 在账本中标为 `expired`，新代次生成全新文件。即便迟到的旧子 Agent 自己去读取旧文件，提交时也会确定性触发 `STALE_ATTEMPT` 拒收——**拒收依据是账本中 attempt 的状态（`superseded`/`expired`/`failed`）、`generation` 与租约时限，而非 token 本身**。
+4. **`claim_token` 的定位**：账本 `claims` 表只存 token 的 SHA-256；`submit` 未显式传入 token 时从对应 `claim.json` 读取并比对摘要。因此它是“凭证文件 ↔ 账本”一致性绑定，用于拒收错配或篡改的凭证文件，**不是身份鉴权因子**——任何能读该文件的同 UID 进程都能以它提交。
+5. **诚实边界声明**：在多个并发子 Agent 共享同一操作系统 UID 读文件权限且共享无身份鉴权的 stdio MCP 管道时，纯应用层无法阻止同 UID 越权互读，该场景的隔离必须依赖宿主或 OS 级子 Agent 沙箱（`doctor` 以 `mcp_os_sandbox` 能力项显式披露该缺口）。
 
 #### 三、 三级并发锁与控制收件箱（`lock` + `control/`）
 为解决“运行中执行 `pause`/`--top-up` 撞锁”与“双 `run --resume` 交错写账本”的冲突，并发控制分为三级：
 - **锁载体**：`<run-dir>/lock` 使用 OS `flock(LOCK_EX|LOCK_NB)` 并写入 `holder PID + 启动时间 + 持锁类型（long / short）`，加锁前经 `kill(pid, 0)` 自动清理崩溃残留的陈锁。
 - **级 1 · `long` 排他长锁（仅 `run` 调度循环）**：凡遭遇活跃 `long` 锁的 `run`、`resume`、`resume --salvage` 一律非阻塞立即拒启（防止双调度循环损坏状态）；`finalize` 遇长锁同样拒启。
-- **级 2 · `short` 事务短锁（`finalize`/`resume` 无长锁时/`in-session` 的 `next`/`submit`）**：持锁窗口严格对齐 `BEGIN IMMEDIATE` 事务期；遇同级别 `short` 锁时执行与 SQLite `busy_timeout` 对齐的有界短退避重试，避免并发提交出现偶发碰撞拒启。
-- **级 3 · 零持有控制收件箱（`pause` 与 `resume --top-up bucket=N`）**：若存在活跃 `long` 锁，命令**直接向 `<run-dir>/control/` 原子投递控制请求文件并立即返回**，由当前唯一的 `driver` 调度主体在下一个派发 tick 事务内消费执行；若无长锁，则获取 `short` 锁直写账本。只读命令（`status`/`report`/`guide`/`doctor`）永不取锁。**全系统铁律：账本写入永远只发生在当前锁持有者的事务内。**
+- **级 2 · `short` 事务短锁（`finalize`/`resume`〔含 `--salvage`，无长锁时〕/`in-session` 的 `next`/`submit`）**：持锁窗口严格对齐 `BEGIN IMMEDIATE` 事务期；遇同级别 `short` 锁时执行与 SQLite `busy_timeout` 对齐的有界短退避重试，避免并发提交出现偶发碰撞拒启。
+- **级 3 · 零持有控制收件箱（`pause`、`resume --top-up bucket=N` 与 `resume --cede-verify N`）**：若存在活跃 `long` 锁，命令**直接向 `<run-dir>/control/` 原子投递控制请求文件并立即返回**，由当前唯一的 `driver` 调度主体在下一个派发 tick 事务内消费执行；若无长锁，则获取 `short` 锁直写账本。只读命令（`status`/`report`/`guide`/`doctor`）永不取锁。**全系统铁律：账本写入永远只发生在当前锁持有者的事务内。**
 
 #### 四、 宿主适配、传输提取与安全熔断
-1. **标准流封闭与基线参数**：`driver` 拉起的无头进程禁止继承调度器自身交互 `stdin`，大体积提示包经专用写入管道写入后立即关闭 EOF（极小探针绑定 `DEVNULL`）。两宿主候选基线如下（每项须经 `doctor` 实测方可标 `enforced`）：
+1. **标准流封闭与基线参数**：`driver` 拉起的无头进程禁止继承调度器自身交互 `stdin`，大体积提示包经专用写入管道写入后立即关闭 EOF（极小探针绑定 `DEVNULL`）。“只读与目录隔离”行是**适配器默认且每次调用必下发的参数**（`ClaudeDriverAdapter` 默认 `--tools Read,Grep,Glob`、`--permission-mode dontAsk`、`--setting-sources user`；`CodexDriverAdapter` 默认 `--sandbox read-only` 并始终带 `-C`）；其余行为按需参数。参数下发不等于强制生效，能力等级仍须经 `doctor` 实测方可标 `enforced`：
 
-| 能力 | Claude Code 候选参数 | Codex 候选参数 |
+| 能力 | Claude Code 参数 | Codex 参数 |
 |---|---|---|
-| 无头执行与用量输出 | `-p` + `--output-format json` / `stream-json`（采集结果 `usage`/费用/窗口/子 agent 统计） | `codex exec --json`，`-o` 取结果（采集 `turn.completed` `usage`） |
+| 无头执行与用量输出 | `--print` + `--output-format json` / `stream-json`（采集结果 `usage`/费用/窗口/子 agent 统计） | `codex exec --json`，`-o` 取结果（采集 `turn.completed` `usage`） |
 | 结构化输出 | `--json-schema`（下发前剥离 `x-*` 注解键） | `--output-schema`（同左） |
-| 只读与目录隔离 | `--tools "Read,Grep,Glob"`、显式 `--permission-mode`、独立任务 `cwd` + `--setting-sources user` + `--add-dir` | `--sandbox read-only`、`-C` 指向任务目录（目标以绝对路径读取） |
-| 修复与限额 | `--resume <session>`、`--max-budget-usd`、`--model`/`--effort` | `codex exec resume`、driver 超时 + token 统计兜底、`-m`/`-c` |
+| 只读与目录隔离（必选） | `--tools "Read,Grep,Glob"`、`--permission-mode dontAsk`、`--setting-sources user`、独立任务 `cwd`，按需 `--add-dir` | `--sandbox read-only`、`-C` 指向任务目录（目标以绝对路径读取） |
+| 修复与限额（按需） | `--resume <session>`、`--max-budget-usd`、`--model`/`--effort` | `codex exec resume`、driver 超时 + token 统计兜底、`-m`/`-c` |
 
 > **CLI 变更与实测反例约束**：宿主 CLI 版本升级须重过 `doctor` 探针。已知两条本机实测反例作为 `doctor` 反回归夹具长期保留：① 忽略用户级配置的隔离开关会丢失认证；② 用户级默认权限模式在无头环境可能被拒，必须显式指定 `--permission-mode`。
 
-2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`，原会话有界修复或重排）。
+2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`，原会话有界修复或重排：每个 attempt 至多 2 轮修复，第 3 次拒收即判该 attempt 可重试失败、释放额度并重排任务）。
 3. **双流故障分类与温和熔断**：联合解析 `stderr` ∪ `stdout`（认证失败等不可重试，无明确诊断签名的异常退出默认可重试以防误隔离）；限流采取分钟级退避日程并钳制指数上界。触发连续失败熔断时，**调度器将 Run 安全置为 `paused` 并将触达任务重排回队列，绝不级联批量隔离**。
 
 #### 五、 标准 API 面与机制契约注册表
 
-- **12 个核心 CLI 子命令（统一支持 `--format json|human`，凭证仅走 stdin 或 per-attempt 隔离文件，禁经 argv 传递）**：
+- **12 个核心 CLI 子命令（除 `mcp` 外统一支持 `--format json|human`——`mcp` 的 stdout 承载 JSON-RPC 帧，仅接受 `json`；凭证仅走 stdin 或 per-attempt 隔离文件，禁经 argv 传递）**：
 
 | 命令 | 核心职责 | 并发锁与状态副作用 |
 |---|---|---|
 | `guide` | 基于知识库的安全问答（空/过短/无动作词的模糊请求先澄清） | 只读，不创建运行目录 |
 | `doctor` | 探测 Python、静态工具（`registry/probes.json`）、宿主 CLI 与隔离/用量能力 | 只读，不隐式降级 |
-| `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`） | 创建不可变 `run.json` |
+| `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内） | 创建不可变 `run.json` |
 | `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`） | 单写者调度循环 |
 | `next` | `in-session` 批量领取任务（**按桶独立判定**：Hunt 桶 1 触顶不影响桶 2 Verify 照常领取；写不可变 `attempts/<attempt_id>/claim.json`，stdout 不回显 token） | `short` 锁事务领占并直接置 `in_flight` |
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
 | `pause` | 安全暂停派发并报告在途状态 | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
-| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放）；`--top-up bucket=N` 仅追加额度，**不修改 `paused` 等 Run 状态** | 恢复路径遇长锁非阻塞拒启；`--top-up` 走控制请求 |
+| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放）；`--top-up bucket=N` 仅追加额度，`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态** | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
 | `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
 | `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`） | 纯只读，不取锁 |
 | `mcp` | 为 `in-session` 暴露固定四工具（`next`/`submit`/`status`/`read_artifact`）标准 JSON-RPC 服务 | 传输薄封装；`read_artifact` 严格按 `artifact_id` 查 `artifacts` 表读取已发布工件，**严禁按任意相对路径读取未发布文件或 `events.db`** |
@@ -279,7 +314,7 @@ flowchart TB
   7. `finding`（四裁决发现、**规范 `E1/E2/E3` 定义与严格单调转移规则**、`fingerprint` 结构及 `$defs`: `Rating`/`Provenance`/`ProveRecord`）
   8. `dossier_export`（导出契约及 `$defs`: `chain-export.json`/`portable.json`）
   校验器加载时显式放行仅作注解的 `x-*` 键，向宿主 CLI 下发 `--json-schema`/`--output-schema` 前确定性剥离所有 `x-*` 键，**黄金测试断言剥离前后对同一组实例的校验结论一致**。
-- **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **15 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败；**三份注册表文件与对应 CI 校验代码为当前唯一待实现项（承接 v2.0 台账 B-5）**。调整上限时只改注册表与决议，不留“死预算”：
+- **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **15 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败（三份注册表与校验代码已落地：`contracts/registry.py`、`contracts/dag_guard.py`，CI 见 `tests/contracts/test_v21_registry_and_dag.py`）。调整上限时只改注册表与决议，不留“死预算”：
   > **15 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
 
 ---
@@ -300,7 +335,10 @@ flowchart LR
 ```
 
 #### 一、 S0 不可变复用快照与三档静态前端（`SyntaxIndexProvider`）
-1. **快照解耦复用与双分母**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。报表同步列明 **`snapshot_total`（全快照总量）** 与 **`plan_scoped_total`（本 Run 计划范围分母）**。
+1. **快照解耦复用与双分母**：
+   - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
+   - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
+   - **双分母**：报表同步列明 `snapshot_total`（全快照总量）与 `plan_scoped_total`（本 Run 计划范围分母）。**量纲裁决**：同名的两套计量各有固定量纲——`run.json`/`plan` 的 `denominators`、`run_prepared` 事件与 `G0` 以文件数计（`planned_units_original` 等另以单元数计）；`coverage.py` 与 `REPORT.md`/`COVERAGE.md` 的覆盖率以行数计，首屏显式标注 `(lines)`；`G1` 以原始计划单元对账。事件载荷字段不改名，以免破坏重放。
 2. **三档语法与调用邻域索引**：
    - `ast_exact`：Python 直接调用标准库内置 `ast` 提取精确函数/类边界与调用点；
    - `tool_assisted`：严格按 `registry/probes.json` 安全参数档调用可选外部只读工具（`universal-ctags` 明确各语言支持矩阵与最低版本号，强制 `--options=NONE` + `resource_caps` 防选项注入与正则回溯；**能用 ctags 不用编译器，仅当 ctags 缺失对应语言且安全档可执行时才允许调用编译器前端**——如 `javac` 强制 `-proc:none` 并 deny `-processor*`/`-J*`，`go list` 强制 `GOPROXY=off`/`GOSUMDB=off`/`GOTOOLCHAIN=local`/`-mod=readonly -e`，产物限落临时目录；工具包独占构造 argv/env，禁透传；profile 校验不通过即拒执行并诚实降级 `heuristic_regex`），探测到的工具版本与语言支持集写入 `run.json` 能力矩阵；
@@ -308,7 +346,8 @@ flowchart LR
 3. **显式覆盖策略与粒度控制**：
    - **`exhaustive`（全量模式）**：计划范围内 `T1~T4` 全部深度审读，不设提前停机，由预算承担失控刹车；
    - **`tiered`（分层模式）**：`T1/T2` 全量深读，`T3` 强信号邻域按同目录/语言**合批拼装为 ≥20k token 批量分诊单元**（可疑自动提至 `T2`），`T4` 仅清点并在覆盖分母单列未深审部分。
-   - **单元甜点区、合包与大文件切块**：单元目标 **25k～40k** token（默认 35k，硬上限 **`clamp(宿主窗口×20%, 20k, 50k)`**：20k 粒度下限优先于窗口比例，`窗×20% < 20k` 的小窗口宿主 fail-closed 拒审〔2026-11-30 裁决〕；未探明窗口时按 35k 默认并记 `unknown`）；小仓库或零碎文件低于 `20k` 时就近合包至 ≥20k 并在 `unit.schema` 留痕；超限大文件按符号边界切块，**块间重叠约 40 行并附带符号大纲，识别不出符号时退回固定窗口并如实标注 `heuristic_regex` 保真度**；派发序由可解释信号密度、敏感路径角色与攻击面分类（`remote > local > internal`）共同合成，且 **Verify 优先级始终高于 Hunt**；跨语言绑定两侧尽量合入同单元。
+   - **单元甜点区、合包与大文件切块**：单元目标 25k～40k token（默认 35k，硬上限 `min(宿主窗口×20%, 50k)`；`窗口×20% < 20k` 的小窗口宿主 fail-closed 拒审——20k 粒度下限优先于窗口比例，不向上抬升〔2026-11-30 裁决〕；未探明窗口时按 35k 默认并记 `unknown`）；超限大文件按符号边界切块，块间重叠约 40 行并附带符号大纲，识别不出符号时退回固定窗口并如实标注 `heuristic_regex` 保真度；派发序由可解释信号密度、敏感路径角色与攻击面分类（`remote > local > internal`）共同合成，且 **Verify 优先级始终高于 Hunt**；跨语言绑定两侧尽量合入同单元。
+   - **≥20k 粒度下限的适用范围**：约束 Hunt 深审包（零碎文件就近合包）、`T3` 批量分诊包与批量连接簇三类“为摊薄固定开销而合并”的任务；**Recon、Verify、Prove 与 `continuation` 子批不受此下限约束**（其规模由待核查对象决定）。Hunt 合包与 `T3` 分诊包的尾部不足 20k 时先尝试并入前一包（合并后不超硬上限），否则对两包做二分重平衡（仅当两半都落在 `[20k, 硬上限]` 内才采纳）；仍无法达到 20k 的残余（如整个计划范围本身不足 20k 的小仓库）保留为独立单元，并在 `unit.risk_factors` 留痕“低于 20000-token 粒度下限”，不静默放行。连接簇的尾部孤立残余不单独派发，而是并入目标 Sink 的 Verify 包作邻域附件（见 §3.3 三/3）。
 
 #### 二、 平台条件化知识工程（15 语言 + 防过拟合门槛）
 - 沿用 15 种语言名册（`C`、`C++`、`C#`、`Go`、`Java`、`Rust`、`Python`、`JavaScript`、`TypeScript`、`Kotlin`、`Scala`、`PHP`、`Ruby`、`Swift`、`Shell`），取消“新增必替换一条”的机械 10 条淘汰制（改用 `active`/`deprecated` 生命周期），目录外逻辑/业务流问题以 `other:<tag>` 平等入库，第三方框架通过独立可选扩展包挂载。
@@ -324,8 +363,10 @@ flowchart LR
    - 单片段超字符上限时**严禁下发不含 `<untrusted_code>` 的空包或虚报 `context_supplied`**，当即挂起并按冻结行宽贪婪拆为并行有界 `continuation`（触发单单元拆批或环上限诚实记 `packet_overflow`）。
    - 取消强制填报全量阴性 `cleared` 列表（遵守不依赖不可验证自我声明原则）；Worker 回执仅产出强信号处置代码、完整候选、半链（`Frontier`/`SinkProbe`）、辅助定性的 **`cards_cited`** 与未完例外 **`skipped_ranges`（最多按 continuation 同策略自动续查 1 次，走桶 1）** / **`unexamined_categories`（不派生续任务）**，残余一律在 `G1` 阻断 `complete` 并标为 `incomplete(analysis_gap)`。
 3. **S3（批量邻域连线 + Verify 强绑定 + 抗同源复核 + `I×X` 定级）**：
-   - **批量连线与确定性去重**：未配对的 `Frontier`/`SinkProbe` 先基于 S0 全局调用邻域聚簇为 ≥20k token 批量连接单元（末尾少量孤立残余直接并入目标 Sink 的 Verify 包，消灭微连接任务）。候选去重按 `sha256(issue_id + "|" + normalized_sink_path + "|" + normalized_sink_symbol + "|" + source_kind)` 归并（不含易变行号，数据结构及必填键写入 `finding.schema.json` `$defs`）并保留全量来源 ID。
-   - **完整输入与双防线 Verify**：强制注入完整待核查结构（候选/发现原文、`open_questions`、守卫分析、半链连接边证据描述；Hunter 自由文本包入 `<untrusted_derived>`）以及**直接由权威 Schema 派生的同一份 `output_contract`**（杜绝任务包契约与入库校验口径不一致，落实"一处定义、同源派生"）；强制要求 `verify_attempt_id != hunt_attempt_id` 独立上下文闸门，严禁旁路直写 Findings，并对 Verifier 越界阅读深度与高危变体搜索设**可配置的单任务文件数/阅读跳数软上限，触顶时明确截断并留痕为 `needs_validation` 或分析缺口**；高危以上发现的**第二意见**优先调度异构模型，单模型环境下强制采用反向挑战视角（先假定已被保护再找绕过铁证）。
+   - **批量连线与确定性去重**：未配对的 `Frontier`/`SinkProbe` 先基于 S0 全局调用邻域聚簇为 ≥20k token 批量连接单元（末尾少量孤立残余直接并入目标 Sink 的 Verify 包，消灭微连接任务）。候选去重按 `sha256(issue_id + "|" + normalized_sink_path + "|" + normalized_sink_symbol + "|" + source_kind)` 归并（不含易变行号，数据结构及必填键写入 `finding.schema.json` `$defs`）并保留全量来源 ID。**自动归并键为“指纹 + `source.path`”**（设计裁决）：同指纹同来源路径自动归并（记 `candidate_deduplicated`，代表候选在 `provenance.candidates` 保留全部来源 ID）；同指纹不同来源路径视为不同攻击路径，双方均保留并各自 Verify，仅记 `dedup_suggested` 缺口供人工确认合并，避免一条路径未经验证即被吞并而漏报。因此不同发现可共享同一指纹摘要，跨 Run 关联只做成员判定，不受影响。
+   - **完整输入与双防线 Verify**：强制注入完整待核查结构（候选/发现原文、`open_questions`、守卫分析、半链连接边证据描述；Hunter 自由文本包入 `<untrusted_derived>`）以及**直接由权威 Schema 派生的同一份 `output_contract`**（杜绝任务包契约与入库校验口径不一致，落实"一处定义、同源派生"）。
+   - **独立性与软上限**：强制要求 `verify_attempt_id != hunt_attempt_id` 独立上下文闸门，严禁旁路直写 Findings，并对 Verifier 越界阅读深度与高危变体搜索设**可配置的单任务文件数/阅读跳数软上限，触顶时明确截断并留痕为 `needs_validation` 或分析缺口**。
+   - **高危第二意见**：**`High`/`Critical` 的 `confirmed` 发现各派生 1 个第二意见 Verify 任务**（幂等键 `verify:second-opinion:<finding_id>` 保证每条发现至多 1 次，占用桶 3；`budgets.max_second_opinion_per_candidate` 默认 1，设 0 即关闭，此时记 `second_opinion_pending` 缺口且 `G2` 判 `incomplete`）；策略由 `RunConfig.second_opinion_mode` 选择：默认 `heterogeneous`（指示宿主改派异构模型），单模型环境应配置 `reverse_challenge`（先假定已被保护再找绕过铁证）。`in-session` 模式下系统无法检测宿主是否真的换了模型，`heterogeneous` 只是路由指示；`driver` 模式只有单一适配器即同一模型，`heterogeneous` 第二意见会记 `second_opinion_same_driver_model` 缺口显式披露；第二意见与原裁决一致记 `corroborated`，冲突则降级为 `needs_validation` 并保留双方意见（`conflict_demoted`）。
    - **裁决 × 证据等级封闭转移矩阵（`finding.schema.json` 强制校验）**：
      - 合法终局组合：`confirmed → {E2, E3}`；`needs_validation → {E1}`（必附封闭枚举 `blockers` 与 `validation_plan`）；`rejected → {E1, E2}`（**强制要求可核验反证锚点**；`E2` 须反证过强锚点判据，永不 `E3`）；`unverified → {E1}`（队列未能执行，**绝不伪装成安全**）。
      - **严格单调转移**：初始一律 `E1`；满足强锚点（路径+行+符号词元真实存在）与逐跳证据才升 `E2`；仅经 OS 沙箱 S4 动态复现记录（`prove/<id>.json`）才升 `E3`；因因子理由缺失降级时经唯一收口统一回落 `E1`（不存在 `E3` 直降路径），校验器拦截一切非法跨级或组合（如 `rejected+E3`、无 S4 宣称 `E3`）。
@@ -336,9 +377,9 @@ flowchart LR
 | **4**（RCE / 整体失陷 / 大规模泄漏） | Critical (`P0`) | High (`P1`) | High (`P1`) | Medium (`P2`) |
 | **3**（认证绕过 / 越权读写 / 远程 DoS） | High (`P0`) | High (`P1`) | Medium (`P2`) | Low (`P3`) |
 | **2**（有限越界） | Medium (`P1`) | Medium (`P2`) | Low (`P3`) | Low (`P3`) |
-| **1**（轻微信息暴露） | Low (`P2`) | Low (`P3`) | Low (`P3`) | Info (`P3`) |
+| **1**（轻微信息暴露） | Low (`P2`) | Low (`P2`) | Low (`P3`) | Info (`P3`) |
 
-4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4` 开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级），成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
+4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4` 开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
 
 ---
 
@@ -353,6 +394,7 @@ stateDiagram-v2
     preparing --> prepare_failed: "三根/快照/一致性校验失败"
     ready --> active: "启动 driver 或 in-session 领取"
     active --> paused: "用户暂停 / 熔断暂停 / 引擎切换"
+    paused --> paused: "重复暂停 / 熔断再暂停（幂等，记录新原因）"
     paused --> active: "integrity check 通过后 resume"
     active --> finalizing: "队列清空 / 预算触顶 / 中止收敛"
     paused --> finalizing: "提前结案出不完整报告"
@@ -369,6 +411,8 @@ stateDiagram-v2
     incomplete --> adjudicating: "finalize --adjudicate (仅 E1 补全)"
     adjudicating --> finalizing: "增量复核完成"
 ```
+
+> 图中除 `[*] → preparing` 入口外的 20 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。
 
 #### 二、 数据读写流向与原子持久化不变量
 1. **单事务提交与幂等冲突红线**：
@@ -392,8 +436,8 @@ stateDiagram-v2
 4. **版本兼容与禁止隐式迁移**：`run.json` 固化记录 `schema_version`、`skill_version` 与 `knowledge_version`；读取不受支持的旧格式或未来版本 Run 时直接报错拒绝，**严禁对活跃或未完成 Run 执行静默自动迁移**。
 
 #### 三、 三桶隔离预算与动态背压
-1. **配额隔离**：由于多数宿主暂不能强制可靠单次 token 硬件限额与细粒度子调用上限（仅作事后审计维度软预算），系统将唯一可跨宿主硬执行的 **`tasks` 维度**划为互不挪用的三桶（辅以可观测 token 软告警）：**桶 1（计划配额，含可配置的 `continuation` 折算倍率，单单元有拆批封顶）**、**桶 2（Verify 专享保留底座——Hunt 绝对禁占）**、**桶 3（高危第二意见 + 可选 S4 机动池，受单候选最大复核次数限制；S4 默认关闭配额为 `0`，仅 `run --enable-s4` 后对选定高危 `confirmed/E2` 发现消费）**；**当 Hunt 触及桶 1 限额时，调度器不得全局停机，必须自动转入消费桶 2 保留底座，直至验证队清空或保留耗尽**；`--adjudicate` 由操作者另行授权增量额度（默认等于待复核条目数，不回扣已结清的三桶预算）。
-2. **加额与防反哺红线**：通过 `resume --top-up bucket=N` 对桶 1 加额时按当前校准候选密度同步等比保留桶 2 Verify 配额；**严禁将桶 2 闲置残余回流给桶 1（Hunt）**（防止清尾 Hunt 产出无额度验证的假说），终局残余仅允许留存或显式让渡给桶 3。
+1. **配额隔离**：由于多数宿主暂不能强制可靠单次 token 硬件限额与细粒度子调用上限（仅作事后审计维度软预算），系统将唯一可跨宿主硬执行的 `tasks` 维度划为互不挪用的三桶（辅以可观测 token 软告警）：桶 1（计划配额，含可配置的 `continuation` 折算倍率，单单元有拆批封顶）、桶 2（Verify 专享保留底座——**Hunt 绝对禁占**）、桶 3（高危第二意见 + 可选 S4 机动池；默认配额 `max(4, ⌈0.2 × 派发单元数⌉)`，可由 `budgets.bucket_3_escalate` 覆盖；每条发现至多 1 个第二意见任务，由幂等键与 `max_second_opinion_per_candidate` 共同强制；S4 默认关闭，仅 `run --enable-s4` 开启〔账本记 `authorize_s4`〕后对选定高危 `confirmed/E2` 发现执行，在桶 3 总额内另受账本强制的 S4 子额度 `s4_consumed ≤ s4_limit` 约束）；**当 Hunt 触及桶 1 限额时，调度器不得全局停机，必须自动转入消费桶 2 保留底座，直至验证队清空或保留耗尽**；`--adjudicate` 由操作者另行授权增量额度（默认等于待复核条目数，不回扣已结清的三桶预算）。
+2. **加额与防反哺红线**：通过 `resume --top-up bucket=N` 对桶 1 加额时按当前校准候选密度同步等比保留桶 2 Verify 配额；**严禁将桶 2 闲置残余回流给桶 1（Hunt）**（防止清尾 Hunt 产出无额度验证的假说），终局残余仅允许留存或显式让渡给桶 3（操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3` 原子让渡：仅当无桶 1/桶 2 待办、在领或失败任务时允许，记一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕；无任何命令自动让渡，残余默认留存）。
 3. **动态候选率背压**：首批任务完成立即校准候选密度；当高密度威胁桶 2 时主动放缓或暂停低优先级 Hunt 派发，优先兑现高危 Verify 闭环。
 
 #### 四、 严格分层覆盖模型与无盲区门禁（G0–G4）
@@ -407,8 +451,8 @@ stateDiagram-v2
 
 #### 五、 S5/S6 机械报告编排与精准词元自审
 1. **机械派生与固定版式（S5）**：模型全程不撰写收尾文档，所有交付产物由确定性程序从账本机械渲染（自然语言描述跟随操作者指定语言，JSON 键与枚举固定英文），并**严格按两阶段原子发布顺序执行：先评 `G1`/`G2` 定目标终态 → 按目标终态暂存渲染全部交付物（含层 B1 与始终落盘的层 B2 `portable.json`）→ 再评 `G3`/`G4` → 全通过方执行 `fsync` + 原子 `rename` + `artifacts` 幂等替换发布**（任一校验失败即中止且不损既有完好代次）：
-   - `REPORT.md` 第一屏固定呈现终态结论、语言解析保真度声明、双口径覆盖率声明与按紧迫度降序排列的发现总表；逐路径细节一律分流至 `coverage.csv`，主报告设体积上限，超限自动拆入附属文档；
-   - 单条发现采用固定卡片结构（编号与紧迫度 → 裁决/证据等级/定级因子 → `Source → Sink` 有序调用链 → 守卫分析 → 利用前提 → 修复建议 → 来源溯源），作为黄金测试逐字回归基线；硬编码凭据类发现在层 B1 忠实保留代码位置与结构标记，仅字面值经脱敏器遮蔽。
+   - `REPORT.md` 第一屏固定呈现终态结论、语言解析保真度声明、双口径覆盖率声明与按紧迫度降序排列的发现总表；逐路径细节一律分流至 `coverage.csv`；主报告设总体积预算（默认 512 KiB），首屏与发现总表永不外移，超出预算的发现卡片整卡移入 `report/details/<fid>.md`、主报告只留一行指针，单条调用链超内联上限时亦单独外移；
+   - 单条发现采用固定卡片结构（编号与紧迫度 → 裁决/证据等级/定级因子 → `Source → Sink` 有序调用链 → 守卫分析 → 利用前提 → 修复建议 → 来源溯源〔列出 `provenance` 中的 Hunt/Verify/Prove 任务与尝试 ID，缺省标“未记录”〕），作为黄金测试逐字回归基线；硬编码凭据类发现在层 B1 忠实保留代码位置与结构标记，仅字面值经脱敏器遮蔽。
 2. **自审度量与精准词元滤波（S6）**：
    - `SKILL-REVIEW.md` 统计协议开销比、**分保真度检出与确认率**、卡片复用/零产出统计、驳回分布、**重试/隔离损失**与**派生自由文本注入模式告警**（`<untrusted_derived>` 防线的运行时体检项）；外部遥测缺失项一律记 **`null`** 并注原因（严禁填 `0`，核心汇总函数禁止静默丢弃设计指标）；
    - `portable.json` 脱敏放弃整段抹除策略，采用**高基数/复合私有标识符词元精确边界匹配 + 通用工程安全词汇白名单（保留 `auth`/`token`/`sql`/`upload` 等通用词） + 通用路径/URL/Email/Hash 正则遮蔽**，兼顾防泄漏与跨仓分析诊断价值。
@@ -424,7 +468,7 @@ stateDiagram-v2
 | 瓶颈环节 | 量级边界与瓶颈本质 | 本版设计的结构性解法 |
 |---|---|---|
 | **无头 CLI 固定开销税** | 单次 CLI 拉起固定输入耗 3.2k～11.7k token；微任务会瞬间吞噬总预算 | 强制 **≥20k** 任务粒度：小文件就近合包、`T3` 合批分诊、连接簇批处理或并入 Verify，限死每单次调用性价比底线 |
-| **长窗口注意力衰减** | 当单元高达 10 万+ token 时，模型漏看与敷衍填表率陡升 | 将单元上限硬压在 **clamp(窗口×20%, 20k, 50k)**（目标 25k～40k；小窗口宿主 fail-closed 拒审），并用例外申报 + `G1` 硬拦截替代无效自我声明 |
+| **长窗口注意力衰减** | 当单元高达 10 万+ token 时，模型漏看与敷衍填表率陡升 | 将单元上限硬压在 **`min(窗口×20%, 50k)`**（目标 25k～40k；`窗口×20% < 20k` 的小窗口宿主 fail-closed 拒审），并用例外申报 + `G1` 硬拦截替代无效自我声明 |
 | **超长行/大文件切片爆炸** | 压缩脚本或单行超长文本按纯行数切分后会反复触顶溢出并截断尾部 | 字符容量对齐的贪婪批 `continuation` + 并行平铺 + 单单元拆批封顶（防无限裂变失控） |
 | **高候选密度引发验证饥饿** | 安全密集模块触发超预期候选，普通排队会让 Verify 预算先期枯竭 | 桶 2 物理隔离绝不挪用 + 首批校准后对低优 Hunt 实施背压降速 + `--top-up` 按比例联动追加 |
 | **SQLite 并发写竞争** | 多进程交错写易锁库；长跑意外强杀易留陈锁或坏投影 | `driver` 单写者集中入库；`in-session` 采用短锁有界退避 + `BEGIN IMMEDIATE`；`run` 遇陈锁按 PID 活性自动回收，非损伤性视图坏可 `salvaging` 重放 |
@@ -441,20 +485,37 @@ stateDiagram-v2
 
 #### 一、 核心风险与缓解预案
 
-| 风险类别 | 具体风险场景 | 缓解与兜底机制 |
-|---|---|---|
-| **同源推理误判** | `hunter` 与 `verifier` 使用同款大模型产生系统性一致错判并获 `E2` | 强制独立尝试 + 强锚点符号词元核验 + 高危优先异构模型或反向挑战第二意见 |
-| **S1 基线误导放行** | 恶意注释或默认配置诱导 S1 产出过宽的全局守卫基线 | S1 全局守卫强制挂钩抽样证伪任务；未经证实守卫不得单独用于 S2 放行 |
-| **宿主参数/日志不稳** | CLI 升级破坏参数契约，或目标模型未提供工具调用日志/用量 | `doctor` 能力变更即失效拦截；所有未知维度标 `unknown`/`null`，剥离 `x-*` 保格式纯净 |
-| **二段提示注入 & 探测越权** | 目标仓恶意字符串经 Hunter 注入 Verify；`javac`/`go list`/`ctags` 加载仓内恶意插件 | `<untrusted_derived>` 定界隔离；`probes.json` 强制禁插件/离线/无配置参数档 |
-| **盘满/意外强杀损坏** | 运行目录损坏导致 `corrupt` 丢失全跑成果，或共享硬链接被特权进程穿透 | `resume --salvage` 凭事件账本重建（降级标注）；非 COW 特权环境禁止硬链接并复核根哈希 |
+| 风险类别 | 具体风险场景 | 可能性 | 影响 | 缓解与兜底机制 | 早期信号（在哪看） | 责任方 |
+|---|---|---|---|---|---|---|
+| **漏报（假阴性）** | 单元内漏看、守卫基线过宽或断链未连上，真实漏洞未出现在报告中 | 高 | 高 | 五层覆盖 + `G1` 拦截未消化例外；半链批量连线；分保真度发布真实检出率 | `COVERAGE.md` 中 `context_supplied` 占比、`analysis_gap` 计数、`heuristic_regex` 语言占比 | 维护者（知识库/评测） |
+| **同源推理误判** | `hunter` 与 `verifier` 使用同款大模型产生系统性一致错判并获 `E2` | 中 | 高 | 强制独立尝试 + 强锚点符号词元核验 + 高危第二意见（异构为路由指示，单模型配 `reverse_challenge`） | `findings.json` 中 `second_opinion.resolution = conflict_demoted` 的比例 | 维护者 + 操作者（选择异构宿主） |
+| **S1 基线误导放行** | 恶意注释或默认配置诱导 S1 产出过宽的全局守卫基线 | 中 | 高 | S1 全局守卫强制挂钩抽样证伪任务；未经证实守卫不得单独用于 S2 放行 | 守卫证伪任务的否决数 | 维护者 |
+| **宿主参数/日志不稳** | CLI 升级破坏参数契约，或目标模型未提供工具调用日志/用量 | 高 | 中 | `doctor` 能力变更即失效拦截；所有未知维度标 `unknown`/`null`，剥离 `x-*` 保格式纯净 | `doctor` 能力项回落 `unknown`；`usage_task_coverage_ratio` 下降 | 维护者（每次 CLI 升级重测） |
+| **计费与限流** | 宿主限流、配额耗尽或单价变化使 Run 中断或成本超预期 | 高 | 中 | 分钟级限流退避 + 连续失败熔断置 `paused`（不丢任务）；`tasks` 三桶硬预算 + token 软告警；`resume` 续跑 | `COST.md` 的 `total_tokens`、重试/隔离损失；熔断 `paused` 原因 | 操作者 |
+| **二段提示注入 & 探测越权** | 目标仓恶意字符串经 Hunter 注入 Verify；`javac`/`go list`/`ctags` 加载仓内恶意插件 | 中 | 高 | `<untrusted_derived>` 定界隔离；`probes.json` 强制禁插件/离线/无配置参数档 | 金丝雀对抗夹具回归失败 | 维护者 |
+| **盘满/意外强杀损坏** | 运行目录损坏导致 `corrupt` 丢失全跑成果，或共享硬链接被特权进程穿透 | 低 | 高 | `resume --salvage` 凭事件账本重建（降级标注）；非 COW 特权环境禁止硬链接并复核根哈希 | Run 状态 `corrupt`、根哈希复核失败 | 操作者 |
 
 #### 二、 五层独立验证架构与发布红线
 
 所有宣称的能力必须通过以下五层验证后才可从 `unknown` 转正发布（严禁以文档叙述或纯 mock 替代真实宿主证据）：
 
-1. **确定性单测与契约交叉测试**：覆盖**流式清点、三档索引行并集**、sub-20k 合包、指纹计算、**`I×X` 定级矩阵穷举**、三桶竞争与黄金报告；**所有 Schema 必须有真实生产者与校验器全覆盖，消灭不运行校验的死契约**；CI 对未登记事件/Schema/探测安全档以及**非法 `E1/E2/E3` 转移（如 `rejected+E3`、无 S4 写 `E3`）、旧 `generation` 提交与重复幂等键**一票否决（`registry/` 清单闭环）。
+1. **确定性单测与契约交叉测试**：覆盖流式清点、三档索引行并集、sub-20k 合包、指纹计算、`I×X` 定级矩阵穷举、三桶竞争与黄金报告；**所有 Schema 必须有真实生产者与校验器全覆盖，消灭不运行校验的死契约**；CI 对未登记事件/Schema/探测安全档以及非法 `E1/E2/E3` 转移（如 `rejected+E3`、无 S4 写 `E3`）、旧 `generation` 提交与重复幂等键**一票否决**（`registry/` 清单闭环）。
 2. **故障注入与并发恢复测试**：覆写事务前后/重命名前后崩溃、超长行溢出、**畸形 JSON 输出**、限流静默退出、双 `run`/`resume` 排他拒启（及长锁存在时 `finalize` 拒启）、`control/` 收件箱单 tick 消费、特权/非特权共享快照侧写拦截与 `salvaging` 重建。
 3. **安全对抗诱捕测试**：路径穿越、符号链接逃逸、`Prompt Injection` 与 `<untrusted_derived>` 二段注入、**探测工具诱导对抗夹具（恶意 `.ctags.d/*.ctags` 下行为与无配置基线一致；恶意 `META-INF/services` processor 不产生金丝雀文件；依赖未缓存离线 `go list` 干净降级且无网络拨号；探测前后目标树散列/`mtime` 不变且临时目录外写被拒）**，以及**已知秘密样本的层 B1/B2 脱敏防线验证**。
 4. **合成 150 格与隔离真实留出评测**：验证正例命中 ∧ 反例零误报 ∧ 无过拟合，并**按索引保真度（`ast_exact`/`tool_assisted`/`heuristic_regex`）分层发布真实检出率、误报率、待验证占比与实际消费成本**。
 5. **双 CLI 真实端到端矩阵**：实测已声明支持的 Claude Code / Codex 版本、`driver` 与 `in-session`、认证与用量遥测；任一关键能力未知则明示不支持或阻断对应承诺。
+
+### 4.4 机制落地清单与已知残余（诚实披露）
+
+下表列出设计中“看起来有、但当前强度弱于字面”的机制，避免读者高估保证强度；变更任一行须同步修订本表与对应 SDR/SWR。
+
+| 机制 | 当前实际行为 | 残余 / 未覆盖 |
+|---|---|---|
+| 运行前安全确认（§1.5/1、§3.1 二） | `prepare` 按保守默认能力卡判定，任一维非 `enforced` 即要求 `safety_acceptance.user_approved` | **设计裁决：探针不可豁免确认**。`doctor --probe` 的隔离反例探针是单向的——观测到越界即判 `not_enforced`，否则只能判 `unknown`（无法区分沙箱拒绝与模型未遵从），永远产出不了 `enforced`，故读取探针结果也不可能豁免确认；豁免需对宿主执行上下文做正向实测（同 S4 沙箱包装自探针），列为后续扩展 |
+| 第二意见（§3.3 三/3） | `High`/`Critical` 的 `confirmed` 发现各 1 个第二意见任务，策略为 `heterogeneous`（默认）或 `reverse_challenge`，结论为 `corroborated` 或 `conflict_demoted` | `max_second_opinion_per_candidate`（默认 1，0 即关闭并记 `second_opinion_pending`、`G2` 判 `incomplete`）与幂等键共同强制“至多 1 次”；`driver` 模式下 `heterogeneous` 实为同模型，记 `second_opinion_same_driver_model` 缺口披露；**残余**：`in-session` 模式下系统无法检测宿主是否真换了模型 |
+| S4 额度（§3.4 三/1） | 由 `--enable-s4` 开关门控（账本记 `authorize_s4`），Prove 任务计入桶 3，并经 `reserve_s4`/`settle_s4` 强制 `s4_consumed ≤ s4_limit` 子额度 | 无 |
+| 桶 2 → 桶 3 让渡（§3.4 三/2） | 操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3`，仅在无桶 1/桶 2 待办、在领或失败任务时允许，原子记一对 `budget_adjusted`（桶 2 −N、桶 3 +N） | 无自动让渡，终局残余默认留存（设计选择） |
+| S4 沙箱四条件（§3.3 三、§3.4 三/1） | 系统自身拉起目标命令时，经同一 `wrapper` 前缀拉起自探针子进程，在 OS 层实测网卡仅 `lo`、目标根不可写、临时目录可写、rlimit 不高于申请值，不符即拒绝且目标不执行；`prove/<id>.json` 记 `os_probe.mode=measured` | 嵌入方注入执行器路径为嵌入方自证（`os_probe.mode=executor_attested`）；实测正向路径需宿主支持用户/网络命名空间（如 `bwrap`）；CLI 不下发 S4 沙箱配置，CLI 下 S4 恒 fail-closed（`s4_sandbox_unavailable`） |
+| `claim_token`（§3.2 二） | 绑定 `claim.json` 与账本摘要；迟到提交由 attempt 状态/`generation`/租约拒收 | 不是身份鉴权因子；同 UID 子 Agent 可互读凭证（`doctor` 以 `mcp_os_sandbox` 披露） |
+| ≥20k 粒度下限（§3.3 一/3） | Hunt 合包、`T3` 分诊包按下限合并并做尾包重平衡；连接簇按下限聚簇，尾部残余并入 Sink Verify 附件 | 计划范围本身不足 20k 时保留低于下限的单元并在 `risk_factors` 留痕 |
+| 双 CLI 真实端到端（§4.3 二/5） | Claude Code 2.1.332 真实宿主端到端通过（非 root 账户；root 下宿主拒绝 `--dangerously-skip-permissions`，无头调用退出码 1） | Codex 0.167.0 真实宿主无头探针 90 s 超时未稳定通过，其 `headless_cli` 等能力保持 `unknown`；需在可用宿主上重跑矩阵 |

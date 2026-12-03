@@ -93,6 +93,26 @@ class TestContinuationBatching(unittest.TestCase):
                 run_dir=run_dir,
             )
             claim = self.app.next(prep["run_id"], run_dir, batch_size=1)[0]
+
+        # SDR21-026: the overflowing parent attempt may only register the ranges its
+        # packet rendered in full -- never the whole unit as context_supplied.
+        packet = json.loads((run_dir / "tasks" / claim["task_id"] / "packet.json").read_text(encoding="utf-8"))
+        self.assertIn("supplied_ranges", packet)
+        parent_spec = json.loads(conn.execute(
+            "SELECT spec_json FROM tasks WHERE task_id = ?", (claim["task_id"],)
+        ).fetchone()["spec_json"])
+        unit_lines = sum(r["line_end"] - r["line_start"] + 1 for r in parent_spec["unit"]["ranges"])
+        supplied_rows = conn.execute(
+            "SELECT start_line, end_line FROM coverage_intervals "
+            "WHERE attempt_id = ? AND dimension = 'context_supplied'",
+            (claim["attempt_id"],),
+        ).fetchall()
+        supplied_lines = sum(r["end_line"] - r["start_line"] + 1 for r in supplied_rows)
+        self.assertLess(supplied_lines, unit_lines, "overflowed tail was over-claimed as context_supplied")
+        self.assertEqual(
+            sorted((r["start_line"], r["end_line"]) for r in supplied_rows),
+            sorted((r["line_start"], r["line_end"]) for r in packet["supplied_ranges"]),
+        )
         try:
             self.app.submit(
                 prep["run_id"],

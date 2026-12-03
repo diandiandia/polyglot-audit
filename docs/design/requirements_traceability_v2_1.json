@@ -73,7 +73,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "源码事件字面量静态扫描（check_code_events=True）未接 CI（P3）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-004",
@@ -90,7 +90,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "finding.schema x-* 注解与校验器常量双源一致性测试缺（P3）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-005",
@@ -109,7 +109,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "generator 自带 gate_context 分支的 B1 硬编码已随 finalize 改造绕行，待清理（P4）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-006",
@@ -128,7 +128,7 @@
         "L3"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "mount_shared 硬链接先链后校验顺序与设计文本偏差（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-007",
@@ -207,7 +207,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "SKILL.md 行数/字节机读守卫测试缺（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-011",
@@ -225,7 +225,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "mcp 对 --format human 的豁免需补〔实现细化〕注记（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-012",
@@ -244,7 +244,7 @@
         "L5"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "费用/上下文窗口/子 agent 统计未采集（P1，缺观测可按 null+原因处理）"
+      "residual_gap": "费用/上下文窗口/子 agent 统计未采集（SDR 文本已标为后续扩展，P2，保留）：采集须先扩展权威契约 worker_result.schema `$defs/usage`（additionalProperties:false），并经真宿主核对字段名（Claude total_cost_usd/modelUsage；Codex 无费用字段），不臆造数据"
     },
     {
       "sdr": "SDR21-013",
@@ -262,7 +262,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "原会话有界修复 ≤2 轮计数未实现（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-014",
@@ -281,7 +281,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "共享 UID/stdio MCP 隔离依赖宿主沙箱的明示披露缺（P2）"
+      "residual_gap": "同 UID/stdio MCP 越权互读为已披露设计边界（doctor `mcp_os_sandbox`），应用层不可消除，依赖宿主/OS 沙箱"
     },
     {
       "sdr": "SDR21-015",
@@ -318,7 +318,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "非法跨态迁移必败用例与事件重放全等断言可补强（P3）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-017",
@@ -355,7 +355,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "resume 采用 long 锁与设计级 2 文本张力，待设计裁决（文档矛盾清单项）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-019",
@@ -418,7 +418,7 @@
         "L3"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "根哈希编码未拒绝文件名含 \\n（低风险加固，P3）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-022",
@@ -437,7 +437,7 @@
         "L3"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "工具版本与语言支持集落 run.json 仍缺（P1）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-023",
@@ -453,7 +453,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "C++→C 附加门禁偏宽（存在 .c/.h 即附加，P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-024",
@@ -485,7 +485,7 @@
         "L3"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "诱骗守卫合成夹具测试可补强（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-026",
@@ -501,8 +501,8 @@
         "L1",
         "L2"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "分段级预算已实现（SEGMENT_CHAR_BUDGETS+诚实截断）；溢出段 coverage 按整段登记的虚报口径待修（P2）"
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-027",
@@ -518,7 +518,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "triage 对 dict 形式 unexamined_categories 不对称（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-028",
@@ -535,7 +535,7 @@
         "L1"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "严格四元组归并 vs source_path 保守合并的设计张力待裁决"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-029",
@@ -555,7 +555,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "第二意见异构模型/反向挑战未实现（P1）；--adjudicate 未限定 E1 目标（P1）"
+      "residual_gap": "in-session 模式下 `heterogeneous` 仍只是路由指示，宿主是否真换模型不可检测（已披露）；driver 模式单适配器同模型已以 `second_opinion_same_driver_model` 缺口显式记录"
     },
     {
       "sdr": "SDR21-030",
@@ -587,7 +587,7 @@
         "L3"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "沙箱四条件为配置级断言，无 OS 级实测（最弱一环，记录在案）"
+      "residual_gap": "注入 `executor` 路径（嵌入方自带沙箱）为嵌入方自证、不实测；`command` 路径已 OS 级自探针实测，但其正向通过需具备 user/net namespace 的宿主（本机容器禁用 namespace，对应用例按能力跳过）；CLI 不传沙箱配置，S4 经 CLI 恒 fail-closed"
     },
     {
       "sdr": "SDR21-032",
@@ -603,7 +603,7 @@
         "L4"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "扩展包未暴露 CLI/run 挂载开关（P2）；测试硬编码 10 卡/150 API 与增量演进摩擦（P2）"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-033",
@@ -671,7 +671,7 @@
         "L2"
       ],
       "status": "IMPLEMENTED",
-      "residual_gap": "固定卡片缺溯源节与主报告总体积预算（P2）；plan_scoped_total 文件数 vs 行数双量纲待裁决"
+      "residual_gap": ""
     },
     {
       "sdr": "SDR21-037",

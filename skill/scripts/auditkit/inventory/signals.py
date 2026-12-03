@@ -108,6 +108,8 @@ def load_language_signals(knowledge_dir: str | os.PathLike, language: str) -> Li
     for idx, entry in enumerate(data):
         if not isinstance(entry, dict) or not entry.get("pattern"):
             raise InvalidInputError(f"Invalid signal entry #{idx} in {signals_path}")
+        if str(entry.get("status", "active")).strip().lower() == "deprecated":
+            continue
         sig_id = entry.get("pattern_id") or f"{language}_{idx}"
         kind = entry.get("kind", "sink")
         strength = int(entry.get("strength", 3))
@@ -122,6 +124,7 @@ class SignalScanner:
         self,
         custom_signals: Optional[List[Tuple[str, str, int, str]]] = None,
         knowledge_dir: Optional[str | os.PathLike] = None,
+        extension_dirs: Optional[List[str | os.PathLike]] = None,
     ) -> None:
         """Create a scanner.
 
@@ -131,10 +134,14 @@ class SignalScanner:
           from ``knowledge/languages/<lang>/signals.json`` and merged into the
           rules used for files of that language (DSR-057). Load failures are
           counted in ``language_load_errors``.
+        - ``extension_dirs``: roots of explicitly enabled framework extension
+          packs (SDR21-032); their ``languages/<lang>/signals.json`` rules are
+          merged the same way. Without it only core signals apply.
 
-        Requirements: SWR-004(信号扫描配置) / DSR-057 (support).
+        Requirements: SWR-004(信号扫描配置) / DSR-057 (support), SWR21-022.
         """
         self.knowledge_dir = knowledge_dir
+        self.extension_dirs = list(extension_dirs or [])
         self.rules = compile_signals(custom_signals or COMMON_SIGNALS)
         self.language_rules: Dict[str, List[Tuple[str, str, int, Any]]] = {}
         self.language_load_errors: Dict[str, str] = {}
@@ -145,15 +152,22 @@ class SignalScanner:
 
         Requirements: SWR-004(语言规则合并) / DSR-057 (support).
         """
-        if not language or language == "unknown" or self.knowledge_dir is None:
+        if not language or language == "unknown" or (
+            self.knowledge_dir is None and not self.extension_dirs
+        ):
             return self.rules
         if language not in self.language_rules:
-            try:
-                raw = load_language_signals(self.knowledge_dir, language)
-                self.language_rules[language] = compile_signals(raw)
-            except InvalidInputError as e:
-                self.language_load_errors[language] = str(e)
-                self.language_rules[language] = []
+            compiled: List[Tuple[str, str, int, Any]] = []
+            errors: List[str] = []
+            roots = ([self.knowledge_dir] if self.knowledge_dir is not None else []) + self.extension_dirs
+            for root in roots:
+                try:
+                    compiled.extend(compile_signals(load_language_signals(root, language)))
+                except InvalidInputError as e:
+                    errors.append(str(e))
+            if errors:
+                self.language_load_errors[language] = "; ".join(errors)
+            self.language_rules[language] = compiled
         return self.rules + self.language_rules[language]
 
     def scan_file(
@@ -485,16 +499,19 @@ class ToolAssistedSyntaxProvider:
         self._graph = CallGraph()
         self._fallback = HeuristicRegexSyntaxProvider(snapshot_root, languages=self.languages)
 
-    def _tool_available_for(self, lang: str) -> Optional[str]:
+    def _syntax_feats(self) -> Any:
         # probe_caps arrives from app as {"tools": {tool: feature}, "capabilities":
         # {"syntax_frontends": {"features": {...}}}}; tests may pass the bare
         # {tool: feature} map. Accept all three shapes (SWR21-008 wiring).
-        syntax_feats = (
+        return (
             self.probe_caps.get("syntax_frontends")
             or self.probe_caps.get("tools")
             or (self.probe_caps.get("capabilities") or {}).get("syntax_frontends", {}).get("features")
             or self.probe_caps
         )
+
+    def _tool_available_for(self, lang: str) -> Optional[str]:
+        syntax_feats = self._syntax_feats()
         if not isinstance(syntax_feats, dict):
             return None
         ctags = syntax_feats.get("universal-ctags") or {}
@@ -509,6 +526,12 @@ class ToolAssistedSyntaxProvider:
             if isinstance(go_list, dict) and go_list.get("state") == "enforced":
                 return "go_list"
         return None
+
+    def _tool_version(self, tool: str) -> Optional[str]:
+        syntax_feats = self._syntax_feats()
+        feat = syntax_feats.get(tool) if isinstance(syntax_feats, dict) else None
+        evidence = str((feat or {}).get("evidence") or "").split("; languages=")[0].strip()
+        return evidence or None
 
     def units(self, manifest: Any) -> List[Dict[str, Any]]:
         files = list(getattr(manifest, "files", None) or (manifest.get("files", []) if isinstance(manifest, dict) else []))
@@ -552,15 +575,17 @@ class ToolAssistedSyntaxProvider:
                     syms = by_path.get(p, [])
                     for s in syms:
                         self._graph.add_symbol(p, s)
-                    out.append(
-                        {
-                            "path": p,
-                            "fidelity": "tool_assisted",
-                            "tool": tool,
-                            "symbols": syms,
-                            "line_count": int(mf.get("line_count", 0)),
-                        }
-                    )
+                    entry = {
+                        "path": p,
+                        "fidelity": "tool_assisted",
+                        "tool": tool,
+                        "symbols": syms,
+                        "line_count": int(mf.get("line_count", 0)),
+                    }
+                    tool_version = self._tool_version(tool)
+                    if tool_version:
+                        entry["tool_version"] = tool_version
+                    out.append(entry)
             except Exception as exc:
                 # Honest degradation to heuristic_regex on probe failure/refusal
                 fb = HeuristicRegexSyntaxProvider(self.snapshot_root)
@@ -637,6 +662,7 @@ def build_syntax_index(
                 "fidelity": fid,
                 "platform_base": str(plat_info.get("platform_base") or lang),
                 **({"tool": entry["tool"]} if entry.get("tool") else {}),
+                **({"tool_version": entry["tool_version"]} if entry.get("tool_version") else {}),
                 **({"reason": entry["fallback_reason"]} if entry.get("fallback_reason") else {}),
             }
 

@@ -81,14 +81,19 @@ class TestKnowledge(unittest.TestCase):
         self.cards_by_id = {card["id"]: (lang, card) for lang, card in self.all_cards}
 
     def test_all_15_languages_have_10_cards(self):
+        """V2.1 lifecycle (SDR21-032): >=10 baseline cards per language, no fixed cap.
+
+        Counts are derived from the catalog so adding an ``active`` card never
+        forces retiring an existing one.
+        """
         self.assertEqual(len(LANGUAGES), 15)
 
         total_cards = 0
         for lang in LANGUAGES:
             idx = self.catalog.get_language_index(lang)
-            self.assertEqual(len(idx), 10, f"Language {lang} must have 10 index items, got {len(idx)}")
+            self.assertGreaterEqual(len(idx), 10, f"Language {lang} must keep its 10 baseline index items, got {len(idx)}")
             cards = self.catalog.get_all_cards_for_language(lang)
-            self.assertEqual(len(cards), 10, f"Language {lang} must have 10 card files, got {len(cards)}")
+            self.assertEqual(len(cards), len(idx), f"Language {lang}: card files and index must agree")
             total_cards += len(cards)
 
             # Validate each card
@@ -110,8 +115,8 @@ class TestKnowledge(unittest.TestCase):
                     f"Card {card.get('id')} has unexpected review_record errors: {errs}",
                 )
 
-        self.assertEqual(total_cards, 150)
-        self.assertEqual(len(self.cards_by_id), 150, "card IDs must be unique across the catalog")
+        self.assertGreaterEqual(total_cards, 150)
+        self.assertEqual(len(self.cards_by_id), len(self.all_cards), "card IDs must be unique across the catalog")
 
     def test_cards_have_complete_schema_fields(self):
         for lang, card in self.all_cards:
@@ -136,9 +141,9 @@ class TestKnowledge(unittest.TestCase):
 
         # Every card must carry distinct substantive content.
         mechanisms = [card["security_mechanism"] for _, card in self.all_cards]
-        self.assertEqual(len(set(mechanisms)), 150, "security_mechanism values must be per-card")
+        self.assertEqual(len(set(mechanisms)), len(self.all_cards), "security_mechanism values must be per-card")
         not_candidates = [card["not_candidate_when"] for _, card in self.all_cards]
-        self.assertEqual(len(set(not_candidates)), 150, "not_candidate_when values must be per-card")
+        self.assertEqual(len(set(not_candidates)), len(self.all_cards), "not_candidate_when values must be per-card")
 
         # Per-card substantive length floors (template output was ~1 sentence).
         for _, card in self.all_cards:
@@ -178,7 +183,10 @@ class TestKnowledge(unittest.TestCase):
     def test_registry_apis_has_no_internal_urls(self):
         with open(KNOWLEDGE_DIR / "registry" / "apis.json", "r", encoding="utf-8") as f:
             apis = json.load(f)
-        self.assertEqual(len(apis), 150)
+        self.assertEqual(
+            {entry["card_id"] for entry in apis}, set(self.cards_by_id),
+            "every card has registered APIs and every registry entry names a real card",
+        )
         corpus = json.dumps(apis)
         self.assertNotIn("security.internal", corpus)
         self.assertNotIn(".internal", corpus)
@@ -196,17 +204,17 @@ class TestKnowledge(unittest.TestCase):
     def test_base_language_resolution(self):
         # TypeScript includes JavaScript
         ts_primary, ts_base = self.catalog.get_applicable_indices("typescript")
-        self.assertEqual(len(ts_primary), 10)
+        self.assertEqual(len(ts_primary), len(self.catalog.get_language_index("typescript")))
         self.assertTrue(any("[JAVASCRIPT]" in b for b in ts_base))
 
         # C++ includes C
         cpp_primary, cpp_base = self.catalog.get_applicable_indices("cpp")
-        self.assertEqual(len(cpp_primary), 10)
+        self.assertEqual(len(cpp_primary), len(self.catalog.get_language_index("cpp")))
         self.assertTrue(any("[C]" in b for b in cpp_base))
 
         # Kotlin on JVM includes Java
         kt_primary, kt_base = self.catalog.get_applicable_indices("kotlin", is_jvm=True)
-        self.assertEqual(len(kt_primary), 10)
+        self.assertEqual(len(kt_primary), len(self.catalog.get_language_index("kotlin")))
         self.assertTrue(any("[JAVA]" in b for b in kt_base))
 
         # Kotlin non-JVM does NOT include Java
@@ -333,9 +341,13 @@ class TestKnowledge(unittest.TestCase):
             ]), encoding="utf-8")
 
             # Core catalog remains isolated when extension pack is disabled
+            core_signal_count = len(self.catalog.get_signals_for_language("python"))
             self.catalog.load_extension_pack(pack_dir, enabled=False)
             self.assertIsNone(self.catalog.get_card("ext-django-01"))
-            self.assertEqual(len(self.catalog.get_signals_for_language("python")), 10)
+            self.assertEqual(
+                len(self.catalog.get_signals_for_language("python", include_extensions=True)),
+                core_signal_count,
+            )
 
             # Enabling pack loads active extension items while filtering deprecated items
             self.catalog.enable_extension_pack("ext-django")

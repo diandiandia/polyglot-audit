@@ -1039,6 +1039,7 @@ def probe_syntax_tools(registry_dir: Optional[Path] = None, timeout: int = 5) ->
         cfg = reg.get_profile(tool)
         min_ver_str = str(cfg.get("min_version") or "0.0.0")
         bnames = list(cfg.get("binary_names") or [tool])
+        langs = ",".join(str(l) for l in (cfg.get("supported_languages") or []))
         found = next((shutil.which(b) for b in bnames if shutil.which(b)), None)
         if not found:
             results[tool] = make_feature(
@@ -1066,16 +1067,20 @@ def probe_syntax_tools(registry_dir: Optional[Path] = None, timeout: int = 5) ->
                 continue
             found_ver = _parse_version_tuple(out)
             min_ver = _parse_version_tuple(min_ver_str)
+            # SDR21-022: tool version + registered language set land in the
+            # run.json capability matrix (syntax_frontends) via `evidence`.
+            evidence = f"{out.splitlines()[0][:160]}; languages={langs}"
             if found_ver >= min_ver:
                 results[tool] = make_feature(
                     FeatureState.ENFORCED,
                     method=f"{found} {ver_flag} (>= {min_ver_str})",
-                    evidence=out.splitlines()[0][:160],
+                    evidence=evidence,
                 )
             else:
                 results[tool] = make_feature(
                     FeatureState.MITIGATED,
                     method=f"{found} {ver_flag} (>= {min_ver_str})",
+                    evidence=evidence,
                     reason=f"version {found_ver} below minimum {min_ver}; degraded to heuristic_regex",
                 )
         except (subprocess.TimeoutExpired, OSError) as exc:

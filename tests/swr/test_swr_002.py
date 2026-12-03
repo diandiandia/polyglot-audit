@@ -81,12 +81,16 @@ class TestSWR002(unittest.TestCase):
     # -- 150 unique IDs ----------------------------------------------------
     def test_150_cards_with_unique_ids(self):
         cards = _load_cards()
-        self.assertEqual(len(cards), 150, "catalog must hold 15x10 = 150 cards")
+        self.assertGreaterEqual(len(cards), 150, "catalog keeps the 15x10 = 150 baseline cards")
         ids = [c["id"] for c in cards]
-        self.assertEqual(len(set(ids)), 150, "all 150 card IDs must be unique")
+        self.assertEqual(len(set(ids)), len(cards), "all card IDs must be unique")
 
     def test_card_ids_match_declared_catalog_ids(self):
-        """Every language ships exactly the 10 declared IDs (DSR-039..043)."""
+        """Every language keeps the 10 declared baseline IDs (DSR-039..043).
+
+        V2.1 lifecycle (SDR21-032): incremental ``active`` cards may follow the
+        same ``<prefix>-NN`` scheme without displacing a baseline card.
+        """
         cards = _load_cards()
         by_lang = {}
         for card in cards:
@@ -94,9 +98,10 @@ class TestSWR002(unittest.TestCase):
         self.assertEqual(set(by_lang), set(CATALOG_LANGUAGES))
         for lang, expected_prefix in CATALOG_LANGUAGES.items():
             ids = sorted(by_lang.get(lang, []))
-            self.assertEqual(len(ids), 10, f"{lang} must ship 10 cards")
             expected = [f"{expected_prefix}-{n:02d}" for n in range(1, 11)]
-            self.assertEqual(ids, expected, f"{lang} card IDs must be {expected}")
+            self.assertTrue(set(expected) <= set(ids), f"{lang} must keep baseline IDs {expected}")
+            for card_id in ids:
+                self.assertRegex(card_id, rf"^{expected_prefix}-\d{{2,}}$", lang)
             for card in cards:
                 if card["language"] == lang:
                     self.assertEqual(card["language"], lang)
@@ -164,11 +169,11 @@ class TestSWR002(unittest.TestCase):
             )
 
     def test_index_json_covers_exactly_the_language_cards(self):
-        """The per-language index has the same 10 entries as the card files."""
+        """The per-language index has the same entries as the card files."""
         for lang in CATALOG_LANGUAGES:
             lang_dir = KNOWLEDGE_DIR / "languages" / lang
             index = self.catalog.get_language_index(lang)
-            self.assertEqual(len(index), 10, f"{lang} index must hold 10 entries")
+            self.assertGreaterEqual(len(index), 10, f"{lang} index must hold its baseline entries")
             card_ids = {
                 json.load(open(p, encoding="utf-8"))["id"]
                 for p in lang_dir.glob("*.json")
@@ -184,13 +189,13 @@ class TestSWR002(unittest.TestCase):
         total = 0
         for lang in CATALOG_LANGUAGES:
             cards = self.catalog.get_all_cards_for_language(lang)
-            self.assertEqual(len(cards), 10, lang)
+            self.assertEqual(len(cards), len(self.catalog.get_language_index(lang)), lang)
             total += len(cards)
             for card in cards:
                 loaded = self.catalog.get_card(card["id"])
                 self.assertIsNotNone(loaded, card["id"])
                 self.assertEqual(loaded["id"], card["id"])
-        self.assertEqual(total, 150)
+        self.assertEqual(total, len(_load_cards()))
 
     # -- pending_review is a compliant status, not a defect ----------------
     def test_pending_review_is_compliant_status_not_a_defect(self):
@@ -271,12 +276,14 @@ class TestSWR002(unittest.TestCase):
             any(line.startswith("- [JAVASCRIPT]") for line in base),
             base,
         )
-        self.assertEqual(len(base), 10, "TS expands the full JS index")
+        self.assertEqual(
+            len(base), len(self.catalog.get_language_index("javascript")), "TS expands the full JS index"
+        )
 
     def test_cpp_always_includes_c_base(self):
         self.assertEqual(get_base_languages("cpp"), ["c"])
         _, base = self.catalog.get_applicable_indices("cpp")
-        self.assertEqual(len(base), 10)
+        self.assertEqual(len(base), len(self.catalog.get_language_index("c")))
         self.assertTrue(all(line.startswith("- [C]") for line in base))
 
     def test_kotlin_jvm_condition_mapping(self):
@@ -285,7 +292,7 @@ class TestSWR002(unittest.TestCase):
         self.assertEqual(get_base_languages("kotlin", platform_is_jvm=False), [])
         # JVM confirmed: the Java index expands under the [JAVA] marker.
         _, base_jvm = self.catalog.get_applicable_indices("kotlin", is_jvm=True)
-        self.assertEqual(len(base_jvm), 10)
+        self.assertEqual(len(base_jvm), len(self.catalog.get_language_index("java")))
         self.assertTrue(all(line.startswith("- [JAVA]") for line in base_jvm))
         # Known non-JVM: no Java lines at all.
         _, base_native = self.catalog.get_applicable_indices("kotlin", is_jvm=False)
@@ -299,10 +306,10 @@ class TestSWR002(unittest.TestCase):
         self.assertEqual(get_base_languages("scala", platform_is_jvm=False), [])
 
     def test_primary_language_cards_load_for_every_conditional_language(self):
-        """Kotlin/Scala/TS ship their own 10 cards besides the base index."""
+        """Kotlin/Scala/TS ship their own (>=10) cards besides the base index."""
         for lang in ("kotlin", "scala", "typescript", "javascript"):
             cards = self.catalog.get_all_cards_for_language(lang)
-            self.assertEqual(len(cards), 10, lang)
+            self.assertGreaterEqual(len(cards), 10, lang)
             for card in cards:
                 self.assertTrue(card["public_references"], card["id"])
                 self.assertTrue(card["platform_conditions"], card["id"])

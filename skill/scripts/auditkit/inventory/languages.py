@@ -166,16 +166,20 @@ class LanguageResolver:
         }
 
         has_jvm_evidence = False
-        has_c_interface_signals = "c" in langs_present
+        # SDR21-023: C is attached to C++ only on a real C-interface/raw-memory
+        # signal in C++ sources or shared `.h` headers; the mere presence of
+        # `.c`/`.h` files is not evidence of a C++→C boundary.
+        has_c_interface_signals = False
         for f in files:
             p = str(f.get("path") or "")
             base = os.path.basename(p)
             if base in self.JVM_BUILD_FILES or str(f.get("language", "")).lower() == "java":
                 has_jvm_evidence = True
-            if snapshot_root and not f.get("is_binary") and f.get("language") in ("cpp", "c"):
+            scan_for_c = f.get("language") == "cpp" or p.endswith(".h")
+            if "cpp" in langs_present and snapshot_root and not f.get("is_binary") and scan_for_c:
                 try:
                     txt = (Path(snapshot_root) / p).read_text(encoding="utf-8", errors="replace")
-                    if re.search(self.C_INTERFACE_RE, txt) or p.endswith((".h", ".c")):
+                    if re.search(self.C_INTERFACE_RE, txt):
                         has_c_interface_signals = True
                 except OSError:
                     pass

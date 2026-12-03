@@ -178,6 +178,9 @@ LABELS: Dict[str, Dict[str, str]] = {
         "urgency_label": "Urgency Distribution",
         "salvaged_banner": "> **[WARNING] SALVAGED FROM CORRUPT LEDGER (`salvaged_from_corrupt`)**: Integrity recovery mode is active; completeness is explicitly NOT claimed and critical outputs require manual verification.",
         "offloaded_note": "Full step trace exceeds inline limit; offloaded to",
+        "card_provenance": "Provenance",
+        "card_provenance_none": "not recorded",
+        "card_moved_note": "Main report size budget reached; full finding card moved to",
     },
     "zh": {
         "report_title": "# 源代码安全审计报告 (Source Code Security Audit Report)",
@@ -294,6 +297,9 @@ LABELS: Dict[str, Dict[str, str]] = {
         "urgency_label": "紧迫度分布",
         "salvaged_banner": "> **[警告] 本次结果来自损坏账本抢救恢复 (`salvaged_from_corrupt`)**：处于恢复态，严禁宣称 `complete`，未核实结论须人工复核。",
         "offloaded_note": "完整追踪正文超过内联限值，已外移至",
+        "card_provenance": "溯源 (Provenance)",
+        "card_provenance_none": "未记录",
+        "card_moved_note": "主报告体积预算已用尽，完整发现卡片已外移至",
     },
 }
 

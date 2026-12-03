@@ -109,6 +109,11 @@ def _resolve_bucket_for_spec(spec: Dict[str, Any], kind: str) -> str:
 class TaskQueue:
     """Transactional task lifecycle manager backed by EventStore and BudgetLedger."""
 
+    #: SDR21-013 / SWR21-012 ④: after its first rejection an in-flight attempt may be
+    #: repaired and resubmitted in the original session at most this many times; the
+    #: next rejection fails the attempt as retryable so the task is requeued instead.
+    MAX_REPAIR_ROUNDS = 2
+
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self.events = EventStore(conn)
@@ -506,6 +511,69 @@ class TaskQueue:
             except sqlite3.Error:
                 pass
 
+    def _record_rejection(
+        self,
+        exc: ValidationRejected,
+        *,
+        attempt_id: str,
+        task_id: str,
+        raw_payload: Any,
+        validation_path: Optional[Path],
+        dry_run: bool,
+    ) -> None:
+        """Write `validation.json` and enforce the bounded original-session repair loop.
+
+        The per-attempt rejection count lives in `validation.json` (same attempt_id ⇒
+        cumulative; a new attempt starts over). Dry runs log but do not count. Once
+        the count reaches ``1 + MAX_REPAIR_ROUNDS`` the still-active attempt is failed
+        as retryable (task requeued, budget released) and the error says so.
+        """
+        prior = 0
+        if validation_path is not None and validation_path.is_file():
+            try:
+                old = json.loads(validation_path.read_text(encoding="utf-8"))
+                if isinstance(old, dict) and old.get("attempt_id") == attempt_id:
+                    prior = int(old.get("rejection_count") or 0)
+            except (OSError, ValueError, TypeError):
+                prior = 0
+        count = prior if dry_run else prior + 1
+        exhausted = False
+        if not dry_run and count >= 1 + self.MAX_REPAIR_ROUNDS:
+            row = self.conn.execute(
+                "SELECT status FROM attempts WHERE attempt_id = ?", (attempt_id,)
+            ).fetchone()
+            if row is not None and str(row["status"]) in ("claimed", "running"):
+                self.fail_attempt(
+                    attempt_id,
+                    "VALIDATION_REJECTED",
+                    f"repair rounds exhausted after {count} rejected submissions "
+                    f"(max {self.MAX_REPAIR_ROUNDS} repairs); task requeued",
+                    retryable=True,
+                )
+                exhausted = True
+        bookkeeping = {
+            "rejection_count": count,
+            "repair_rounds_used": max(0, count - 1),
+            "max_repair_rounds": self.MAX_REPAIR_ROUNDS,
+            "requeued": exhausted,
+            "dry_run": bool(dry_run),
+        }
+        if validation_path is not None:
+            write_validation_log(
+                validation_path,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                raw_payload=raw_payload,
+                violations=list(exc.details.get("violations") or []),
+                extra=bookkeeping,
+            )
+            exc.validation_path = str(validation_path)
+            exc.details["validation_path"] = str(validation_path)
+        exc.details.update(bookkeeping)
+        if exhausted:
+            exc.details["repair_rounds_exhausted"] = True
+            exc.message = f"{exc.message} -- repair rounds exhausted; attempt failed and task requeued"
+
     def submit(
         self,
         attempt_id: str,
@@ -559,19 +627,20 @@ class TaskQueue:
             parsed = strip_transport_envelope(raw_input)
         except (ValueError, json.JSONDecodeError) as exc:
             viols = [Violation(path="$", message=f"Malformed JSON payload: {exc}", rule_id="json_parse")]
-            if resolved_val_path is not None:
-                write_validation_log(
-                    resolved_val_path,
-                    task_id=str(att_meta["task_id"]) if att_meta else "unknown",
-                    attempt_id=attempt_id,
-                    raw_payload={"raw_text": str(raw_input)[:20000]},
-                    violations=viols,
-                )
-            raise ValidationRejected(
+            rejection = ValidationRejected(
                 f"Worker result transport decode failed: {exc}",
                 violations=viols,
                 validation_path=str(resolved_val_path) if resolved_val_path else None,
-            ) from exc
+            )
+            self._record_rejection(
+                rejection,
+                attempt_id=attempt_id,
+                task_id=str(att_meta["task_id"]) if att_meta else "unknown",
+                raw_payload={"raw_text": str(raw_input)[:20000]},
+                validation_path=resolved_val_path,
+                dry_run=dry_run,
+            )
+            raise rejection from exc
 
         result_digest = canonical_json_sha256(parsed)
 
@@ -696,14 +765,6 @@ class TaskQueue:
                 )
 
             if violations:
-                if resolved_val_path is not None:
-                    write_validation_log(
-                        resolved_val_path,
-                        task_id=task_id,
-                        attempt_id=attempt_id,
-                        raw_payload=parsed,
-                        violations=violations,
-                    )
                 raise ValidationRejected(
                     f"Submission rejected with {len(violations)} validation error(s)",
                     violations=violations,
@@ -850,6 +911,22 @@ class TaskQueue:
                     incoming_digest=conflict_context["incoming_digest"],
                     validation_path=resolved_val_path,
                 )
+            raise
+        except ValidationRejected as exc:
+            # Raised by schema/semantic checks or by the in-TX acceptance callback
+            # (e.g. finding.schema violations): roll back, log, count the round.
+            try:
+                self.conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            self._record_rejection(
+                exc,
+                attempt_id=attempt_id,
+                task_id=str(att_meta["task_id"]) if att_meta else "unknown",
+                raw_payload=parsed,
+                validation_path=resolved_val_path,
+                dry_run=dry_run,
+            )
             raise
         except Exception as exc:
             try:

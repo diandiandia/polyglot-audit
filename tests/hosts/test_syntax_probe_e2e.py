@@ -77,6 +77,9 @@ class TestToolAssistedEndToEnd(unittest.TestCase):
             caps = probe_syntax_tools()
         ctags = caps.get("universal-ctags") or {}
         self.assertEqual(ctags.get("state"), FeatureState.ENFORCED, ctags)
+        # SDR21-022: version and registered language set are recorded.
+        self.assertIn("Universal Ctags 5.9.0", ctags.get("evidence", ""))
+        self.assertIn("languages=C,C++", ctags.get("evidence", ""))
 
     def test_executor_and_provider_produce_tool_assisted_fidelity(self):
         with self._with_fake_path():
@@ -96,9 +99,26 @@ class TestToolAssistedEndToEnd(unittest.TestCase):
         entry = units[0]
         self.assertEqual(entry["fidelity"], "tool_assisted")
         self.assertEqual(entry["tool"], "universal-ctags")
+        self.assertEqual(entry["tool_version"], "Universal Ctags 5.9.0")
         symbols = entry["symbols"]
         self.assertTrue(any(s["symbol"] == "compute" for s in symbols), symbols)
         self.assertTrue(all(s["line_start"] >= 1 for s in symbols))
+
+    def test_fidelity_matrix_records_tool_version(self):
+        from auditkit.inventory.signals import build_syntax_index
+
+        with self._with_fake_path():
+            caps = probe_syntax_tools()
+            executor = build_syntax_executor(snapshot_root=str(self.src))
+            res = build_syntax_index(
+                {"files": [{"path": "native.c", "language": "c", "line_count": 6, "bytes": 60}]},
+                self.src,
+                probe_caps={"tools": caps},
+                tool_executor=executor,
+            )
+        entry = res["parse_fidelity_matrix"]["c"]
+        self.assertEqual(entry["fidelity"], "tool_assisted")
+        self.assertEqual(entry["tool_version"], "Universal Ctags 5.9.0")
 
     def test_missing_binary_degrades_honestly_to_heuristic_regex(self):
         # Empty PATH: no ctags -> registry marks unknown -> provider falls back.

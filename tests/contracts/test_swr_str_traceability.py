@@ -10,6 +10,9 @@ Mechanically guarantees the binding defined in ``SWR_STR_TRACEABILITY_V2_1.md``:
 - Proposition C (evidence reality): every evidence path cited by an STR exists
   on disk under ``tests/`` or ``tools/`` -- a test requirement may only point
   at runnable test assets, never at prose.
+- Proposition D (doc == JSON): the human-readable tables (§2 rows, §3 forward
+  matrix) and the §4 status counts in ``SWR_STR_TRACEABILITY_V2_1.md`` agree
+  with the JSON, so the prose view cannot drift from the authoritative data.
 
 Machine-readable single source: ``docs/design/swr_str_traceability_v2_1.json``.
 """
@@ -23,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DESIGN_DIR = REPO_ROOT / "docs" / "design"
 SWR_DOC = DESIGN_DIR / "SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md"
 TRACE_JSON = DESIGN_DIR / "swr_str_traceability_v2_1.json"
+STR_DOC = DESIGN_DIR / "SWR_STR_TRACEABILITY_V2_1.md"
 
 
 def _defined_swr_ids() -> set:
@@ -95,6 +99,56 @@ class TestSwrStrTraceability(unittest.TestCase):
                     (s.get("gap_reason") or "").strip(),
                     f"{s['str']} is {s['status']} without gap_reason",
                 )
+
+    def test_proposition_d_document_tables_match_json(self):
+        text = STR_DOC.read_text(encoding="utf-8")
+        by_id = {s["str"]: s for s in self.strs}
+
+        listing = text.split("## 2. ")[1].split("## 3. ")[0]
+        rows = {}
+        for line in listing.splitlines():
+            m = re.match(r"\|[^|]*\|\s*`(STR21-\d{3})`\s*\|", line)
+            if m:
+                rows[m.group(1)] = [c.strip() for c in line.strip().strip("|").split("|")]
+        self.assertEqual(sorted(rows), sorted(by_id), "§2 rows != JSON strs")
+        for sid, cells in rows.items():
+            entry = by_id[sid]
+            with self.subTest(str=sid):
+                self.assertEqual(re.findall(r"SWR21-\d{3}", cells[2]), entry["source_swr"])
+                self.assertEqual(re.findall(r"L[1-5]", cells[3]), entry["layers"])
+                self.assertEqual(cells[6], entry["status"])
+                stems = {Path(e).stem for e in entry["evidence"]}
+                cited = [re.sub(r"\(.*?\)", "", t).strip() for t in cells[5].split(",") if t.strip()]
+                self.assertTrue(cited and set(cited) <= stems, f"§2 evidence {cited} vs JSON {sorted(stems)}")
+
+        forward: dict = {}
+        for s in self.strs:
+            for swr in s["source_swr"]:
+                forward.setdefault(swr, set()).add(s["str"])
+        matrix = text.split("## 3. ")[1].split("## 4. ")[0]
+        seen = set()
+        for line in matrix.splitlines():
+            m = re.match(r"\|\s*`(SWR21-\d{3})`\s*\|(.*)\|", line)
+            if not m:
+                continue
+            cell = m.group(2)
+            ids = set(re.findall(r"STR21-\d{3}", cell))
+            for lo, hi in re.findall(r"STR21-(\d{3})`～`STR21-(\d{3})", cell):
+                ids |= {f"STR21-{i:03d}" for i in range(int(lo), int(hi) + 1)}
+            seen.add(m.group(1))
+            self.assertEqual(ids, forward.get(m.group(1), set()), f"§3 row {m.group(1)}")
+        self.assertEqual(seen, self.swr_defined)
+
+        counts = re.search(
+            r"\*\*(\d+)/(\d+) 条 STR.*?`EVIDENCED` (\d+) 条、`PARTIAL` (\d+) 条、`GAP` (\d+) 条", text
+        )
+        self.assertIsNotNone(counts, "§4 status sentence not found")
+        statuses = [s["status"] for s in self.strs]
+        self.assertEqual(
+            tuple(int(g) for g in counts.groups()),
+            (len(self.strs), len(self.strs), statuses.count("EVIDENCED"),
+             statuses.count("PARTIAL"), statuses.count("GAP")),
+        )
 
     def test_full_chain_counts_consistent_with_sdr_swr_binding(self):
         # Cross-check with the SDR<->SWR binding baseline: same 25 SWRs, and the

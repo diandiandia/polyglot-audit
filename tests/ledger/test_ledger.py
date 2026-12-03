@@ -211,6 +211,61 @@ class TestLedgerV21(unittest.TestCase):
         ).fetchone()["cnt"]
         self.assertEqual(verify_row, 1)
 
+    def test_rejected_submissions_get_two_repair_rounds_then_requeue(self):
+        """SDR21-013 / SWR21-012 ④: an in-session attempt gets ≤2 repair rounds;
+        the 3rd rejection fails it as retryable (task requeued, budget released).
+        Dry runs and callback-raised rejections are logged; dry runs do not count."""
+        tid = self.queue.enqueue(self.run_id, "hunt:u-rep", "hunt", _hunt_spec("u-rep"))
+        att = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)["attempt_id"]
+        bad = {"schema_version": "2.1", "task_id": tid, "attempt_id": att, "kind": "hunt"}
+        val_path = self.temp_dir / "tasks" / tid / "validation.json"
+
+        def _reject(payload, **kw):
+            with self.assertRaises(ValidationRejected) as ctx:
+                self.queue.submit(att, payload, mode="in_session", run_dir=self.temp_dir, **kw)
+            return ctx.exception, json.loads(val_path.read_text(encoding="utf-8"))
+
+        exc, log = _reject(bad)
+        self.assertEqual((log["rejection_count"], log["repair_rounds_used"], log["requeued"]), (1, 0, False))
+        exc, log = _reject(bad, dry_run=True)
+        self.assertEqual(log["rejection_count"], 1, "dry runs must not consume repair rounds")
+
+        def _schema_violation():
+            raise ValidationRejected("finding record violates finding.schema.json", violations=[])
+
+        exc, log = _reject(_worker_result(tid, att, "hunt"), in_tx_callback=_schema_violation)
+        self.assertEqual((log["rejection_count"], log["requeued"]), (2, False))
+        self.assertEqual(
+            self.conn.execute("SELECT status FROM attempts WHERE attempt_id = ?", (att,)).fetchone()["status"],
+            "claimed",
+        )
+
+        exc, log = _reject("{not json")
+        self.assertEqual((log["rejection_count"], log["repair_rounds_used"], log["requeued"]), (3, 2, True))
+        self.assertTrue(exc.details["repair_rounds_exhausted"])
+        self.assertEqual(
+            self.conn.execute("SELECT status FROM attempts WHERE attempt_id = ?", (att,)).fetchone()["status"],
+            "failed",
+        )
+        self.assertEqual(
+            self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (tid,)).fetchone()["state"],
+            "failed",
+        )
+        failed = [e for e in self.store.get_events(self.run_id) if e["event_type"] == "attempt_failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0]["payload"]["retryable"])
+        self.assertEqual(failed[0]["payload"]["error_code"], "VALIDATION_REJECTED")
+        self.assertEqual(self.store.replay_events(self.run_id)["tasks"][tid]["state"], "failed")
+
+        # Requeued: a fresh attempt starts a new repair budget.
+        att2 = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)["attempt_id"]
+        self.assertNotEqual(att2, att)
+        bad2 = dict(bad, attempt_id=att2)
+        with self.assertRaises(ValidationRejected):
+            self.queue.submit(att2, bad2, mode="in_session", run_dir=self.temp_dir)
+        log2 = json.loads(val_path.read_text(encoding="utf-8"))
+        self.assertEqual((log2["attempt_id"], log2["rejection_count"]), (att2, 1))
+
     def test_enqueue_content_conflict_and_claim_blocked_when_paused(self):
         tid1 = self.queue.enqueue(self.run_id, "hunt:k1", "hunt", _hunt_spec("u-1"))
         # Same key + same spec is idempotent

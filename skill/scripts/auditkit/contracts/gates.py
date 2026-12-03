@@ -204,7 +204,7 @@ class GateEngine:
                     "G0-4",
                     "Plan & Dual Denominators",
                     "pass",
-                    f"plan_scoped_total={scoped_total} <= snapshot_total={snap_total}; units={len(plan['units'])}",
+                    f"plan_scoped_total={scoped_total} files <= snapshot_total={snap_total} files; units={len(plan['units'])}",
                 )
             )
         else:

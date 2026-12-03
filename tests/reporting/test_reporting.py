@@ -743,6 +743,27 @@ class TestV21ReportingContracts(ReportingTestBase):
         self.assertIn("P0=1", report_md)
         self.assertIn("details/F-001.md", report_md)
 
+        # SDR21-005: G4 inputs are no longer hardcoded — caller's revision
+        # inconsistency and a B1 secret literal both block publication.
+        stale_gctx = dict(
+            gctx, revision_consistent=False, generation_id="gen-00000003", db_generation_id="gen-00000003"
+        )
+        with self.assertRaisesRegex(StorageError, "G3=None; G4=Revision/artifact mismatch"):
+            gen.stage_and_publish(
+                3,
+                generation_id="gen-00000003",
+                findings=findings,
+                coverage_summary=sample_coverage_summary(),
+                cost_metrics=sample_cost_metrics(),
+                events=[],
+                gate_engine=GateEngine(),
+                gate_context=stale_gctx,
+            )
+        self.assertNotIn("gen-00000003", self.read("report/REPORT.md"))
+        secret = "AKIA" + "IOSFODNN7EXAMPLE"
+        self.assertFalse(gen._layer_b1_clean([("report_json", "report/findings.json", False, secret.encode())]))
+        self.assertTrue(gen._layer_b1_clean([("portable", "skill-review/portable.json", False, secret.encode())]))
+
         # JSON keys and enums remain English even when report_language == 'zh'
         findings_disk = json.loads(self.read("report/findings.json"))
         self.assertEqual(findings_disk[0]["verdict"], "confirmed")
@@ -756,6 +777,48 @@ class TestV21ReportingContracts(ReportingTestBase):
         gen_salv_ok = Generator(self.run_id, "snp-01", "salvaged_from_corrupt", self.art_mgr)
         gen_salv_ok.stage_and_publish(2, findings=findings, salvaged_from_corrupt=True)
         self.assertIn("SALVAGED FROM CORRUPT LEDGER", self.read("report/REPORT.md"))
+
+    def test_finding_card_layout_provenance_and_main_report_budget(self):
+        """SDR21-036: the fixed card ends with provenance, factors follow the
+        verdict, whole cards beyond the REPORT.md budget move to
+        report/details/<fid>.md, and first-screen denominators name their unit."""
+        gen = self.make_generator()
+        findings = []
+        for i in range(1, 4):
+            f = json.loads(json.dumps(sample_findings()[0]))
+            f["finding_id"] = f"F-00{i}"
+            f["provenance"] = {"hunt_tasks": [f"HT-{i}"], "verify_tasks": [f"VT-{i}"]}
+            findings.append(f)
+
+        md, off = gen._render_main_report_with_offload(
+            findings, sample_coverage_summary(), "gen-1", main_report_max_bytes=0
+        )
+        self.assertEqual(off, [])
+        self.assertIn("**Coverage Breakdown** (lines): snapshot_total=", md)
+        card = md[md.index("### F-001"):md.index("### F-002")]
+        markers = (
+            "**Verdict**", "**Impact**", "**Exploitability**", "**Source**", "**Sink**",
+            "**Guards**", "**Attack Preconditions**", "**Remediation**",
+            "**Provenance**: hunt_tasks=`HT-1`; verify_tasks=`VT-1`",
+        )
+        positions = [card.index(m) for m in markers]
+        self.assertEqual(positions, sorted(positions))
+
+        budget = len(md[:md.index("### F-002")].encode("utf-8")) + 40
+        md_b, off_b = gen._render_main_report_with_offload(
+            findings, sample_coverage_summary(), "gen-1", main_report_max_bytes=budget
+        )
+        self.assertIn("hunt_tasks=`HT-1`", md_b)
+        self.assertEqual([p for p, _ in off_b], ["report/details/F-002.md", "report/details/F-003.md"])
+        self.assertNotIn("HT-2", md_b)
+        self.assertIn("- [F-002](details/F-002.md) [P0]", md_b)
+        self.assertIn("- [F-003](details/F-003.md) [P0]", md_b)
+        detail = dict(off_b)["report/details/F-002.md"]
+        self.assertIn("hunt_tasks=`HT-2`", detail)
+        self.assertIn("**Remediation**", detail)
+        for i in range(1, 4):
+            self.assertIn(f"| F-00{i} | **P0** |", md_b)
+        self.assertLessEqual(len(md_b[:md_b.index("> Main report size budget")].encode("utf-8")), budget)
 
 
 

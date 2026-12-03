@@ -128,9 +128,21 @@ class KnowledgeCatalog:
             raise ValueError(f"Unknown extension pack: {pack_id}")
         self._extension_packs[pack_id]["enabled"] = True
 
+    def active_extension_roots(self) -> List[Path]:
+        """Root directories of the enabled extension packs (for S0 signal loading)."""
+        return [Path(p["root"]) for p in self._active_extension_packs()]
 
-
-
+    def active_extension_summary(self) -> List[Dict[str, Any]]:
+        """Disclosure records (id/version/framework/root) of the enabled extension packs."""
+        return [
+            {
+                "pack_id": p["pack_id"],
+                "version": p["version"],
+                "framework": p["framework"],
+                "root": str(p["root"]),
+            }
+            for p in self._active_extension_packs()
+        ]
 
     def _active_extension_packs(
         self, enabled_extensions: Optional[Iterable[str]] = None

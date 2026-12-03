@@ -70,6 +70,7 @@ from auditkit.reporting.secret_masker import (
 from auditkit.reporting.self_review import SelfReview
 
 DEFAULT_INLINE_BODY_MAX_BYTES = 16 * 1024
+DEFAULT_MAIN_REPORT_MAX_BYTES = 512 * 1024
 
 _logger = logging.getLogger("auditkit.reporting.generator")
 
@@ -281,18 +282,21 @@ class ReportGenerator:
             raise StorageError(f"G4 Layer B2 boundary violation: {b2_errs or ['export_locked != True']}")
 
         if gate_context is not None and engine is not None:
+            # SDR21-005: G3/G4 facts come from the caller's context and a real
+            # Layer B1 scan of the staged payloads — never hardcoded `True`.
+            revision_consistent = bool(gate_context.get("revision_consistent", True))
             g3_ctx = dict(gate_context)
             g3_ctx.update({
                 "salvaged_from_corrupt": salvaged,
                 "target_terminal": self.run_state,
                 "generation_id": gen_marker,
-                "revision_consistent": True,
+                "revision_consistent": revision_consistent,
             })
             g3 = engine.evaluate(self.run_id, "G3", g3_ctx)
             g4_ctx = dict(gate_context)
             g4_ctx.update({
-                "revision_consistent": True,
-                "export_sanitized_b1": True,
+                "revision_consistent": revision_consistent,
+                "export_sanitized_b1": self._layer_b1_clean(payloads),
                 "export_sanitized_b2": b2_clean,
                 "portable_present": True,
                 "skill_review_present": True,
@@ -524,6 +528,22 @@ class ReportGenerator:
         return payloads
 
     # -------------------------------------------------- staged publication
+    @staticmethod
+    def _layer_b1_clean(payloads: List[Tuple[str, str, bool, bytes]]) -> bool:
+        """True when no staged B1 text deliverable still carries a maskable secret literal."""
+        for _, rel_path, _, content in payloads:
+            if rel_path.endswith("portable.json"):
+                continue
+            if not rel_path.startswith(("report/", "skill-review/SKILL-REVIEW")):
+                continue
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if mask_secrets(text) != text:
+                return False
+        return True
+
     def _stage_and_publish(
         self,
         payloads: List[Tuple[str, str, bool, bytes]],
@@ -707,9 +727,16 @@ class ReportGenerator:
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         salvaged: bool = False,
         capabilities: Optional[Dict[str, Any]] = None,
+        main_report_max_bytes: int = DEFAULT_MAIN_REPORT_MAX_BYTES,
     ) -> Tuple[str, List[Tuple[str, str]]]:
         """Render REPORT.md (first-screen executive dashboard + fixed finding card layout)
         and offload oversized finding step traces to ``report/details/<fid>.md``.
+
+        ``main_report_max_bytes`` bounds REPORT.md up to the last inline card
+        (SDR21-036): once the next card would exceed it, that card and every
+        later one move whole to ``report/details/<fid>.md`` and only a one-line
+        pointer stays inline. The first screen and the summary table are never
+        moved. ``0`` disables the budget.
         """
         t = self._lang.t
         confirmed = [f for f in findings if f.get("verdict") == "confirmed"]
@@ -718,9 +745,12 @@ class ReportGenerator:
         offloaded: List[Tuple[str, str]] = []
 
         # Sort confirmed by urgency P0 -> P1 -> P2 -> P3
-        def urgency_key(f: Dict[str, Any]) -> int:
+        def urgency_label(f: Dict[str, Any]) -> str:
             _rating = f.get("rating")
-            urg = _rating.get("final_urgency", "P3") if isinstance(_rating, dict) else "P3"
+            return _rating.get("final_urgency", "P3") if isinstance(_rating, dict) else "P3"
+
+        def urgency_key(f: Dict[str, Any]) -> int:
+            urg = urgency_label(f)
             return URGENCY_ORDER.index(urg) if urg in URGENCY_ORDER else -1
 
         sorted_confirmed = sorted(confirmed, key=urgency_key, reverse=True)
@@ -788,7 +818,7 @@ class ReportGenerator:
             f"- **{t('run_id')}**: `{self.run_id}` | **{t('snapshot_id')}**: `{self.snapshot_id}`",
             f"- **{t('status')}**: `{self._state_label()}` | **{t('generation')}**: `{generation_id}`",
             f"- **{t('fidelity_label')}**: {fid_str}",
-            f"- **{t('coverage_label')}**: snapshot={snap_total}, plan_scoped={plan_total}, context_supplied={ctx_disp}, observed_read={obs_disp}, verified_anchor={ver_disp}",
+            f"- **{t('coverage_label')}** (lines): snapshot_total={snap_total}, plan_scoped_total={plan_total}, context_supplied={ctx_disp}, observed_read={obs_disp}, verified_anchor={ver_disp}",
             f"- **{t('urgency_label')}**: P0={urg_counts['P0']}, P1={urg_counts['P1']}, P2={urg_counts['P2']}, P3={urg_counts['P3']} | **{t('confirmed_findings')}**: {len(confirmed)} | **{t('needs_validation')}**: {len(needs_val)} | **{t('unverified_count')}**: {len(unverified)}",
         ])
         if half_chains:
@@ -823,8 +853,15 @@ class ReportGenerator:
 
         lines.append(t("detailed_findings"))
         lines.append("")
-        for f in sorted_confirmed:
-          try:
+
+        def _safe_fid(fid: str) -> str:
+            return "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in fid)
+
+        def _card(f: Dict[str, Any], inline_limit: int) -> Tuple[List[str], List[Tuple[str, str]]]:
+            """Fixed card layout (SDR21-036): id/urgency -> verdict/level/factors ->
+            Source->Sink chain -> guards -> preconditions -> remediation -> provenance."""
+            card: List[str] = []
+            card_off: List[Tuple[str, str]] = []
             fid = str(f.get("finding_id") or "F-UNKNOWN")
             _rating = f.get("rating")
             urg = _rating.get("final_urgency", "P3") if isinstance(_rating, dict) else "P3"
@@ -843,14 +880,24 @@ class ReportGenerator:
                     step_lines.append(f"  {idx}. {s}")
 
             steps_blob = "\n".join(step_lines).encode("utf-8")
-            lines.append(f"### {fid} [{urg}] {title}")
-            lines.append("")
-            lines.append(f"- **{t('verdict')}**: `{f.get('verdict')}` | **{t('evidence_level')}**: `{f.get('evidence_level')}` | **{t('severity')}**: `{sev}`")
-            lines.append(f"- **Source**: `{source.get('path')}:{source.get('line')}` ({source.get('kind', 'input')})")
-            lines.append(f"- **Sink**: `{sink.get('path')}:{sink.get('line')}` ({sink.get('kind', 'sensitive_op')})")
-            lines.append(t("taint_path"))
-            if inline_body_max_bytes > 0 and len(steps_blob) > inline_body_max_bytes:
-                safe_fid = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in fid)
+            card.append(f"### {fid} [{urg}] {title}")
+            card.append("")
+            card.append(f"- **{t('verdict')}**: `{f.get('verdict')}` | **{t('evidence_level')}**: `{f.get('evidence_level')}` | **{t('severity')}**: `{sev}`")
+            rating = _rating if isinstance(_rating, dict) else {}
+            factors = rating.get("factor_reasons", {}) or {}
+            card.append(
+                f"- **{t('impact')}**: {rating.get('impact', 'N/A')} — "
+                f"{factors.get('impact_why', 'N/A')}"
+            )
+            card.append(
+                f"- **{t('exploitability')}**: {rating.get('exploitability', 'N/A')} — "
+                f"{factors.get('exploitability_why', 'N/A')}"
+            )
+            card.append(f"- **Source**: `{source.get('path')}:{source.get('line')}` ({source.get('kind', 'input')})")
+            card.append(f"- **Sink**: `{sink.get('path')}:{sink.get('line')}` ({sink.get('kind', 'sensitive_op')})")
+            card.append(t("taint_path"))
+            if inline_limit > 0 and len(steps_blob) > inline_limit:
+                safe_fid = _safe_fid(fid)
                 detail_rel = f"report/details/{safe_fid}.md"
                 detail_md = "\n".join([
                     f"# Finding Detail: {fid}",
@@ -860,49 +907,86 @@ class ReportGenerator:
                     "## Full Taint Path",
                     *step_lines,
                 ])
-                offloaded.append((detail_rel, detail_md))
-                lines.append(f"  - {t('offloaded_note')} [`details/{safe_fid}.md`](details/{safe_fid}.md) ({len(steps_blob)} bytes)")
+                card_off.append((detail_rel, detail_md))
+                card.append(f"  - {t('offloaded_note')} [`details/{safe_fid}.md`](details/{safe_fid}.md) ({len(steps_blob)} bytes)")
                 for preview in step_lines[:3]:
-                    lines.append(preview)
+                    card.append(preview)
             else:
-                lines.extend(step_lines)
+                card.extend(step_lines)
 
             guards = f.get("guards", []) or []
-            lines.append(f"- **{t('guards')}**:")
+            card.append(f"- **{t('guards')}**:")
             if guards:
                 for g in guards:
                     if isinstance(g, dict):
-                        lines.append(
+                        card.append(
                             f"  - `{g.get('guard_id', '')}` [{g.get('status', 'unknown')}] "
                             f"{g.get('mechanism', '')} "
                             f"(applicability: {g.get('applicability', 'N/A')})"
                         )
                     else:
-                        lines.append(f"  - {g}")
+                        card.append(f"  - {g}")
             else:
-                lines.append(f"  - {t('guards_none')}")
-            lines.append(f"- **{t('attacker')}**: `{f.get('attacker', 'unknown')}`")
+                card.append(f"  - {t('guards_none')}")
+            card.append(f"- **{t('attacker')}**: `{f.get('attacker', 'unknown')}`")
             preconds = f.get("preconditions", []) or []
             if preconds:
                 for p in preconds:
-                    lines.append(f"- **{t('preconditions')}**: {p}")
+                    card.append(f"- **{t('preconditions')}**: {p}")
             else:
-                lines.append(f"- **{t('preconditions')}**: {t('preconditions_none')}")
-            rating = f.get("rating", {}) or {}
-            factors = rating.get("factor_reasons", {}) or {}
-            lines.append(
-                f"- **{t('impact')}**: {rating.get('impact', 'N/A')} — "
-                f"{factors.get('impact_why', 'N/A')}"
-            )
-            lines.append(
-                f"- **{t('exploitability')}**: {rating.get('exploitability', 'N/A')} — "
-                f"{factors.get('exploitability_why', 'N/A')}"
-            )
+                card.append(f"- **{t('preconditions')}**: {t('preconditions_none')}")
 
-            lines.append("")
-            lines.append(f"{t('remediation')}: {remediation.get('change', 'N/A')}")
-            lines.append(f"{t('regression_test')}: {remediation.get('regression_test', 'N/A')}")
-            lines.append("")
+            card.append("")
+            card.append(f"{t('remediation')}: {remediation.get('change', 'N/A')}")
+            card.append(f"{t('regression_test')}: {remediation.get('regression_test', 'N/A')}")
+            prov = f.get("provenance")
+            if isinstance(prov, dict) and prov:
+                prov_disp = "; ".join(
+                    f"{k}=" + (", ".join(f"`{x}`" for x in v) if isinstance(v, list) else f"`{v}`")
+                    for k, v in prov.items()
+                    if v not in (None, "", [])
+                ) or t("card_provenance_none")
+            elif prov:
+                prov_disp = f"`{prov}`"
+            else:
+                prov_disp = t("card_provenance_none")
+            card.append(f"- **{t('card_provenance')}**: {prov_disp}")
+            card.append("")
+            return card, card_off
+
+        used_bytes = len("\n".join(lines).encode("utf-8"))
+        budget_note_emitted = False
+        for f in sorted_confirmed:
+          try:
+            card, card_off = _card(f, inline_body_max_bytes)
+            card_bytes = len("\n".join(card).encode("utf-8")) + 1
+            if main_report_max_bytes > 0 and (
+                budget_note_emitted or used_bytes + card_bytes > main_report_max_bytes
+            ):
+                # Total main-report budget exceeded: the whole card moves to
+                # report/details/<fid>.md; the summary table keeps its row.
+                fid = str(f.get("finding_id") or "F-UNKNOWN")
+                safe_fid = _safe_fid(fid)
+                full_card, _ = _card(f, 0)
+                offloaded.append((
+                    f"report/details/{safe_fid}.md",
+                    "\n".join([
+                        f"# Finding Detail: {fid}",
+                        f"- **Generation**: `{generation_id}`",
+                        f"- **Run ID**: `{self.run_id}`",
+                        "",
+                        *full_card,
+                    ]),
+                ))
+                if not budget_note_emitted:
+                    lines.append(f"> {t('card_moved_note')} `report/details/` (main report budget {main_report_max_bytes} bytes):")
+                    lines.append("")
+                    budget_note_emitted = True
+                lines.append(f"- [{fid}](details/{safe_fid}.md) [{urgency_label(f)}] {f.get('title', '')}")
+            else:
+                lines.extend(card)
+                offloaded.extend(card_off)
+                used_bytes += card_bytes
           except Exception as render_err:  # noqa: BLE001 -- per-finding isolation
             fid = f.get("finding_id", "?") if isinstance(f, dict) else "?"
             lines.append(f"### {fid}")
@@ -914,6 +998,8 @@ class ReportGenerator:
             )
             lines.append("")
 
+        if budget_note_emitted:
+            lines.append("")
         lines.append(t("limitations"))
         lines.append("")
         lines.append(t("limitation_static"))

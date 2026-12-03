@@ -58,7 +58,7 @@ if str(SKILL_SCRIPTS) not in sys.path:
 from auditkit.analysis.verifier import Verifier  # noqa: E402
 from auditkit.app import service as service_module  # noqa: E402
 from auditkit.app.service import AuditAppService  # noqa: E402
-from auditkit.contracts.errors import CorruptRunError, InvalidInputError, StateError, StorageError, ValidationRejected
+from auditkit.contracts.errors import CorruptRunError, InvalidInputError, LockHeldError, StateError, StorageError, ValidationRejected
 from auditkit.ledger.artifacts import ArtifactManager  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
 from auditkit.ledger.task_queue import TaskQueue  # noqa: E402
@@ -192,10 +192,11 @@ class PipelineClosureBase(unittest.TestCase):
             },
         }
 
-    def prepared_pyapp(self, budgets=None, report_language="en"):
+    def prepared_pyapp(self, budgets=None, report_language="en", extra_config=None):
         target = self.temp_dir / "target"
         shutil.copytree(FIXTURES_APP, target)
         config = self.make_config(target, budgets=budgets, report_language=report_language)
+        config.update(extra_config or {})
         prep = self.app.prepare(target, self.run_dir, config)
         self.app.activate(self.run_id, self.run_dir)
         return prep
@@ -550,9 +551,9 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         self.assertEqual(len([t for t in self.task_rows() if t["kind"] == "verify"]), 2)
         self.assertEqual(self.gap_events("candidate_deduplicated"), [])
 
-    def _confirm_high_finding(self):
+    def _confirm_high_finding(self, extra_config=None):
         """Full hunt -> verify -> confirmed(High) flow through the service."""
-        self.prepared_pyapp()
+        self.prepared_pyapp(extra_config=extra_config)
         self.drain_recon()
         claims = self.claim_all()
         hunt_claim = next(c for c in claims if c["kind"] != "recon")
@@ -605,6 +606,9 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         so_spec = self.claim_spec(so_claim)
         self.assertTrue(so_spec["second_opinion"])
         self.assertEqual(so_spec["target_finding_id"], finding["finding_id"])
+        # SWR21-020: a heterogeneous second opinion is preferred by default.
+        self.assertEqual(so_spec["second_opinion_strategy"], "heterogeneous")
+        self.assertIn("different model", so_spec["output_contract"])
         corroborate_rec = dict(finding)
         corroborate_rec["provenance"] = {
             **finding["provenance"],
@@ -616,6 +620,8 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         adjudicated = [e for e in self.events("finding_adjudicated") if "resolution" in e]
         self.assertEqual(len(adjudicated), 1)
         self.assertEqual(adjudicated[0]["resolution"], "corroborated")
+        # In-session routing is the host's choice: no driver same-model disclosure.
+        self.assertEqual(self.gap_events("second_opinion_same_driver_model"), [])
 
         self.drain_all_hunts()
         fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
@@ -626,6 +632,34 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         )
         self.assertEqual(on_disk[0]["verdict"], "confirmed")
         self.assertEqual(on_disk[0]["second_opinion"]["resolution"], "corroborated")
+        self.assertEqual(on_disk[0]["second_opinion"]["strategy"], "heterogeneous")
+
+    def test_single_model_second_opinion_uses_reverse_challenge_strategy(self):
+        """`second_opinion_mode: reverse_challenge` (single-model host) carries the
+        adversarial instruction to the worker and is recorded on the adjudication;
+        at most one second-opinion task exists per finding."""
+        hunt_claim, verify_claim, finding = self._confirm_high_finding(
+            extra_config={"second_opinion_mode": "reverse_challenge"}
+        )
+        so_rows = [t for t in self.task_rows() if t["task_key"].startswith("verify:second-opinion:")]
+        self.assertEqual(len(so_rows), 1)
+        so_claim = self.app.next(self.run_id, self.run_dir, batch_size=5)[0]
+        so_spec = self.claim_spec(so_claim)
+        self.assertEqual(so_spec["second_opinion_strategy"], "reverse_challenge")
+        self.assertIn("refute the primary verdict", so_spec["output_contract"])
+        rec = dict(finding)
+        rec["provenance"] = {
+            **finding["provenance"],
+            "verify_tasks": [so_claim["task_id"]],
+            "verify_attempt_id": so_claim["attempt_id"],
+        }
+        rec["reason"] = "refutation failed: no upstream guard reaches the sink"
+        self.submit_claim(so_claim, verify_result(so_claim, [rec]))
+        adjudicated = [e for e in self.events("finding_adjudicated") if "resolution" in e]
+        self.assertEqual(len(adjudicated), 1)
+        on_disk = json.loads((self.run_dir / adjudicated[0]["artifact"]).read_text(encoding="utf-8"))[0]
+        self.assertEqual(on_disk["second_opinion"]["resolution"], "corroborated")
+        self.assertEqual(on_disk["second_opinion"]["strategy"], "reverse_challenge")
 
     def test_second_opinion_conflict_demotes_to_needs_validation(self):
         hunt_claim, verify_claim, finding = self._confirm_high_finding()
@@ -674,6 +708,80 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         self.assertEqual(on_disk["second_opinion"]["primary"]["verdict"], "confirmed")
         self.assertEqual(on_disk["second_opinion"]["secondary"]["verdict"], "rejected")
         self.assertTrue(on_disk["second_opinion"]["secondary"]["anchor"])
+
+    def test_default_budgets_reserve_second_opinion_capacity_with_s4_off(self):
+        """SD §3.4: bucket 3 = High/Critical second opinion + optional S4, and only the
+        S4 share defaults to 0. A RunConfig that omits bucket_3_escalate (S4 off) must
+        still let the second opinion run, never strand the run in `incomplete`."""
+        hunt_claim, verify_claim, finding = self._confirm_high_finding(
+            extra_config={"budgets": {"bucket_1_hunt": 12, "bucket_2_verify": 12}}
+        )
+        conn = get_db_connection(self.run_dir / "events.db")
+        try:
+            row = conn.execute(
+                "SELECT limit_val, metadata_json FROM budget_dimensions "
+                "WHERE run_id = ? AND dimension = 'bucket_3_escalate'",
+                (self.run_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertGreater(row["limit_val"], 0)
+        meta = json.loads(row["metadata_json"])
+        self.assertEqual((meta["enable_s4"], meta["s4_limit"]), (False, 0))
+
+        so_claims = self.app.next(self.run_id, self.run_dir, batch_size=5)
+        self.assertEqual([self.claim_spec(c).get("second_opinion") for c in so_claims], [True])
+        so_claim = so_claims[0]
+        rec = dict(finding)
+        rec["provenance"] = {
+            **finding["provenance"],
+            "verify_tasks": [so_claim["task_id"]],
+            "verify_attempt_id": so_claim["attempt_id"],
+        }
+        rec["reason"] = "independent trace reached the same sink"
+        self.submit_claim(so_claim, verify_result(so_claim, [rec]))
+        self.drain_all_hunts()
+        fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
+        self.assertEqual((fin["final_state"], fin["second_opinion_pending"]), ("complete", []))
+
+    def test_second_opinion_cap_zero_disables_dispatch_and_keeps_run_incomplete(self):
+        """SDR21-019: `budgets.max_second_opinion_per_candidate` is enforced, not
+        decorative -- 0 suppresses the task, records the gap, and G2-2 keeps the
+        run `incomplete` instead of implying a double review."""
+        hunt_claim, verify_claim, finding = self._confirm_high_finding(
+            extra_config={"budgets": {
+                "bucket_1_hunt": 12, "bucket_2_verify": 12, "bucket_3_escalate": 5,
+                "max_second_opinion_per_candidate": 0,
+            }}
+        )
+        so_rows = [t for t in self.task_rows() if t["task_key"].startswith("verify:second-opinion:")]
+        self.assertEqual(so_rows, [])
+        gaps = self.gap_events("second_opinion_pending")
+        self.assertEqual([g.get("finding_id") for g in gaps], [finding["finding_id"]])
+        self.assertIn("max_second_opinion_per_candidate=0", gaps[0]["reason"])
+        self.drain_all_hunts()
+        fin = self.app.finalize(self.run_id, self.run_dir, findings=[])
+        self.assertEqual(fin["final_state"], "incomplete")
+
+    def test_cede_verify_moves_tail_residual_to_starved_second_opinion(self):
+        """SDR21-019: `resume --cede-verify N` is the explicit B2 -> B3 cede; it is
+        refused while Hunt/Verify work is pending and never changes the Run state."""
+        hunt_claim, verify_claim, finding = self._confirm_high_finding(
+            extra_config={"budgets": {"bucket_1_hunt": 12, "bucket_2_verify": 12, "bucket_3_escalate": 0}}
+        )
+        self.drain_all_hunts()
+        self.assertEqual(self.app.next(self.run_id, self.run_dir, batch_size=5), [])
+
+        res = self.app.resume(self.run_id, self.run_dir, cede_verify=1)
+        self.assertEqual(res["state"], "active")
+        self.assertEqual(res["cede"]["bucket_3_remaining"], 1)
+        with self.assertRaises(InvalidInputError):
+            self.app.resume(self.run_id, self.run_dir, cede_verify=1, top_up="bucket_1_hunt=1")
+
+        so_claims = self.app.next(self.run_id, self.run_dir, batch_size=5)
+        self.assertEqual([self.claim_spec(c).get("second_opinion") for c in so_claims], [True])
+        ops = [e.get("operation") for e in self.events("budget_adjusted")]
+        self.assertEqual(ops.count("cede_b2_to_b3"), 2)
 
     def test_pending_second_opinion_recorded_not_implied_done(self):
         hunt_claim, verify_claim, finding = self._confirm_high_finding()
@@ -1316,6 +1424,50 @@ class TestPauseResumeContract(PipelineClosureBase):
         self.assertEqual(
             self.app.status(self.run_id, run_dir=self.run_dir)["state"], "corrupt"
         )
+
+    def test_resume_uses_short_lock_with_bounded_backoff(self):
+        """SDR21-018: resume is a level-2 `short` lock holder — it backs off
+        behind another short holder and is refused only by a live `long` lock."""
+        import subprocess
+        import sys as _sys
+
+        self.prepared_pyapp()
+        self.app.pause(self.run_id, self.run_dir)
+        scripts = str(Path(__file__).resolve().parents[2] / "skill" / "scripts")
+
+        def hold(kind: str, seconds: float) -> subprocess.Popen:
+            proc = subprocess.Popen(
+                [
+                    _sys.executable,
+                    "-c",
+                    (
+                        f"import sys, time; sys.path.insert(0, {scripts!r}); "
+                        "from auditkit.ledger.locks import RunLock; "
+                        f"l = RunLock({str(self.run_dir)!r}, lock_kind={kind!r}, command='holder').acquire(); "
+                        f"print('LOCKED', flush=True); time.sleep({seconds}); l.release()"
+                    ),
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+            return proc
+
+        holder = hold("long", 1.0)
+        try:
+            with self.assertRaises(LockHeldError):
+                self.app.resume(self.run_id, self.run_dir)
+        finally:
+            holder.wait(timeout=10)
+            holder.stdout.close()
+
+        holder = hold("short", 0.5)
+        try:
+            res = self.app.resume(self.run_id, self.run_dir)
+        finally:
+            holder.wait(timeout=10)
+            holder.stdout.close()
+        self.assertEqual(res["state"], "active")
 
     def test_resume_reclaims_expired_in_session_leases(self):
         """RUN-LESSONS L-11 (V2.1 semantics): plain resume converges in-session

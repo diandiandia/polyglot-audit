@@ -454,18 +454,25 @@ def write_validation_log(
     task_id: str,
     attempt_id: str,
     raw_payload: Any,
-    violations: List[Violation],
+    violations: List[Any],
+    extra: Optional[Dict[str, Any]] = None,
 ) -> Path:
-    """Persist rejected raw payload and violations list to `tasks/<id>/validation.json`."""
+    """Persist rejected raw payload and violations list to `tasks/<id>/validation.json`.
+
+    ``violations`` accepts `Violation` objects or their serialized dicts; ``extra``
+    adds bookkeeping fields (e.g. the per-attempt repair-round counter).
+    """
     validation_path.parent.mkdir(parents=True, exist_ok=True)
     log_obj = {
         "task_id": task_id or "unknown",
         "attempt_id": attempt_id or "unknown",
         "raw_hash": canonical_json_sha256(raw_payload),
-        "violations": [v.to_dict() for v in violations],
+        "violations": [v.to_dict() if hasattr(v, "to_dict") else dict(v) for v in violations],
         "raw_payload": raw_payload,
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
+    if extra:
+        log_obj.update(extra)
     validation_path.write_text(json.dumps(log_obj, indent=2, ensure_ascii=False), encoding="utf-8")
     return validation_path
 

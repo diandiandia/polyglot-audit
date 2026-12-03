@@ -128,7 +128,7 @@ class StrongSignalTriage:
         dispositions: Optional[Dict[str, str]] = None,
         cards_cited: Optional[List[str]] = None,
         skipped_ranges: Optional[List[Dict[str, Any]]] = None,
-        unexamined_categories: Optional[List[str]] = None,
+        unexamined_categories: Optional[List[Any]] = None,
         prior_skipped_retries: Optional[Dict[str, int]] = None,
         cleared: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
@@ -166,14 +166,25 @@ class StrongSignalTriage:
                     "blocking_complete": True,
                 })
 
-        for cat in unexamined_categories or []:
-            if isinstance(cat, str) and cat.strip():
-                analysis_gaps.append({
-                    "gap_kind": "unexamined_category",
-                    "category": cat,
-                    "reason": f"S2 category '{cat}' left unexamined (no automatic retry)",
-                    "blocking_complete": True,
-                })
+        # SDR21-027: accept both worker shapes (`"cat"` and `{"category", "reason"}`),
+        # symmetric with `HunterSession`; a dict entry is never silently dropped.
+        for raw_cat in unexamined_categories or []:
+            if isinstance(raw_cat, dict):
+                cat = str(raw_cat.get("category") or "").strip()
+                detail = str(raw_cat.get("reason") or "").strip()
+            elif isinstance(raw_cat, str):
+                cat, detail = raw_cat.strip(), ""
+            else:
+                continue
+            if not cat:
+                continue
+            suffix = f": {detail}" if detail else ""
+            analysis_gaps.append({
+                "gap_kind": "unexamined_category",
+                "category": cat,
+                "reason": f"S2 category '{cat}' left unexamined (no automatic retry){suffix}",
+                "blocking_complete": True,
+            })
 
         out: Dict[str, Any] = {"schema_version": "2.1", "stage": "S2"}
         if triaged.get("records"):
