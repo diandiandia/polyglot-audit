@@ -2,10 +2,10 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游基线：[SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md)；同级绑定基线：[REQUIREMENTS_TRACEABILITY_V2_1.md](REQUIREMENTS_TRACEABILITY_V2_1.md)）。
-> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-025`）与**软件测试需求**（`STR21-001`～`STR21-090`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
+> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-025`）与**软件测试需求**（`STR21-001`～`STR21-101`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
 > - **机读同源**：矩阵内容以 [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；CI 校验：`tests/contracts/test_swr_str_traceability.py`（含本文 §2/§3/§4 与 JSON 的一致性比对）。
 > - **效力与裁决**：本文不含独立机制权力；`STR` 条目是其溯源 `SWR` 条目验收列（"最低验收与必败反例"）的测试化拆解，与 `SWR` 冲突时以 `SWR` 为准，与上游设计冲突时以 `SYSTEM_DESIGN_V2_1.md` 为准。
-> - **前序链条**：`SDR21-xxx`（系统需求，43 条）→ `SWR21-xxx`（软件需求，25 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，69 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
+> - **前序链条**：`SDR21-xxx`（系统需求，43 条）→ `SWR21-xxx`（软件需求，25 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，101 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. 软件测试需求清单（`STR21-001`～`STR21-090`）
+## 2. 软件测试需求清单（`STR21-001`～`STR21-101`）
 
 > 完整条款、证据路径、状态与缺口说明以 JSON 为权威；下表为分组总览。
 
@@ -34,7 +34,7 @@
 | 契约 | `STR21-003` | SWR21-002 | L1 | x-* 剥离黄金一致；未知关键字拒载 | test_schema_fixtures, test_contracts | EVIDENCED |
 | 契约 | `STR21-004` | SWR21-003 | L1 | registry 硬卡计数；未登记一票否决 | test_v21_registry_and_dag, test_ledger | EVIDENCED |
 | 契约 | `STR21-005` | SWR21-004 | L1 | 非法裁决×等级全谱必败 | test_contracts | EVIDENCED |
-| 契约 | `STR21-006` | SWR21-004 | L1 | 17 错误类 + 退出码 1–5 | test_contracts, test_missing_run_dir | EVIDENCED |
+| 契约 | `STR21-006` | SWR21-004 | L1 | 统一错误类全集 + 退出码 1–5 | test_contracts, test_missing_run_dir | EVIDENCED |
 | 门禁 | `STR21-007` | SWR21-005 | L1 | G0–G4 正反夹具 | test_contracts, test_service_finalize | EVIDENCED |
 | 门禁 | `STR21-008` | SWR21-005 | L1 | 导入 DAG 静态守卫 | test_v21_registry_and_dag, test_knowledge | EVIDENCED |
 | 快照 | `STR21-009` | SWR21-006 | L1, L3 | 三根/穿越/逃逸/NFS/零回写 | test_snapshot, test_v21_snapshot_inventory, test_skill_isolation | EVIDENCED |
@@ -119,6 +119,17 @@
 | 知识 | `STR21-088` | SWR21-022 | L1, L2 | 框架扩展包挂载、目标内拒绝、信号进 S0 与披露 | test_v21_service_features, test_knowledge | EVIDENCED |
 | 报告 | `STR21-089` | SWR21-024 | L1 | 卡片固定顺序、末行溯源与主报告体积预算外移 | test_reporting | EVIDENCED |
 | 宿主 | `STR21-090` | SWR21-014 | L1, L3 | 隔离反例探针最佳结果也不能豁免安全确认 | test_probes | EVIDENCED |
+| 契约 | `STR21-091` | SWR21-004 | L1 | downgrade_to_e1/rejected 锚点/F-UNVERIFIED v2.1 全量校验 | test_contracts, test_v21_fixes_regression | EVIDENCED |
+| 快照 | `STR21-092` | SWR21-006 | L1, L3 | 特权禁用硬链接与 mount_mode 写入 run.json | test_v21_snapshot_inventory, test_cli | EVIDENCED |
+| 快照 | `STR21-093` | SWR21-007 | L1, L3 | 卫生排除高于 include/二进制禁扫/不随符号链接 | test_include_scope, test_schema_fixtures | EVIDENCED |
+| 索引 | `STR21-094` | SWR21-008, SWR21-009 | L1 | inventory 零子进程/ast_exact/components/boundaries/框架锚点 | test_v21_registry_and_dag, test_components_detection, test_cross_language_merge | EVIDENCED |
+| 预算 | `STR21-095` | SWR21-013 | L1, L2 | calibrate_backpressure 节流与 refresh_backpressure 解除 | test_v21_fixes_regression, test_v21_ledger_locks_budgets | EVIDENCED |
+| 宿主 | `STR21-096` | SWR21-015 | L1 | stdin EOF/strip_x_keys/RunMismatchError/TerminationUncertainError | test_adapters, test_hosts | EVIDENCED |
+| 入口 | `STR21-097` | SWR21-017 | L1, L2 | pause --reclaim 释放租约与 run --enable-s4 paused 跳过 S4 | test_v21_fixes_regression | EVIDENCED |
+| 流水线 | `STR21-098` | SWR21-020 | L1 | verify_max_files 透传(v2.1)/driver 第二意见反向挑战引导 | test_v21_fixes_regression | EVIDENCED |
+| 报告 | `STR21-099` | SWR21-023 | L1 | context_supplied 扣除例外与溢出区间并集 | test_reporting, test_continuation_batching | EVIDENCED |
+| 报告 | `STR21-100` | SWR21-024 | L1 | finalize 发布 chain-export.json(layer=A) 与 report --export | test_v21_fixes_regression, test_reporting, test_cli | EVIDENCED |
+| 报告 | `STR21-101` | SWR21-024 | L1, L3 | COST.md/invalid_task_ratio 真实损失与 untrusted_derived 告警 | test_v21_fixes_regression, test_self_review, test_s6_slo_gap_metrics | EVIDENCED |
 
 ---
 
@@ -129,27 +140,27 @@
 | `SWR21-001` | `STR21-001`, `STR21-002` |
 | `SWR21-002` | `STR21-003` |
 | `SWR21-003` | `STR21-004`, `STR21-070` |
-| `SWR21-004` | `STR21-005`, `STR21-006`, `STR21-071` |
+| `SWR21-004` | `STR21-005`, `STR21-006`, `STR21-071`, `STR21-091` |
 | `SWR21-005` | `STR21-007`, `STR21-008`, `STR21-058`, `STR21-072` |
-| `SWR21-006` | `STR21-009`, `STR21-073` |
-| `SWR21-007` | `STR21-010`, `STR21-074` |
-| `SWR21-008` | `STR21-011`, `STR21-075` |
-| `SWR21-009` | `STR21-012`, `STR21-013`, `STR21-067`, `STR21-076` |
+| `SWR21-006` | `STR21-009`, `STR21-073`, `STR21-092` |
+| `SWR21-007` | `STR21-010`, `STR21-074`, `STR21-093` |
+| `SWR21-008` | `STR21-011`, `STR21-075`, `STR21-094` |
+| `SWR21-009` | `STR21-012`, `STR21-013`, `STR21-067`, `STR21-076`, `STR21-094` |
 | `SWR21-010` | `STR21-014`, `STR21-015`, `STR21-077` |
 | `SWR21-011` | `STR21-016`, `STR21-078`, `STR21-080` |
 | `SWR21-012` | `STR21-017`, `STR21-018`, `STR21-079` |
-| `SWR21-013` | `STR21-019`～`STR21-021`, `STR21-060`, `STR21-061`, `STR21-080`～`STR21-082` |
+| `SWR21-013` | `STR21-019`～`STR21-021`, `STR21-060`, `STR21-061`, `STR21-080`～`STR21-082`, `STR21-095` |
 | `SWR21-014` | `STR21-022`～`STR21-024`, `STR21-090` |
-| `SWR21-015` | `STR21-025`～`STR21-027`, `STR21-062`, `STR21-063` |
+| `SWR21-015` | `STR21-025`～`STR21-027`, `STR21-062`, `STR21-063`, `STR21-096` |
 | `SWR21-016` | `STR21-028`, `STR21-029`, `STR21-064`, `STR21-065` |
-| `SWR21-017` | `STR21-030`～`STR21-034` |
+| `SWR21-017` | `STR21-030`～`STR21-034`, `STR21-097` |
 | `SWR21-018` | `STR21-035`～`STR21-037`, `STR21-066`, `STR21-084`, `STR21-085` |
 | `SWR21-019` | `STR21-038`, `STR21-039`, `STR21-086` |
-| `SWR21-020` | `STR21-040`～`STR21-043`, `STR21-059`, `STR21-068`, `STR21-082`, `STR21-083` |
+| `SWR21-020` | `STR21-040`～`STR21-043`, `STR21-059`, `STR21-068`, `STR21-082`, `STR21-083`, `STR21-098` |
 | `SWR21-021` | `STR21-044`, `STR21-081`, `STR21-087` |
 | `SWR21-022` | `STR21-045`, `STR21-046`, `STR21-088` |
-| `SWR21-023` | `STR21-047`, `STR21-048` |
-| `SWR21-024` | `STR21-049`～`STR21-051`, `STR21-072`, `STR21-089` |
+| `SWR21-023` | `STR21-047`, `STR21-048`, `STR21-099` |
+| `SWR21-024` | `STR21-049`～`STR21-051`, `STR21-072`, `STR21-089`, `STR21-100`, `STR21-101` |
 | `SWR21-025` | `STR21-052`～`STR21-057`, `STR21-069` |
 
 ---
@@ -163,7 +174,7 @@
 3. **命题 C（证据实在性）**：每条 `STR` 引用的每个证据路径都在仓库中真实存在（`is_file` 断言），且位于 `tests/` 或 `tools/` 之下——**测试需求永远指向可运行的测试，不指向叙述**。
 4. **命题 D（文档与 JSON 同源）**：§2 每行的溯源 SWR、层、状态与证据文件名，§3 正向矩阵，以及下方计数句，均与 JSON 一致。
 
-当前状态（JSON `status` 字段实测口径）：**90/90 条 STR 编号连续且唯一；25/25 条 SWR 全覆盖**；`EVIDENCED` 88 条、`PARTIAL` 2 条、`GAP` 0 条。`STR21-058`～`STR21-069` 为设计评审修复批新增：G2-2、第二意见策略与桶 3 默认额度、多代发布、生产适配器只读参数与 AIMD、热切护栏与共享 UID 披露、溢出覆盖诚实、尾组再平衡与窗口上限、`--adjudicate` 先校验后迁移，以及设计文档一致性守卫。`STR21-070`～`STR21-090` 为残余缺口清理批新增：源码事件登记与 schema 注解双源一致、门禁 G4 输入去硬编码、硬链接前写位校验、控制字符路径排除、工具版本记录、C++→C 接口信号、11×11 状态机穷举、resume 短锁、两轮修复计数、桶 2→桶 3 让渡、S4 子额度、第二意见上限与 driver 同模型缺口、dict 形式例外上报、诱骗注释证伪、同指纹异来源双验、OS 自探针、框架扩展包、卡片顺序与报告体积预算，以及隔离探针不豁免安全确认；每条所引测试均做过变异检验（还原修复即失败）。
+当前状态（JSON `status` 字段实测口径）：**101/101 条 STR 编号连续且唯一；25/25 条 SWR 全覆盖**；`EVIDENCED` 99 条、`PARTIAL` 2 条、`GAP` 0 条。`STR21-058`～`STR21-069` 为设计评审修复批新增：G2-2、第二意见策略与桶 3 默认额度、多代发布、生产适配器只读参数与 AIMD、热切护栏与共享 UID 披露、溢出覆盖诚实、尾组再平衡与窗口上限、`--adjudicate` 先校验后迁移，以及设计文档一致性守卫。`STR21-070`～`STR21-090` 为残余缺口清理批新增；`STR21-091`～`STR21-101` 为全链路审查与回归修复批新增：补充了 `downgrade_to_e1`/`F-UNVERIFIED-*` v2.1、`euid==0` 禁硬链接、卫生排除高于 `include`、`inventory` 零子进程/`components`/`boundaries`、背压解除 `refresh_backpressure`、`pause --reclaim`、`paused` 态跳过 S4、`verify_max_files` 透传、driver 同模型反向挑战引导、`context_supplied` 例外扣除、`candidates/chain-export.json` 自动发布与 `COST.md`/`invalid_task_ratio` 真实核算。
 
 原 2 条 GAP（`STR21-024` 仿真宿主检出、`STR21-033` SKILL.md 机读守卫）与 10 条 PARTIAL 中可闭合的 8 条已在同日闭合批补齐测试（其中 `STR21-002`/`STR21-013`/`STR21-046`/`STR21-051` 连带补齐生产接线：死契约校验点、跨语言合包、泄漏归零工具、S6 两指标）；剩余 `PARTIAL` 2 条均为**外部条件未满足**，按诚实性红线保持待实测：
 

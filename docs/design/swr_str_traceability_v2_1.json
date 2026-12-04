@@ -117,7 +117,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "17 个统一错误类齐备且退出码分段 1/2/3/4/5 映射正确",
+      "clause": "统一错误类层级（contracts/errors.py 全量 AuditError 子类含 InvalidInputError/GateFailedError/LimitExceededError/HostFailureError/SafetyApprovalRequiredError 与 hosts/errors.py 扩展类）齐备且退出码分段 1/2/3/4/5 映射正确",
       "evidence": [
         "tests/contracts/test_contracts.py",
         "tests/cli/test_missing_run_dir.py"
@@ -1465,6 +1465,189 @@
       "clause": "doctor --probe 隔离反例探针是单向的（只产出 not_enforced 或 unknown）：aggressive 档最佳结果下 prepare 仍要求 safety_acceptance.user_approved，否则 SafetyApprovalRequiredError",
       "evidence": [
         "tests/hosts/test_probes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-091",
+      "source_swr": [
+        "SWR21-004"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "downgrade_to_e1 唯一收口回落 E1、rejected 强核验反证锚点，以及合成 F-UNVERIFIED-* 按 v2.1 Schema（fingerprint + verify_task_id/state）通过全量校验",
+      "evidence": [
+        "tests/contracts/test_contracts.py",
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-092",
+      "source_swr": [
+        "SWR21-006"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "特权环境（euid == 0）拒绝建立硬链接（auto 退回整目录复制），mount_mode 与共享校验结果落入 run.json",
+      "evidence": [
+        "tests/snapshot/test_v21_snapshot_inventory.py",
+        "tests/cli/test_cli.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-093",
+      "source_swr": [
+        "SWR21-007"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "卫生排除（VCS/构建产物/二进制）优先级高于显式 include，二进制不建单元且不扫信号，默认不跟随符号链接（follow_symlinks=false）",
+      "evidence": [
+        "tests/snapshot/test_include_scope.py",
+        "tests/contracts/test_schema_fixtures.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-094",
+      "source_swr": [
+        "SWR21-008",
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "inventory 零跨包导入 hosts 且零子进程构造，ast_exact Python 精确边界提取；components 组件归属与 boundaries 跨语言边界归并及 S0 框架构造锚点归纳",
+      "evidence": [
+        "tests/contracts/test_v21_registry_and_dag.py",
+        "tests/snapshot/test_components_detection.py",
+        "tests/snapshot/test_cross_language_merge.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-095",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "动态背压闭环：calibrate_backpressure 在高候选密度触发 throttle_hunt，排队 Verify 积压消化后由 refresh_backpressure 原子解除节流恢复 Hunt 派发",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/ledger/test_v21_ledger_locks_budgets.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-096",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "driver 适配器 stdin 封闭 EOF、独立空 cwd、下发前 strip_x_keys 剥离、RunMismatchError 与退出态不确定（TerminationUncertainError）按可重试故障分类",
+      "evidence": [
+        "tests/hosts/test_adapters.py",
+        "tests/hosts/test_hosts.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-097",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "pause --reclaim 立即失效并释放 in_session 在领孤儿租约返回 pending；run --enable-s4 在 Run 处于 paused 等非活跃态时显式跳过 S4",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-098",
+      "source_swr": [
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "RunConfig.verify_max_files 透传至 Verify 变体搜索（variant_search.schema_version = \"2.1\"）并诚实截断留痕；driver 单模型 heterogeneous 第二意见注入反向挑战引导",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-099",
+      "source_swr": [
+        "SWR21-023"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "五层覆盖口径：context_supplied 严格扣除 skipped_ranges/unexamined_categories 例外，仅按完整渲染与核验锚点区间并集去重核算",
+      "evidence": [
+        "tests/reporting/test_reporting.py",
+        "tests/e2e/test_continuation_batching.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-100",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "finalize 同步导出并原子发布层 A candidates/chain-export.json 至 artifacts 表；report --export（sarif/csv/portable/chains）导出正确",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/reporting/test_reporting.py",
+        "tests/cli/test_cli.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-101",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "clause": "S6 CostTracker 与 SelfReview：COST.md 成本指标（total_tokens/tokens_per_kloc/tasks_per_kloc/cache_hits）、基于 quarantined_tasks/failed_tasks 的 invalid_task_ratio 与 <untrusted_derived> 注入模式告警",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/reporting/test_self_review.py",
+        "tests/performance/test_s6_slo_gap_metrics.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

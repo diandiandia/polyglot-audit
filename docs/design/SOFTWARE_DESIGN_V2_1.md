@@ -126,7 +126,7 @@ flowchart LR
     DB[("events.db + 卷宗")]
     WK["无头 claude/codex Worker 子进程"]
     CLI --> APP
-    MCP --> APP
+    APP -.->|注入 SessionServiceProtocol 回调| MCP
     APP --> SNP & INV & ANA & RPT & LED & HST & KNW
     INV --> SNP
     ANA --> SNP & INV
@@ -141,7 +141,8 @@ flowchart LR
 ```text
 skill/scripts/audit.py            # 入口：argparse → Service 方法分发
 skill/scripts/auditkit/
-  app/        guide.py service.py release.py      # INT：门面、guide、发布准入汇总
+  app/        guide.py service.py release.py s6_metrics.py dossier_ops.py s4_ops.py
+                                                  # INT：门面、guide、发布准入汇总及 S4/S6/卷宗辅助拆分模块
   contracts/  schema_validator.py semantic_validator.py gates.py errors.py types.py
               registry.py dag_guard.py            # CON：校验、x-* 剥离、门禁引擎、错误模型、注册表加载、包依赖 DAG 守卫
   snapshot/   collector.py manifest.py paths.py   # SNP：采集、清单/根哈希、路径规范
@@ -242,7 +243,7 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
                                 # submit --status failed：attempt_failed + 重排/隔离
     def status(self, run_id: str, run_dir: str | Path | None = None) -> dict: ...
     def pause(self, run_id: str, run_dir: str | Path | None = None,
-              reason: str = "user_requested") -> dict: ...
+              reason: str = "user_requested", *, reclaim: bool = False) -> dict: ...
     def resume(self, run_id: str, run_dir: str | Path | None = None, *,
                salvage: bool = False, top_up: Any = None,
                cede_verify: int | None = None) -> dict: ...
@@ -257,7 +258,7 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
                                 run_dir: str | Path | None = None) -> dict: ...   # MCP read_artifact
 ```
 
-机制要点：`prepare()` 首先以 `hosts.capabilities` 的 `verify_safety_policy` 核验 `config.safety_acceptance`——保守默认能力卡中写/执行/网络任一维非 `enforced` 即要求 `user_approved`，否则抛 `SafetyApprovalRequiredError`（退出码 5）；`run()` 在 `host` 为 `claude`/`codex` 时经 `hosts.driver_protocol.build_driver_adapter` 构造带只读必选参数的生产适配器（`driver_adapter`/`execute_fn` 仅为测试与嵌入注入缝，不是 CLI 参数），持有 `long` 锁并内嵌调度循环（领锁 → 派发 → 事件驱动收件箱 → 背压 → 收敛）；派发序综合信号密度、路径角色与攻击面（`remote > local > internal`）合成，且 **Verify 任务优先级始终高于 Hunt**（上游 §3.3 一/3）；各命令的状态前置条件在 Service 方法内核验，`G0`～`G4` 由 `contracts.gates` 评估。`report_attempt_failure`（`submit --status failed`）在 `short` 锁事务内对 `in_flight` attempt 记 `attempt_failed` 并按 `retryable` 重排回队列或隔离留痕。失败语义：状态冲突抛 `contracts.errors.StateError`（退出码 3），由入口统一转译为人类可读信息。
+机制要点：`prepare()` 首先以 `hosts.capabilities` 的 `verify_safety_policy` 核验 `config.safety_acceptance`——保守默认能力卡中写/执行/网络任一维非 `enforced` 即要求 `user_approved`，否则抛 `SafetyApprovalRequiredError`（退出码 5）；`run()` 在 `host` 为 `claude`/`codex` 时经 `hosts.driver_protocol.build_driver_adapter` 构造带只读必选参数的生产适配器（`driver_adapter`/`execute_fn` 仅为测试与嵌入注入缝，不是 CLI 参数），持有 `long` 锁并内嵌调度循环（领锁 → 派发 → 事件驱动收件箱 → 背压/回落解除 → 收敛；`--enable-s4` 在进入 S4 前检查当前状态，若因暂停/熔断/损坏处于 `paused`/`corrupt` 等非活跃态则显式跳过 S4）；派发序综合信号密度、路径角色与攻击面（`remote > local > internal`）合成，且 **Verify 任务优先级始终高于 Hunt**（上游 §3.3 一/3）；`pause(..., reclaim=True)` 在用户请求或熔断后支持立即失效/释放处于 `in_session` 在领状态的孤儿租约（`in_flight` 回退排队等待重派）；`RunConfig.verify_max_files`（位于 `config.json` 顶层）等运行配置经 `service.py` 透传至 Verify 变体搜索与跨文件阅读上限；各命令的状态前置条件在 Service 方法内核验，`G0`～`G4` 由 `contracts.gates` 评估。`report_attempt_failure`（`submit --status failed`）在 `short` 锁事务内对 `in_flight` attempt 记 `attempt_failed` 并按 `retryable` 重排回队列或隔离留痕。失败语义：状态冲突抛 `contracts.errors.StateError`（退出码 3），由入口统一转译为人类可读信息。
 
 ### 4.2 `contracts/` — 契约、校验与门禁（CON）
 
@@ -301,10 +302,10 @@ def plan_run(manifest, probe_caps: dict | None, knowledge,
              strategy: Literal["exhaustive", "tiered"] = "exhaustive", scope: dict | None = None,
              buckets: dict | None = None, *, snapshot_root=None, context_window_tokens=None,
              tool_executor=None) -> dict: ...           # context_window_tokens 决定单元硬上限
-# reconciler / boundaries：负责 snapshot_total 与 plan_scoped_total 双分母对账及跨语言边界归并
+# components / boundaries / reconcile：组件归属识别、跨语言边界归并（boundary_units），以及 snapshot_total / plan_scoped_total 双分母对账
 ```
 
-机制要点：由 `app` 将 `hosts.probes` 探测到的 `probe_caps` 与探针执行回调 `tool_executor` 一并注入 `inventory`（`inventory` 零 `hosts` 导入、**零子进程构造**——探测子进程由 `hosts.probes` 按 `probes.json` 安全档独占构造与执行，回调仅回传产物）并写 `run.json`；`probes.json` 安全档独占构造 argv/env，校验不过降级 `heuristic_regex`；S0 阶段的 `T3 ≥ 20k` 批量分诊切分与 `sub-20k` 合包及大文件重叠 ~40 行切块均在 `slicer` 内完成并写入 `unit.schema` 映射——单元硬上限 `compute_unit_hard_cap` = `min(窗口×20%, 50k)`（窗口未知按 35k；算得 <20k 即 `InvalidInputError` fail-closed），Hunt 深审合包与 T3 合批的尾组若 <20k 由 `_rebalance_tail_group` 并入前组或在 `[20k, cap]` 内二分，仍无法满足时把残余写入 `unit.risk_factors`（连接簇不经此路径：`Connector.stitch` 把尾部残余并入 Sink Verify 附件，见 §4.7）（Recon、Verify、Prove 与 `continuation` 不受此下限约束）；信号只排序不下结论；`prepare --link-prior-run` 的跨运行同源衔接机制见 §4.7（`Rating.link_prior_run_chains`）。失败语义：索引构建失败 → 该语言降级并如实披露，不中断全仓。
+机制要点：由 `app` 将 `hosts.probes` 探测到的 `probe_caps` 与探针执行回调 `tool_executor` 一并注入 `inventory`（`inventory` 零 `hosts` 导入、**零子进程构造**——探测子进程由 `hosts.probes` 按 `probes.json` 安全档独占构造与执行，回调仅回传产物）并写 `run.json`；`probes.json` 安全档独占构造 argv/env，校验不过降级 `heuristic_regex`；`components.py` 归纳目录/服务组件归属并输出组件索引，`boundaries.py` 将跨语言 FFI/HTTP/RPC 绑定尽量归并至边界分析单元（`boundary_units`）；S0 阶段的 `T3 ≥ 20k` 批量分诊切分与 `sub-20k` 合包及大文件重叠 ~40 行切块均在 `slicer` 内完成并写入 `unit.schema` 映射——单元硬上限 `compute_unit_hard_cap` = `min(窗口×20%, 50k)`（窗口未知按 35k；算得 <20k 即 `InvalidInputError` fail-closed），Hunt 深审合包与 T3 合批的尾组若 <20k 由 `_rebalance_tail_group` 并入前组或在 `[20k, cap]` 内二分，仍无法满足时把残余写入 `unit.risk_factors`（连接簇不经此路径：`Connector.stitch` 把尾部残余并入 Sink Verify 附件，见 §4.7）（Recon、Verify、Prove 与 `continuation` 不受此下限约束）；信号只排序不下结论；`prepare --link-prior-run` 的跨运行同源衔接机制见 §4.7（`Rating.link_prior_run_chains`）。失败语义：索引构建失败 → 该语言降级并如实披露，不中断全仓。
 
 ### 4.5 `ledger/` — 账本、锁、预算与工件（LED）
 
@@ -329,6 +330,11 @@ class BudgetLedger:
     def reserve/settle/top_up(...); 桶 1/2/3 互不挪用；桶 2 动态消费规则内嵌
     def authorize_s4/reserve_s4/settle_s4(...); run --enable-s4 授权；桶 3 内强制 s4_consumed ≤ s4_limit
     def cede_bucket2_to_bucket3(...); 桶 2 残余显式让渡桶 3（仅 resume --cede-verify 调用），禁回流桶 1
+    def calibrate_backpressure(self, run_id: str, completed_hunt_units: int,
+                               candidates_produced: int, pending_hunt_units: int,
+                               pending_verify_tasks: int, *, in_tx: bool = False) -> dict: ...
+    def is_hunt_throttled(self, run_id: str) -> bool: ...
+    def refresh_backpressure(self, run_id: str, *, in_tx: bool = False) -> bool: ...
     def allocate_adjudicate_pool(self, run_id, count, *, in_tx=False) -> int: ...  # --adjudicate 专项池
 class ArtifactManager:
     def publish_artifact(self, run_id, kind, relative_path, content_bytes, *, generation=None,
@@ -338,7 +344,7 @@ class RunLock: flock(LOCK_EX|LOCK_NB) + holder PID/启动时间/类型(long|shor
 class ControlInbox: deposit(kind: "pause"|"top-up"|"cede", payload) / consume_once()                       # locks.py
 ```
 
-机制要点：**唯一 DB 连接持有者是 `ledger` 包（`dag_guard` 强制跨包零 `sqlite3`），每次写入均为 `BEGIN IMMEDIATE` 包络事务**；`submit` 事务内一并完成 done + 覆盖区间 + 工件引用 + 下游入队；`short` 锁遇同级冲突按 `busy_timeout` 有界退避；收件箱由 driver 在派发 tick 内事务消费；**三桶预算红线（上游 §3.4 三）**：桶 3 = 高危第二意见 + 可选 S4 机动池，未配置 `budgets.bucket_3_escalate` 时默认 `max(4, ⌈0.2×units⌉)`；第二意见由幂等键与 `max_second_opinion_per_candidate`（默认 1，设 0 即不派发、记 `second_opinion_pending` 缺口并令 `G2` 判 `incomplete`）共同限定每个 finding 至多 1 个；S4 仅在 `run --enable-s4` 时经 `authorize_s4` 授权（记 `budget_adjusted`，`operation=authorize_s4`）后派发，每个 Prove 任务先 `reserve_s4` 再 `settle_s4`，在桶 3 总额内强制 `s4_consumed ≤ s4_limit`（`s4_limit` 随桶 3 加额/让渡同步增长）；`top_up` 桶 1 时按当前校准候选密度等比保留桶 2 且**不解除 `paused`**；严禁桶 2 闲置残余回流桶 1（Hunt），终局残余仅可留存或经 `resume --cede-verify N` → `cede_bucket2_to_bucket3` 显式让渡桶 3（要求无桶 1/桶 2 待办、在领或失败任务，否则 `StateError`；原子发一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕使重放与实时余额一致；遇长锁走收件箱 `cede`，driver 拒绝时记 `budget_adjusted`（`operation=cede_rejected`，额度不变）；调度循环从不自动调用）；`--adjudicate` 经 `allocate_adjudicate_pool` 使用操作者专项增量额度、不回扣三桶；首批完成即校准候选率并对低优 Hunt 背压降速。失败上报：`report_attempt_failure` 对 `in_flight` attempt 在同一事务记 `attempt_failed`（可重试重排 / 不可重试隔离），已提交 attempt 拒绝。失败语义：`LockHeldError(holder_pid)`、`StaleAttemptError`、`BudgetExhaustedError(bucket)`、`LedgerCorruptError`（→ `salvaging` 或终局 `corrupt`）。
+机制要点：**唯一 DB 连接持有者是 `ledger` 包（`dag_guard` 强制跨包零 `sqlite3`），每次写入均为 `BEGIN IMMEDIATE` 包络事务**；`submit` 事务内一并完成 done + 覆盖区间 + 工件引用 + 下游入队；`short` 锁遇同级冲突按 `busy_timeout` 有界退避；收件箱由 driver 在派发 tick 内事务消费；**三桶预算红线（上游 §3.4 三）**：桶 3 = 高危第二意见 + 可选 S4 机动池，未配置 `budgets.bucket_3_escalate` 时默认 `max(4, ⌈0.2×units⌉)`；第二意见由幂等键与 `max_second_opinion_per_candidate`（默认 1，设 0 即不派发、记 `second_opinion_pending` 缺口并令 `G2` 判 `incomplete`）共同限定每个 finding 至多 1 个；S4 仅在 `run --enable-s4` 时经 `authorize_s4` 授权（记 `budget_adjusted`，`operation=authorize_s4`）后派发，每个 Prove 任务先 `reserve_s4` 再 `settle_s4`，在桶 3 总额内强制 `s4_consumed ≤ s4_limit`（`s4_limit` 随桶 3 加额/让渡同步增长）；`top_up` 桶 1 时按当前校准候选密度等比保留桶 2 且**不解除 `paused`**；严禁桶 2 闲置残余回流桶 1（Hunt），终局残余仅可留存或经 `resume --cede-verify N` → `cede_bucket2_to_bucket3` 显式让渡桶 3（要求无桶 1/桶 2 待办、在领或失败任务，否则 `StateError`；原子发一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕使重放与实时余额一致；遇长锁走收件箱 `cede`，driver 拒绝时记 `budget_adjusted`（`operation=cede_rejected`，额度不变）；调度循环从不自动调用）；`--adjudicate` 经 `allocate_adjudicate_pool` 使用操作者专项增量额度、不回扣三桶；首批完成即经 `calibrate_backpressure` 校准候选率并对低优 Hunt 背压降速，待排队 Verify 积压回落至安全水位以内由 `refresh_backpressure` 原子解除 `throttle_hunt`；`usage.py` 负责 attempt 级遥测计数写入与只读汇聚（缺失记 `null` 不虚填）。失败上报：`report_attempt_failure` 对 `in_flight` attempt 在同一事务记 `attempt_failed`（可重试重排 / 不可重试隔离），已提交 attempt 拒绝。失败语义：`LockHeldError(holder_pid)`、`StaleAttemptError`、`BudgetExhaustedError(bucket)`、`LedgerCorruptError`（→ `salvaging` 或终局 `corrupt`）。
 
 ### 4.6 `hosts/` — 探测与双引擎适配（HST）
 
@@ -379,9 +385,21 @@ class ProveRunner:     def execute(self, finding, sandbox_cfg) -> ProveRecord  #
                            def measure_os_sandbox(wrapper, ...) -> dict  # 经同一 wrapper 拉起自探针，OS 层实测四条件，不符即 SandboxUnavailableError
 ```
 
-机制要点：`PacketBuilder` 按 `x-untrusted-derived` 注解自动包定界块并内嵌同源 `output_contract`；`Verifier` 走独立 attempt（`verify_attempt_id != hunt_attempt_id` 由 ledger 强制）；越界阅读与高危变体搜索软上限触顶截断并留痕为 `needs_validation`/分析缺口；**高危（High/Critical）`confirmed` 强制第二意见**：每个 finding 派生 1 个任务（幂等键 `verify:second-opinion:<finding_id>`，优先级 35，路由桶 3；`budgets.max_second_opinion_per_candidate=0` 时不派发并记 `second_opinion_pending` 缺口），策略取 `run_dir/config.json` 的 `second_opinion_mode` 写入任务 spec `second_opinion_strategy` 与 `output_contract`（默认 `heterogeneous` 在 `in-session` 下只是路由指示，系统无法检测宿主是否真换模型；`driver` 模式单适配器即同模型，裁决时记 `second_opinion_same_driver_model` 缺口〔含 `finding_id`/`attempt_id`〕披露；单模型环境配 `reverse_challenge` 反向挑战视角）；结论写 `finding.second_opinion`（一致 `corroborated`，冲突降级 `needs_validation` 并记 `conflict_demoted`），G2 对已确认高危核验其存在（上游 §3.3 三/3、G2）；`Rating.link_prior_run_chains` 严格按当前 `snapshot_id` 一致性摄取前序 `chain-export.json`（不匹配抛 `SnapshotDriftError`），按指纹并入并落 `provenance.prior_run_ref`，衔接边支撑的发现初始 `E1`、经本 Run verifier 确认方升 `E2`（归位于 `rating` 系复用同一 Verify 收口与指纹结构，`prepare` 仅做核验取数，上游 §4.2）；`Dedup.propose_deduplication` 以“指纹 + `source.path`”为自动归并键：同键归并（记 `candidate_deduplicated`，代表候选在 `provenance.candidates` 保留全部来源 ID），同指纹异来源路径双方保留并各自 Verify，仅记 `dedup_suggested` 缺口（设计裁决：避免一条攻击路径未经验证被吞并而漏报）；**`ProveRunner` 仅在 `run --enable-s4` 且四项 OS 沙箱（无外网/目标只读/仅写指定 tmpdir/CPU·内存·时长硬上限）全满足时执行**：配置级核查后，若由 Runner 自行拉起目标命令，先经 `measure_os_sandbox` 以同一 `sandbox_cfg.wrapper` 前缀、净化环境、`cwd=tmpdir` 与 rlimit 拉起自探针子进程，实测网卡集合 ⊆ `{lo}`、目标根不可写（`os.access`，不落盘）、tmpdir 可写、生效 `RLIMIT_CPU`/`RLIMIT_AS` 介于 0 与申请值之间，实测矛盾抛 `SandboxUnavailableError(missing_checks, measured)`、探针不可运行或 `wrapper` 畸形记 `missing_checks=["os_probe"]`，目标命令以 `wrapper + command` 运行；嵌入方注入 `executor` 时由嵌入方自证。`prove/<id>.json` 工件体记 `os_probe`（`mode=measured|executor_attested`），`ProveRecord` Schema 不变；CLI 不下发 S4 沙箱配置，CLI 下 S4 恒记 `s4_sandbox_unavailable`。失败语义：包溢出 → `packet_overflow` 缺口；例外残余 → G1 阻断 `incomplete(analysis_gap)`；`SandboxUnavailableError` → 拒执行 S4 并维持 `E2`。
+机制要点：`PacketBuilder` 按 `x-untrusted-derived` 注解自动包定界块并内嵌同源 `output_contract`；`Verifier` 走独立 attempt（`verify_attempt_id != hunt_attempt_id` 由 ledger 强制）；越界阅读与高危变体搜索软上限（`verify_max_files` 从 `config.json` 顶层 `RunConfig` 透传）触顶截断并留痕为 `needs_validation`/分析缺口（且变体产物带 `variant_search.schema_version = "2.1"`）；**高危（High/Critical）`confirmed` 强制第二意见**：每个 finding 派生 1 个任务（幂等键 `verify:second-opinion:<finding_id>`，优先级 35，路由桶 3；`budgets.max_second_opinion_per_candidate=0` 时不派发并记 `second_opinion_pending` 缺口），策略取 `run_dir/config.json` 的 `second_opinion_mode` 写入任务 spec `second_opinion_strategy` 与 `output_contract`（默认 `heterogeneous` 在 `in-session` 下只是路由指示，系统无法检测宿主是否真换模型；`driver` 模式单适配器即同模型，提示渲染器自动注入同模型反向挑战引导并在裁决时记 `second_opinion_same_driver_model` 缺口〔含 `finding_id`/`attempt_id`〕披露；单模型环境配 `reverse_challenge` 反向挑战视角）；结论写 `finding.second_opinion`（一致 `corroborated`，冲突降级 `needs_validation` 并记 `conflict_demoted`），G2 对已确认高危核验其存在（上游 §3.3 三/3、G2）；`Rating.link_prior_run_chains` 严格按当前 `snapshot_id` 一致性摄取前序 `chain-export.json`（不匹配抛 `SnapshotDriftError`），按指纹并入并落 `provenance.prior_run_ref`，衔接边支撑的发现初始 `E1`、经本 Run verifier 确认方升 `E2`（归位于 `rating` 系复用同一 Verify 收口与指纹结构，`prepare` 仅做核验取数，上游 §4.2）；`Dedup.propose_deduplication` 以“指纹 + `source.path`”为自动归并键：同键归并（记 `candidate_deduplicated`，代表候选在 `provenance.candidates` 保留全部来源 ID），同指纹异来源路径双方保留并各自 Verify，仅记 `dedup_suggested` 缺口（设计裁决：避免一条攻击路径未经验证被吞并而漏报）；**`ProveRunner` 仅在 `run --enable-s4` 且四项 OS 沙箱（无外网/目标只读/仅写指定 tmpdir/CPU·内存·时长硬上限）全满足时执行**：配置级核查后，若由 Runner 自行拉起目标命令，先经 `measure_os_sandbox` 以同一 `sandbox_cfg.wrapper` 前缀、净化环境、`cwd=tmpdir` 与 rlimit 拉起自探针子进程，实测网卡集合 ⊆ `{lo}`、目标根不可写（`os.access`，不落盘）、tmpdir 可写、生效 `RLIMIT_CPU`/`RLIMIT_AS` 介于 0 与申请值之间，实测矛盾抛 `SandboxUnavailableError(missing_checks, measured)`、探针不可运行或 `wrapper` 畸形记 `missing_checks=["os_probe"]`，目标命令以 `wrapper + command` 运行；嵌入方注入 `executor` 时由嵌入方自证。`prove/<id>.json` 工件体记 `os_probe`（`mode=measured|executor_attested`），`ProveRecord` Schema 不变；CLI 不下发 S4 沙箱配置，CLI 下 S4 恒记 `s4_sandbox_unavailable`。失败语义：包溢出 → `packet_overflow` 缺口；例外残余 → G1 阻断 `incomplete(analysis_gap)`；`SandboxUnavailableError` → 拒执行 S4 并维持 `E2`。
 
 ### 4.8 `knowledge/` — 目录与准入（KNW）
+
+```python
+class KnowledgeCatalog:
+    def active_card_ids(self) -> list[str]: ...
+    def get_applicable_indices(self, *args, **kwargs): ...
+    def get_signals_for_language(self, *args, **kwargs): ...
+class CardAdmissionChecker:
+    def validate_signal_ci(self, *args, **kwargs) -> tuple[bool, list[str]]: ...
+    def validate_apis_registry(self, *args, **kwargs) -> tuple[bool, list[str]]: ...
+    def validate_card_ci(self, *args, **kwargs) -> tuple[bool, list[str]]: ...
+    def check_leak_zero(self, *args, **kwargs) -> tuple[bool, list[str]]: ...
+```
 
 `catalog.py`：15 语言索引与 `active/deprecated` 生命周期、基座条件化矩阵（TS→JS 恒真；C++→C 仅当 C++ 源或头文件命中 C 接口/内存信号 `C_INTERFACE_RE`；Kotlin/Scala→Java 按 JVM 构建证据，否则 `platform_unknown`）。`admission.py`：信号三查 + 卡片六检 + `knowledge/registry/apis.json` 正向登记；未登记接口 CI 失败。可选框架扩展包：`prepare` 校验 `RunConfig.framework_packs` 每个包含 `manifest.json` 且不在审计目标内（否则 `InvalidInputError`，不建 run 目录），真实路径写 `config.json`、`plan.json` 的 `knowledge_extension_packs` 披露 `pack_id`/`version`/`framework`/`root`；S0 `SignalScanner(extension_dirs=…)` 合并启用包信号，`status=deprecated` 信号跳过；任务包经 `_knowledge_catalog` 追加 `[EXT:<framework>]` 卡片行。失败语义：任一检查失败即拒合入（CI 级，不进运行时）。
 
@@ -395,9 +413,16 @@ class SecretMasker:
     def sanitize_layer_b2(self, payload) -> PortableDoc         # B2 高基数私有名词元边界过滤 + 安全词白名单
 class SelfReview:
     def metrics(self) -> tuple[SkReviewDoc, PortableDoc]        # B1 SKILL-REVIEW.md + B2 portable.json（始终落盘，外传锁闭）
+class CostTracker:
+    def record_task(self, kind: str, is_retry: bool = False) -> None: ...
+    def set_executed_tasks(self, counts: dict[str, int]) -> None: ...
+    def set_loss_stats(self, stats: dict[str, int]) -> None: ...
+    def set_tokens(self, tokens: int, source: str = "exact") -> None: ...
+    def set_cache_hits(self, count: int, source: str = "exact") -> None: ...
+    def compute_metrics(self, *args, **kwargs) -> dict: ...     # COST.md 容量/成本与 invalid_task_ratio 等 6-10 指标
 ```
 
-机制要点：报告 100% 由账本投影机械渲染；`salvaged_from_corrupt` 强制标注且禁判 `complete`；`REPORT.md` 首屏覆盖率行以行数计并标注 `**Coverage Breakdown** (lines)`（`G0` 明细与 `run_prepared` 中的 `plan_scoped_total` 以文件数计，`G1` 以单元对账，事件载荷不改名）；发现卡片按固定顺序渲染：编号/紧迫度 → 裁决/证据等级/严重度 → 影响与可利用因子 → `Source → Sink` 链（单链超内联上限另行外移）→ 守卫 → 攻击者前提 → 修复/回归测试 → 末行溯源（`provenance` 中 Hunt/Verify/Prove 任务与尝试 ID，缺省“未记录”）；主报告总体积预算 `DEFAULT_MAIN_REPORT_MAX_BYTES = 512 KiB`，首屏与发现总表永不外移，下一张卡片会超预算时，该卡及其后全部卡片整卡写入 `report/details/<fid>.md`，主报告只留一条说明与逐条 `- [fid](details/fid.md) [Px] title` 指针；`i18n` 只作用于自然语言字段，键与枚举恒英文；遥测缺失记 `null` 并写原因，校验 `<untrusted_derived>` 注入模式告警。
+机制要点：报告 100% 由账本投影机械渲染；`finalize` 在原子发布阶段同步自动导出层 A `candidates/chain-export.json` 供后续 `--link-prior-run` 跨运行消费；`CostTracker` 输出 `COST.md` 及 `SKILL-REVIEW.md` 中基于真实 `quarantined_tasks`/`failed_tasks` 核算的 `invalid_task_ratio`；`salvaged_from_corrupt` 强制标注且禁判 `complete`；`REPORT.md` 首屏覆盖率行以行数计并标注 `**Coverage Breakdown** (lines)`（`G0` 明细与 `run_prepared` 中的 `plan_scoped_total` 以文件数计，`G1` 以单元对账，事件载荷不改名）；发现卡片按固定顺序渲染：编号/紧迫度 → 裁决/证据等级/严重度 → 影响与可利用因子 → `Source → Sink` 链（单链超内联上限另行外移）→ 守卫 → 攻击者前提 → 修复/回归测试 → 末行溯源（`provenance` 中 Hunt/Verify/Prove 任务与尝试 ID，缺省“未记录”）；主报告总体积预算 `DEFAULT_MAIN_REPORT_MAX_BYTES = 512 KiB`，首屏与发现总表永不外移，下一张卡片会超预算时，该卡及其后全部卡片整卡写入 `report/details/<fid>.md`，主报告只留一条说明与逐条 `- [fid](details/fid.md) [Px] title` 指针；`i18n` 只作用于自然语言字段，键与枚举恒英文；遥测缺失记 `null` 并写原因，校验 `<untrusted_derived>` 注入模式告警。
 
 ---
 
@@ -447,7 +472,7 @@ sequenceDiagram
 
 ### 5.3 `finalize` 与 `--adjudicate`
 
-`finalize`：取 `short` 锁 → 核验快照根哈希与投影完整性 → 评 `G1`、`G2` 定目标终态（`complete` 或 `incomplete(原因枚举)`）→ **按目标终态暂存机械渲染全部交付物（含层 B1 `report/*`·`SKILL-REVIEW.md` 与层 B2 始终落盘的 `portable.json`）** → 评 `G3`（同代对账）与 `G4`（脱敏/匿名导出边界）→ 通过则 `fsync` + 同盘原子 `rename` 到位 + `artifacts` 同 `relative_path` 幂等替换（`report_generation_id + 1`）+ 提交终态；若 `G3`/`G4` 不通过或写失败则中止并保持既有一代完整无损。
+`finalize`：取 `short` 锁 → 核验快照根哈希与投影完整性 → 评 `G1`、`G2` 定目标终态（`complete` 或 `incomplete(原因枚举)`）→ **按目标终态暂存机械渲染全部交付物（含层 A `candidates/chain-export.json`、层 B1 `report/*`·`SKILL-REVIEW.md` 与层 B2 始终落盘的 `portable.json`）** → 评 `G3`（同代对账）与 `G4`（脱敏/匿名导出边界）→ 通过则 `fsync` + 同盘原子 `rename` 到位 + `artifacts` 同 `relative_path` 幂等替换（`report_generation_id + 1`）+ 提交终态；若 `G3`/`G4` 不通过或写失败则中止（抛 `StorageError`）并保持既有一代完整无损。
 
 `--adjudicate`（**先校验后迁移**）：仅允许从 `complete`/`incomplete` 发起（否则 `StateError`）→ 先做完整性核验（快照/工件漂移时经 `adjudicating → finalizing → corrupt` 落终局并抛错）→ 读取并解析复核载荷，逐条核验目标 `finding_id` 存在、当前等级为 `E1`、裁决属四值之一，并在内存中构造更新后的 Finding 跑语义校验——**任一条不通过即 `InvalidInputError` 整批拒绝，Run 状态、`revision` 与报告代次均不变，修正后可直接重试** → 全部通过后才 `complete/incomplete → adjudicating`，经 `allocate_adjudicate_pool` 记专项额度，为每条目标创建独立复核 `verify_attempt`（`confirmed` 升 `E2`，`rejected` 附反证锚点）→ `adjudicating → finalizing` 按上述同一管道重评并新代次发布；不触碰冻结快照与 Hunt 历史。**崩溃恢复**：若进程在 `adjudicating` 中途退出，再执行一次普通 `finalize`（不带 `--adjudicate`）即经 `adjudicating → finalizing` 收敛到终态并发布新一代。
 
@@ -495,18 +520,19 @@ sequenceDiagram
 | `LockHeldError` | 3 | ledger | 写命令遇活跃长锁 | 否（等待或投递收件箱） |
 | `BudgetExhaustedError` | 3 | ledger | 指定桶耗尽 | 触发桶 2 消费/背压/`--top-up` |
 | `VersionMismatchError` | 2 | app/ledger | `run.json` 记录的 `schema/skill/knowledge_version` 不受当前工具包兼容支持 | 否（拒绝对活跃或未完成 Run 静默迁移） |
-| `InvalidInputError` | 2 | app/各包 | 用法或配置非法（含 `--adjudicate` 载荷非法/目标非 `E1`、单元硬上限 <20k） | 是（修正输入后重试；不改变 Run 状态） |
+| `InvalidInputError` / `RunMismatchError` | 2 | app/hosts | 用法或配置非法（含 `--adjudicate` 载荷非法/目标非 `E1`、单元硬上限 <20k），或宿主/Run 不匹配（`RunMismatchError` 定义于 `hosts/errors.py`） | 是（修正输入后重试；不改变 Run 状态） |
+| `LimitExceededError` | 2 | contracts | 超出显式配置或边界资源限额 | 是（调整预算或分批规模后重试） |
 | `SchemaLoadError` | 2 | contracts | Schema 含未支持的非 `x-*` 关键字或无法加载 | 否（CI 级拦截） |
 | `RegistryUnregisteredError` | 2 | contracts | 未登记事件/Schema/探针 | 否（开发期拦截） |
 | `ValidationRejected`（`VALIDATION_REJECTED`） | 4 | contracts | schema/语义不合格（原文已入 `validation.json`） | 是（同一 attempt 至多 2 轮修复后重交；第 3 次拒收即可重试失败并重排） |
-| `GateFailedError` | 4 | contracts | `G0`～`G4` 门禁未通过 | 视门禁：补齐后重跑或落 `incomplete` |
+| `GateFailedError` | 4 | contracts | `G0` 等前置门禁未通过（注：`finalize`/`Generator.stage_and_publish` 暂存阶段发现 `G3`/`G4` 越界或原子发布写失败时抛 `StorageError`〔`LedgerCorruptError` 别名，退出码 1〕以保既有一代） | 视门禁：补齐后重跑或落 `incomplete` |
 | `SafetyApprovalRequiredError` | 5 | hosts | 能力卡写/执行/网络任一维非 `enforced` 而 `safety_acceptance.user_approved` 未确认 | 是（操作者确认后重跑 `prepare`） |
 | `PathEscapeError` / `FsUnsupportedError` | 5 | snapshot | 三根/非本地 POSIX FS 违规 | 否（修正部署后再来） |
 | `SnapshotDriftError` | 1 | snapshot | 采集期漂移或共享挂载篡改 | 新 Run；篡改判 `corrupt` |
 | `ProbeRefusedError` | 5 | hosts | probes 安全档校验不过 | 降级 `heuristic_regex` 并披露 |
 | `SandboxUnavailableError` | 5 | analysis | S4 四项 OS 沙箱前提缺项 | 拒执行 S4，保持 `E2` 继续收尾 |
-| `HostAuthError` / `CircuitOpenError` | 5 | hosts | 认证失效 / 熔断 | 前者终止；后者 Run→paused |
-| `LedgerCorruptError` | 1 | ledger | 账本/投影损坏 | `resume --salvage` 重放或终局 `corrupt` |
+| `HostFailureError` / `HostAuthError` / `CircuitOpenError` / `TerminationUncertainError` | 5 | hosts | 宿主调用失败基类 / 认证失效 / 熔断 / 子进程退出态不确定（`TerminationUncertainError` 定义于 `hosts/errors.py`） | Auth 终止；熔断置 Run→paused；不确定态按可重试处理 |
+| `LedgerCorruptError`（别名 `StorageError`） | 1 | ledger/reporting | 账本/投影损坏，或 `finalize` 暂存后 `G3`/`G4` 校验与发布写失败 | `resume --salvage` 重放或终局 `corrupt` |
 
 ---
 

@@ -693,6 +693,66 @@ class BudgetLedger:
         """
         return bool(self.get_dimension_metadata(run_id, BUCKET_2_VERIFY).get("throttle_hunt"))
 
+    def refresh_backpressure(self, run_id: str, *, in_tx: bool = False) -> bool:
+        """Release Hunt throttle once queued Verify tasks have drained (or capacity covers projection).
+
+        Returns the updated ``throttle_hunt`` flag so callers can resume Hunt
+        dispatch cleanly after the Verify backlog clears instead of stalling.
+        """
+        meta = self.get_dimension_metadata(run_id, BUCKET_2_VERIFY)
+        if not meta.get("throttle_hunt"):
+            return False
+
+        pending_verify = int(
+            self.conn.execute(
+                "SELECT count(*) FROM tasks WHERE run_id = ? AND kind = 'verify' "
+                "AND state IN ('pending', 'claimed', 'failed')",
+                (run_id,),
+            ).fetchone()[0]
+        )
+        pending_hunt = int(
+            self.conn.execute(
+                "SELECT count(*) FROM tasks WHERE run_id = ? AND kind = 'hunt' "
+                "AND state IN ('pending', 'claimed', 'failed')",
+                (run_id,),
+            ).fetchone()[0]
+        )
+        rate = meta.get("calibrated_candidate_rate")
+        b2_rem = self.get_remaining(run_id, BUCKET_2_VERIFY)
+        projected = math.ceil(pending_hunt * float(rate)) if isinstance(rate, (int, float)) and rate > 0 else 0
+        should_throttle = pending_verify > 0 and (pending_verify + projected) > b2_rem
+        if should_throttle:
+            return True
+
+        if not in_tx:
+            self.conn.execute("BEGIN IMMEDIATE;")
+        try:
+            meta["throttle_hunt"] = False
+            self._write_dimension_metadata(run_id, BUCKET_2_VERIFY, meta)
+            self.events.append_event(
+                run_id,
+                "budget_adjusted",
+                {
+                    "operation": "release_backpressure",
+                    "bucket_id": BUCKET_2_VERIFY,
+                    "delta": 0,
+                    "throttle_hunt": False,
+                    "pending_verify_tasks": pending_verify,
+                    "bucket_2_remaining": b2_rem,
+                },
+                in_tx=True,
+            )
+            if not in_tx:
+                self.conn.execute("COMMIT;")
+        except Exception:
+            if not in_tx:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+            raise
+        return False
+
     def get_continuation_pricing(self, run_id: str) -> Dict[str, Any]:
         """Bucket-1 continuation pricing knobs (fold-rate multiplier + per-unit split cap)."""
         meta = self.get_dimension_metadata(run_id, BUCKET_1_HUNT)

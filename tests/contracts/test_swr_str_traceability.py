@@ -149,6 +149,9 @@ class TestSwrStrTraceability(unittest.TestCase):
             (len(self.strs), len(self.strs), statuses.count("EVIDENCED"),
              statuses.count("PARTIAL"), statuses.count("GAP")),
         )
+        chain_m = re.search(r"STR21-xxx`?（软件测试需求，(\d+)\s*条", text)
+        self.assertIsNotNone(chain_m, "header chain STR count not found")
+        self.assertEqual(int(chain_m.group(1)), len(self.strs))
 
     def test_full_chain_counts_consistent_with_sdr_swr_binding(self):
         # Cross-check with the SDR<->SWR binding baseline: same 25 SWRs, and the

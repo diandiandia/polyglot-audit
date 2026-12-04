@@ -132,6 +132,7 @@ from auditkit.analysis.verifier import (
     Verifier,
     bounded_variant_search,
 )
+from auditkit.app import dossier_ops, s4_ops, s6_metrics
 from auditkit.app.guide import GuideService
 from auditkit.contracts.errors import (
     AuditError,
@@ -1483,47 +1484,64 @@ class AuditService:
         planned_verify_per_hunt: float,
         after_hunts: int,
     ) -> bool:
-        """SYSTEM_DESIGN §预算 (G-1): one-shot in-run estimate calibration.
+        """SYSTEM_DESIGN §3.4 三/3: in-run candidate-density calibration and backpressure.
 
-        After ``after_hunts`` completed hunt tasks, compare the planned
-        verify-per-hunt allowance against the observed verification demand
-        and record the deviation once in the ledger (the finalize-time
-        self-review surfaces the same numbers). Returns True when the
-        calibration event fired (the caller stops re-checking).
+        After ``after_hunts`` completed hunt tasks, evaluate the observed
+        candidate/verify demand against remaining Bucket 2 capacity via
+        ``BudgetLedger.calibrate_backpressure`` (setting ``throttle_hunt`` when
+        high density threatens Bucket 2) and record the calibration metrics.
         """
         try:
-            conn = self._open_run_db(run_dir)
-            hunts_done = conn.execute(
-                "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
-                "AND kind = 'hunt' AND state = 'done'",
-                (run_id,),
-            ).fetchone()["c"]
-            if hunts_done < after_hunts:
-                return False
-            verify_enqueued = conn.execute(
-                "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
-                "AND kind = 'verify'",
-                (run_id,),
-            ).fetchone()["c"]
-            observed = round(verify_enqueued / hunts_done, 4) if hunts_done else None
-            EventStore(conn).append_event(
-                run_id,
-                "budget_adjusted",
-                {
-                    "operation": "calibrate_backpressure",
-                    "bucket_id": BUCKET_2_VERIFY,
-                    "delta": 0,
-                    "hunts_done": hunts_done,
-                    "verify_enqueued": verify_enqueued,
-                    "planned_verify_per_hunt": planned_verify_per_hunt,
-                    "observed_verify_per_hunt": observed,
-                    "deviation_from_planned": (
-                        round(abs(observed - planned_verify_per_hunt), 4)
-                        if observed is not None else None
-                    ),
-                },
-            )
-            return True
+            with contextlib.closing(self._open_run_db(run_dir)) as conn:
+                hunts_done = conn.execute(
+                    "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
+                    "AND kind = 'hunt' AND state = 'done'",
+                    (run_id,),
+                ).fetchone()["c"]
+                if hunts_done < after_hunts:
+                    return False
+                verify_enqueued = conn.execute(
+                    "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
+                    "AND kind = 'verify'",
+                    (run_id,),
+                ).fetchone()["c"]
+                pending_hunts = conn.execute(
+                    "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
+                    "AND kind = 'hunt' AND state IN ('pending', 'claimed', 'failed')",
+                    (run_id,),
+                ).fetchone()["c"]
+                pending_verifies = conn.execute(
+                    "SELECT count(*) AS c FROM tasks WHERE run_id = ? "
+                    "AND kind = 'verify' AND state IN ('pending', 'claimed', 'failed')",
+                    (run_id,),
+                ).fetchone()["c"]
+                observed = round(verify_enqueued / hunts_done, 4) if hunts_done else None
+                bp_res = BudgetLedger(conn).calibrate_backpressure(
+                    run_id,
+                    completed_hunt_units=hunts_done,
+                    candidates_produced=verify_enqueued,
+                    pending_hunt_units=pending_hunts,
+                    pending_verify_tasks=pending_verifies,
+                )
+                EventStore(conn).append_event(
+                    run_id,
+                    "budget_adjusted",
+                    {
+                        "operation": "calibrate_backpressure_summary",
+                        "bucket_id": BUCKET_2_VERIFY,
+                        "delta": 0,
+                        "hunts_done": hunts_done,
+                        "verify_enqueued": verify_enqueued,
+                        "planned_verify_per_hunt": planned_verify_per_hunt,
+                        "observed_verify_per_hunt": observed,
+                        "deviation_from_planned": (
+                            round(abs(observed - planned_verify_per_hunt), 4)
+                            if observed is not None else None
+                        ),
+                        "throttle_hunt": bool(bp_res.get("throttle_hunt")),
+                    },
+                )
+                return True
         except Exception:  # noqa: BLE001 -- calibration must never break dispatch
             return False
 
@@ -3333,6 +3351,15 @@ class AuditService:
                         pass
         stamped: List[Dict[str, Any]] = []
         snapshot_data: Optional[Dict[str, Any]] = None
+        v_max_files: int = VARIANT_SEARCH_MAX_FILES
+        try:
+            cfg_p = run_path / "config.json"
+            if cfg_p.is_file():
+                cfg_v = json.loads(cfg_p.read_text(encoding="utf-8")).get("verify_max_files")
+                if isinstance(cfg_v, int) and cfg_v >= 1:
+                    v_max_files = cfg_v
+        except (OSError, ValueError):
+            pass
         for f in findings:
             f["run_id"] = run_id
             if f.get("verdict") == "confirmed":
@@ -3413,12 +3440,11 @@ class AuditService:
                     except (ValueError, TypeError, InvalidInputError):
                         pass
             if f.get("verdict") == "confirmed":
-                # DSR-062 is a fixed action for confirmed findings: no config
-                # switch. The snapshot is read lazily and at most once per
-                # submission, capped at VARIANT_SEARCH_MAX_FILES files.
+                # DSR-062 / SDR21-029: bounded variant search against the frozen
+                # snapshot; honors config `verify_max_files` when configured.
                 if snapshot_data is None:
-                    snapshot_data = self._load_snapshot_files(run_path, VARIANT_SEARCH_MAX_FILES)
-                self._attach_variant_search(f, snapshot_data)
+                    snapshot_data = self._load_snapshot_files(run_path, v_max_files)
+                self._attach_variant_search(f, snapshot_data, max_files=v_max_files)
             # V2.1 finding contract envelope (SWR21-001/SDR21-004): the
             # program owns record identity — stamp the closed schema_version
             # and the structured 4-tuple fingerprint record so every published
@@ -3604,6 +3630,8 @@ class AuditService:
     def _attach_variant_search(
         finding: Dict[str, Any],
         snapshot_data: Dict[str, Any],
+        *,
+        max_files: int = VARIANT_SEARCH_MAX_FILES,
     ) -> None:
         """Run the bounded variant search and record it on the finding (DSR-062).
 
@@ -3619,14 +3647,14 @@ class AuditService:
             snapshot_data["files"],
             finding,
             max_variants=VARIANT_SEARCH_MAX_VARIANTS,
-            max_files=VARIANT_SEARCH_MAX_FILES,
+            max_files=max_files,
         )
         reasons = [search["reason"]] if search["reason"] else []
         unsearched = list(search["unsearched_files"])
         if snapshot_data["unsearched_files"]:
             unsearched.extend(snapshot_data["unsearched_files"])
             reasons.append(
-                f"Snapshot read cap {VARIANT_SEARCH_MAX_FILES}: read "
+                f"Snapshot read cap {max_files}: read "
                 f"{len(snapshot_data['files'])} of {snapshot_data['total_files']} "
                 "manifest files; the remaining paths were not searched."
             )
@@ -3646,7 +3674,7 @@ class AuditService:
             f"{v.get('path', '')}:{v.get('line', '')}" for v in search["variants"]
         ]
         finding["variant_search"] = {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "matches": search["variants"],
             "searched_files": search["searched_files"],
             "total_files": snapshot_data["total_files"],
@@ -3817,180 +3845,31 @@ class AuditService:
         findings: List[Dict[str, Any]],
         events: List[Dict[str, Any]],
     ) -> None:
-        """Publish the candidate pool and per-finding record/history artifacts.
-
-        - ``candidates/final.json``: the deduplicated representative candidate
-          pool — exactly the candidates verify tasks were built from — each
-          entry carrying its provenance and the dedup ledger records that
-          reference it (exact-duplicate merges and distinct-source
-          suggestions alike). An empty pool is published as an empty list:
-          absent candidates are stated, never implied.
-        - ``findings/<finding_id>/record.json``: the merged finding record
-          (the same records findings.json summarizes, in full).
-        - ``findings/<finding_id>/history.json``: the finding's recorded
-          status transitions (verified-findings storage, second-opinion
-          enqueue/adjudication, pending or missing-target markers) in ledger
-          order. A finding with no recorded transition carries an honest
-          empty history list.
-
-        Requirements: SWR-013(卷宗可追溯) / DSR-035(逐发现溯源)
-        """
-        candidates = self._collect_final_candidates(art_mgr.conn, run_id)
-        art_mgr.publish_artifact(
+        """Delegate dossier candidate/finding publication to `auditkit.app.dossier_ops`."""
+        dossier_ops.publish_dossier_records(
+            art_mgr,
             run_id,
-            CANDIDATE_POOL_ARTIFACT_KIND,
-            "candidates/final.json",
-            json.dumps(
-                {"schema_version": "1.0", "candidates": candidates},
-                indent=2, sort_keys=True, ensure_ascii=False,
-            ).encode("utf-8"),
+            findings,
+            events,
+            candidate_pool_kind=CANDIDATE_POOL_ARTIFACT_KIND,
+            finding_record_kind=FINDING_RECORD_ARTIFACT_KIND,
+            finding_history_kind=FINDING_HISTORY_ARTIFACT_KIND,
+            transition_event_types=FINDING_TRANSITION_EVENT_TYPES,
         )
 
-        history_events = [
-            e for e in events if e.get("event_type") in FINDING_TRANSITION_EVENT_TYPES
-        ]
-        used_dirs: Dict[str, str] = {}
-        for finding in findings:
-            finding_id = str(finding.get("finding_id") or "")
-            dir_name = self._safe_dossier_dir_name(finding_id, used_dirs)
-            art_mgr.publish_artifact(
-                run_id,
-                FINDING_RECORD_ARTIFACT_KIND,
-                f"findings/{dir_name}/record.json",
-                json.dumps(finding, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
-            )
-            history = [
-                {
-                    "revision": e.get("revision"),
-                    "occurred_at": e.get("occurred_at"),
-                    "event_type": e.get("event_type"),
-                    "payload": e.get("payload") or {},
-                }
-                for e in history_events
-                if self._event_mentions_finding(e, finding_id)
-            ]
-            art_mgr.publish_artifact(
-                run_id,
-                FINDING_HISTORY_ARTIFACT_KIND,
-                f"findings/{dir_name}/history.json",
-                json.dumps(
-                    {
-                        "schema_version": "1.0",
-                        "finding_id": finding_id,
-                        "history": history,
-                    },
-                    indent=2, sort_keys=True, ensure_ascii=False,
-                ).encode("utf-8"),
-            )
-
     def _collect_final_candidates(self, conn: Any, run_id: str) -> List[Dict[str, Any]]:
-        """Reconstruct the deduplicated representative candidate pool.
-
-        The candidates are read from the verify tasks' persisted specs (the
-        deduplication wiring only ever enqueues verify work for
-        representatives, DSR-063); second-opinion specs carry a finding, not a
-        candidate, and are skipped. Each entry is annotated with the dedup
-        ledger records that reference it so provenance stays queryable from
-        the dossier without replaying the event store.
-
-        Requirements: SWR-007(候选池重构) / DSR-063(合并溯源)
-        """
-        dedup_records: List[Dict[str, Any]] = []
-        for row in conn.execute(
-            """
-            SELECT event_type, payload_json FROM events
-            WHERE run_id = ? AND event_type IN ('candidate_deduplicated', 'dedup_suggested')
-            ORDER BY revision
-            """,
-            (run_id,),
-        ).fetchall():
-            try:
-                payload = json.loads(row["payload_json"])
-            except ValueError:
-                continue
-            if isinstance(payload, dict):
-                dedup_records.append(dict(payload, event_type=row["event_type"]))
-
-        pool: Dict[str, Dict[str, Any]] = {}
-        for row in conn.execute(
-            "SELECT spec_json FROM tasks WHERE run_id = ? AND kind = 'verify' ORDER BY task_id",
-            (run_id,),
-        ).fetchall():
-            try:
-                spec = json.loads(row["spec_json"])
-            except ValueError:
-                continue
-            if not isinstance(spec, dict) or spec.get("second_opinion"):
-                continue
-            spec_input = spec.get("input") if isinstance(spec.get("input"), dict) else {}
-            cand = spec_input.get("candidate")
-            if not isinstance(cand, dict) or not cand.get("candidate_id"):
-                continue
-            cand_id = str(cand["candidate_id"])
-            if cand_id in pool:
-                continue  # the same representative; verify specs are idempotent
-            entry = json.loads(json.dumps(cand, ensure_ascii=False))
-            entry["dedup_records"] = [
-                rec for rec in dedup_records
-                if cand_id in (rec.get("candidate_ids") or [])
-                or rec.get("representative_id") == cand_id
-                or rec.get("merged_candidate_id") == cand_id
-            ]
-            pool[cand_id] = entry
-        return [pool[cid] for cid in sorted(pool)]
+        return dossier_ops.collect_final_candidates(conn, run_id)
 
     @staticmethod
     def _event_mentions_finding(event: Dict[str, Any], finding_id: str) -> bool:
-        """True when a ledger event records a transition of this finding.
-
-        Requirements: SWR-013(历史归属) / DSR-035(support)
-        """
-        if not finding_id:
-            return False
-        payload = event.get("payload") or {}
-        if payload.get("finding_id") == finding_id:
-            return True
-        ids = payload.get("finding_ids")
-        return isinstance(ids, list) and finding_id in ids
+        return dossier_ops.event_mentions_finding(event, finding_id)
 
     @staticmethod
     def _safe_dossier_dir_name(finding_id: str, used: Dict[str, str]) -> str:
-        """Map a finding id to a filesystem-safe dossier directory name.
-
-        Finding ids are worker- or program-supplied identifiers, never trusted
-        path data: characters outside ``[A-Za-z0-9._-]`` are replaced, the
-        name is length-capped, and a deterministic short-hash suffix resolves
-        collisions so two distinct finding ids can never silently share one
-        record directory.
-
-        Requirements: SWR-013(路径安全) / DSR-035(目录不串号)+(support)
-        """
-        base = re.sub(r"[^A-Za-z0-9._-]", "_", str(finding_id)).strip("._") or "finding"
-        base = base[:72]
-        if used.get(base, finding_id) != finding_id:
-            suffix = hashlib.sha256(finding_id.encode("utf-8")).hexdigest()[:8]
-            base = f"{base[:63]}-{suffix}"
-        used[base] = finding_id
-        return base
+        return dossier_ops.safe_dossier_dir_name(finding_id, used)
 
     def _load_run_findings(self, run_path: Path) -> Dict[str, Dict[str, Any]]:
-        """Load stored findings (verified + adjudicated) keyed by finding_id.
-
-        Requirements: SWR-008(裁决读取) / DSR-061(support)
-        """
-        stored: Dict[str, Dict[str, Any]] = {}
-        for pattern in ("findings/verified-*.json", "findings/adjudicated-*.json"):
-            for path in sorted(run_path.glob(pattern)):
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        records = json.load(f)
-                except (OSError, ValueError):
-                    continue
-                for rec in records if isinstance(records, list) else []:
-                    fid = rec.get("finding_id") if isinstance(rec, dict) else None
-                    if fid:
-                        stored[fid] = rec  # adjudicated files are read last and win
-        return stored
+        return dossier_ops.load_run_findings(run_path)
 
     def _adjudicate_second_opinion(
         self,
@@ -4231,13 +4110,21 @@ class AuditService:
             )
         return binary
 
-    def _build_worker_prompt(self, claim: Dict[str, Any], run_dir: str | Path) -> str:
+    def _build_worker_prompt(self, claim: Dict[str, Any], run_dir: str | Path, *, driver_mode: bool = False) -> str:
         """Load the published packet prompt for driver execution."""
         packet_rel = claim.get("packet_ref") or f"tasks/{claim['task_id']}/packet.json"
         packet_path = Path(run_dir) / packet_rel
         with open(packet_path, "r", encoding="utf-8") as f:
             packet = json.load(f)
         prompt_text = packet.get("prompt_text") or json.dumps(packet, ensure_ascii=False)
+        spec = claim.get("spec") if isinstance(claim.get("spec"), dict) else {}
+        driver_so_note = ""
+        if driver_mode and spec.get("second_opinion") and spec.get("second_opinion_strategy") == "heterogeneous":
+            driver_so_note = (
+                "\n\n[Driver Single-Model Adversarial Second Opinion]: Since driver mode executes on a single "
+                "host adapter, additionally apply reverse-challenge scrutiny -- actively search for missed guards, "
+                "unreachable source conditions, or non-exploitable sink parameters before confirming."
+            )
         contract_hint = (
             "\n\nReturn ONLY a JSON object satisfying worker_result.schema.json with "
             "\"schema_version\": \"2.1\", "
@@ -4248,12 +4135,12 @@ class AuditService:
             f"\"kind\": \"{packet.get('task_kind', 'hunt')}\", "
             "\"coverage\": [...], \"records\": [...], \"overflow\": [...]."
         )
-        return f"{prompt_text}{contract_hint}"
+        return f"{prompt_text}{driver_so_note}{contract_hint}"
 
     def _make_driver_execute_fn(self, run_dir: str | Path, adapter: Any) -> Callable[[Dict[str, Any]], Any]:
         """Build per-task driver execution callback wrapping `execute_worker`."""
         def _execute(claim: Dict[str, Any]) -> Any:
-            prompt = self._build_worker_prompt(claim, run_dir)
+            prompt = self._build_worker_prompt(claim, run_dir, driver_mode=True)
             raw, usage = adapter.execute_worker(prompt, attempt_id=claim["attempt_id"])
             if not isinstance(raw, dict):
                 return raw, usage
@@ -4364,11 +4251,12 @@ class AuditService:
 
             with contextlib.closing(self._open_run_db(run_path)) as conn:
                 run_s4_row = conn.execute(
-                    "SELECT enable_s4 FROM runs WHERE run_id = ?", (eff_run_id,)
+                    "SELECT state, enable_s4 FROM runs WHERE run_id = ?", (eff_run_id,)
                 ).fetchone()
+                pre_s4_state = str(run_s4_row["state"]) if run_s4_row else ""
                 effective_s4 = bool(enable_s4) or bool(run_s4_row and run_s4_row["enable_s4"])
                 s4_results: List[Dict[str, Any]] = []
-                if effective_s4:
+                if effective_s4 and pre_s4_state not in ("paused", "corrupt", "prepare_failed"):
                     s4_results = self._execute_s4_prove_if_enabled(
                         conn, run_path, eff_run_id, sandbox_cfg=s4_sandbox_cfg
                     )
@@ -4398,105 +4286,16 @@ class AuditService:
         *,
         sandbox_cfg: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        """Run optional S4 dynamic verification via ProveRunner under Bucket 3 (`SWR21-021`)."""
-        ledger = BudgetLedger(conn)
-        store = EventStore(conn)
-        art_mgr = ArtifactManager(run_path, conn)
-        runner = ProveRunner()
-        outcomes: List[Dict[str, Any]] = []
-        findings = self._load_run_findings(run_path)
-        # `run --enable-s4` is the authorization (SDR21-031): open the S4 sub-quota
-        # if prepare did not; reservations below enforce `s4_consumed <= s4_limit`.
-        ledger.authorize_s4(run_id)
-        for fid, finding in sorted(findings.items()):
-            if finding.get("verdict") != "confirmed" or finding.get("evidence_level") != "E2":
-                continue
-            rating = finding.get("rating") or {}
-            sev = str(rating.get("final_severity") or rating.get("calculated_severity") or "")
-            if sev not in SECOND_OPINION_SEVERITIES:
-                continue
-            if ledger.get_remaining(run_id, BUCKET_3_ESCALATE) <= 0:
-                break
-            res_key = f"s4:{run_id}:{fid}"
-            try:
-                ledger.reserve_s4(run_id, res_key)
-            except BudgetExhaustedError:
-                break
-            cfg_copy = dict(sandbox_cfg or {})
-            cmd = cfg_copy.pop("command", None)
-            exec_fn = cfg_copy.pop("executor", None)
-            try:
-                upgraded = runner.execute(
-                    finding,
-                    cfg_copy,
-                    run_dir=run_path,
-                    target_dir=run_path / "snapshot",
-                    command=cmd,
-                    executor=exec_fn,
-                )
-            except SandboxUnavailableError as exc:
-                ledger.release(res_key, run_id=run_id)
-                self._record_gap(
-                    store,
-                    run_id,
-                    "s4_sandbox_unavailable",
-                    str(exc),
-                    finding_id=fid,
-                )
-                outcomes.append({"finding_id": fid, "status": "sandbox_unavailable", "evidence_level": "E2"})
-                continue
-            except Exception as exc:
-                ledger.release(res_key, run_id=run_id)
-                self._record_gap(store, run_id, "s4_prove_failed", str(exc), finding_id=fid)
-                outcomes.append({"finding_id": fid, "status": "failed", "evidence_level": "E2"})
-                continue
-
-            ledger.settle_s4(run_id, res_key)
-            prove_rec = upgraded.get("prove_record") or {}
-            pid = str(prove_rec.get("prove_id") or f"prove-{fid}")
-            reproduced = bool(upgraded.get("reproduced"))
-            upgraded_finding = upgraded.get("finding") or finding
-            if not reproduced:
-                self._record_gap(
-                    store,
-                    run_id,
-                    "s4_not_reproduced",
-                    "S4 sandbox run did not reproduce exploit; finding remains E2",
-                    finding_id=fid,
-                )
-                outcomes.append({
-                    "finding_id": fid,
-                    "status": "not_reproduced",
-                    "evidence_level": str(upgraded_finding.get("evidence_level") or "E2"),
-                    "prove_id": pid,
-                })
-                continue
-            art_mgr.publish_artifact(
-                run_id,
-                "prove",
-                f"findings/adjudicated-s4-{fid}.json",
-                json.dumps([upgraded_finding], sort_keys=True, ensure_ascii=False).encode("utf-8"),
-            )
-            fp_raw = upgraded_finding.get("fingerprint") or finding.get("fingerprint")
-            fp_digest = fp_raw.get("digest", "") if isinstance(fp_raw, dict) else str(fp_raw or "")
-            store.append_event(
-                run_id,
-                FINDING_ADJUDICATED_EVENT,
-                {
-                    "finding_id": fid,
-                    "verdict": "confirmed",
-                    "evidence_level": str(upgraded_finding.get("evidence_level") or "E3"),
-                    "fingerprint_digest": fp_digest,
-                    "prove_id": pid,
-                },
-            )
-            outcomes.append({
-                "finding_id": fid,
-                "status": "proved",
-                "evidence_level": str(upgraded_finding.get("evidence_level") or "E3"),
-                "prove_id": pid,
-            })
-        return outcomes
+        """Delegate optional S4 dynamic verification to `auditkit.app.s4_ops`."""
+        return s4_ops.execute_s4_prove_if_enabled(
+            conn,
+            run_path,
+            run_id,
+            sandbox_cfg=sandbox_cfg,
+            findings_by_id=self._load_run_findings(run_path),
+            record_gap_fn=self._record_gap,
+            finding_adjudicated_event=FINDING_ADJUDICATED_EVENT,
+        )
 
     def run_dispatch_loop(
         self,
@@ -4588,7 +4387,9 @@ class AuditService:
                 # calibrated throttle flag is set, this dispatch tick claims
                 # ONLY Verify work so the bucket-2 reservation drains the
                 # verification backlog before low-priority Hunt continues.
-                allowed_kinds = ("verify",) if BudgetLedger(conn).is_hunt_throttled(run_id) else None
+                budget_ledger = BudgetLedger(conn)
+                budget_ledger.refresh_backpressure(run_id)
+                allowed_kinds = ("verify",) if budget_ledger.is_hunt_throttled(run_id) else None
                 try:
                     claims = queue.next_batch(
                         run_id,
@@ -5051,8 +4852,21 @@ class AuditService:
             "unknown_capabilities": unknown_caps,
         }
 
-    def pause(self, run_id: str, run_dir: Optional[str | Path] = None, reason: str = "user_requested") -> Dict[str, Any]:
-        """Zero-hold pause: deposits into `control/` inbox if a `long` lock is held, else transitions under `short` lock."""
+    def pause(
+        self,
+        run_id: str,
+        run_dir: Optional[str | Path] = None,
+        reason: str = "user_requested",
+        *,
+        reclaim: bool = False,
+    ) -> Dict[str, Any]:
+        """Zero-hold pause: deposits into `control/` inbox if a `long` lock is held, else transitions under `short` lock.
+
+        When ``reclaim=True`` in `in-session` mode (no `long` lock held), active
+        unsubmitted `in_session` attempts are immediately expired and released back
+        to the queue so orphaned sub-agent leases do not block `finalize` or
+        `driver` handoff.
+        """
         if run_dir is None:
             raise InvalidInputError("run_dir is required for pause")
         if not isinstance(reason, str) or not reason.strip():
@@ -5096,7 +4910,7 @@ class AuditService:
 
                 in_flight_rows = conn.execute(
                     """
-                    SELECT a.attempt_id
+                    SELECT a.attempt_id, a.mode
                     FROM attempts a
                     JOIN tasks t ON a.task_id = t.task_id
                     WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND (a.expires_at IS NULL OR a.expires_at >= ?)
@@ -5105,8 +4919,18 @@ class AuditService:
                     (eff_run_id, utc_now_iso()),
                 ).fetchall()
                 in_flight_attempt_ids = [r["attempt_id"] for r in in_flight_rows]
+                reclaimed_attempt_ids: List[str] = []
+                if reclaim and in_flight_rows:
+                    tq = TaskQueue(conn)
+                    for r in in_flight_rows:
+                        if str(r["mode"]) == "in_session":
+                            tq.release_claim(str(r["attempt_id"]))
+                            reclaimed_attempt_ids.append(str(r["attempt_id"]))
+                    in_flight_attempt_ids = [
+                        aid for aid in in_flight_attempt_ids if aid not in set(reclaimed_attempt_ids)
+                    ]
                 revision = EventStore(conn).transition_state(eff_run_id, "paused", reason=reason)
-                return {
+                out: Dict[str, Any] = {
                     "run_id": eff_run_id,
                     "state": "paused",
                     "revision": revision,
@@ -5114,6 +4938,9 @@ class AuditService:
                     "in_flight_tasks": len(in_flight_attempt_ids),
                     "in_flight_attempt_ids": in_flight_attempt_ids,
                 }
+                if reclaimed_attempt_ids:
+                    out["reclaimed_attempt_ids"] = reclaimed_attempt_ids
+                return out
         finally:
             lock_ctx.release()
 
@@ -5690,8 +5517,10 @@ class AuditService:
                         continue
                     verified_candidate_ids.add(cand_id)
                     verify_task_id = str(spec.get("verify_task_id", ""))
-                    all_findings.append({
-                        "schema_version": "1.0",
+                    src_ep = cand.get("source") if isinstance(cand.get("source"), dict) else {}
+                    snk_ep = cand.get("sink") if isinstance(cand.get("sink"), dict) else {}
+                    synth_finding: Dict[str, Any] = {
+                        "schema_version": "2.1",
                         "finding_id": f"F-UNVERIFIED-{cand_id}",
                         "candidate_refs": [cand_id],
                         "verdict": "unverified",
@@ -5702,16 +5531,28 @@ class AuditService:
                             else "verification_task_quarantined_after_retries"
                         ),
                         "issue": cand.get("issue", "unknown"),
-                        "source": cand.get("source", {}),
-                        "sink": cand.get("sink", {}),
+                        "source": {
+                            "path": str(src_ep.get("path") or "unknown"),
+                            "line": max(1, int(src_ep.get("line") or 1)),
+                            "symbol": str(src_ep.get("symbol") or "unknown"),
+                            "kind": str(src_ep.get("kind") or "unknown"),
+                        },
+                        "sink": {
+                            "path": str(snk_ep.get("path") or "unknown"),
+                            "line": max(1, int(snk_ep.get("line") or 1)),
+                            "symbol": str(snk_ep.get("symbol") or "unknown"),
+                            "kind": str(snk_ep.get("kind") or "unknown"),
+                        },
                         "verify_task_id": verify_task_id,
                         "verify_task_state": row["state"],
                         "provenance": {
                             "candidates": [cand_id],
                             "hunt_tasks": list((cand.get("provenance") or {}).get("hunt_tasks", [])),
-                            "verify_tasks": [verify_task_id],
+                            "verify_tasks": [verify_task_id] if verify_task_id else [],
                         },
-                    })
+                    }
+                    synth_finding["fingerprint"] = build_fingerprint_record(synth_finding)
+                    all_findings.append(synth_finding)
 
                 for f in all_findings:
                     f.setdefault("run_id", run_id)
@@ -6648,203 +6489,20 @@ class AuditService:
     # ------------------------------------------------------------------
     @staticmethod
     def _attempt_loss_stats(conn: Any, run_id: str) -> Dict[str, int]:
-        """Retry/quarantine loss accounting from the attempts table (SDR21-038).
-
-        - ``executed_tasks``: tasks in the executed denominator states.
-        - ``retried_tasks``: executed tasks that needed more than one attempt.
-        - ``redo_tasks``: retried tasks that finally completed (redo-rate
-          numerator; SLO redo rate <= 3%).
-        - ``quarantined_tasks``: executed tasks lost to quarantine.
-        """
-        rows = conn.execute(
-            "SELECT t.state AS state, count(*) AS n, count(a.attempt_id) AS att "
-            "FROM tasks t LEFT JOIN attempts a ON a.task_id = t.task_id "
-            "WHERE t.run_id = ? GROUP BY t.task_id, t.state",
-            (run_id,),
-        ).fetchall()
-        executed = 0
-        retried = 0
-        redo = 0
-        quarantined = 0
-        for r in rows:
-            state = str(r["state"] or "")
-            if state not in EXECUTED_TASK_STATES:
-                continue
-            executed += 1
-            attempts = int(r["att"] or 0)
-            if attempts >= 2:
-                retried += 1
-                if state == "done":
-                    redo += 1
-            if state == "quarantined":
-                quarantined += 1
-        return {
-            "executed_tasks": executed,
-            "retried_tasks": retried,
-            "redo_tasks": redo,
-            "quarantined_tasks": quarantined,
-        }
+        return s6_metrics.attempt_loss_stats(conn, run_id, EXECUTED_TASK_STATES)
 
     @staticmethod
     def _collect_cited_cards(conn: Any, run_id: str) -> Tuple[set, int]:
-        """Collect distinct cited knowledge-card ids from submitted receipts.
-
-        Returns ``(cited_ids, other_tag_count)`` — ``other:<tag>`` citations
-        are out-of-catalog by design (SR-003) and counted separately.
-        """
-        cited: set = set()
-        other_tag = 0
-        for r in conn.execute(
-            "SELECT a.receipt_json AS rj FROM attempts a "
-            "JOIN tasks t ON a.task_id = t.task_id "
-            "WHERE t.run_id = ? AND a.receipt_json IS NOT NULL",
-            (run_id,),
-        ).fetchall():
-            try:
-                receipt = json.loads(r["rj"])
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(receipt, dict):
-                continue
-            for c in receipt.get("cards_cited") or []:
-                if not isinstance(c, str) or not c.strip():
-                    continue
-                cid = c.strip()
-                if cid.startswith("other:"):
-                    other_tag += 1
-                else:
-                    cited.add(cid)
-        return cited, other_tag
+        return s6_metrics.collect_cited_cards(conn, run_id)
 
     @staticmethod
     def _apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Any) -> None:
-        """Compute the two remaining SDR21-038 SLO metrics (STR21-051).
-
-        - protocol_overhead_ratio (SLO <= 0.15): estimated share of non-target
-          tokens = published packet payload bytes/4 over recorded worker
-          tokens (input+output) for attempts that have BOTH. Honest estimate:
-          the fixed prompt framing is program-authored, packets are its
-          dominant per-task carrier.
-        - empty_receipt_max_bytes (SLO <= 1024): largest no-findings worker
-          result payload (tasks/<id>/result.json with records == []).
-        """
-        rows = conn.execute(
-            """
-            SELECT a.attempt_id, a.task_id,
-                   MAX(u.input_tokens) AS in_t, MAX(u.output_tokens) AS out_t
-            FROM attempts a
-            JOIN usage_records u ON u.attempt_id = a.attempt_id
-            JOIN tasks t ON t.task_id = a.task_id
-            WHERE t.run_id = ?
-              AND (u.input_tokens IS NOT NULL OR u.output_tokens IS NOT NULL)
-            GROUP BY a.attempt_id
-            """,
-            (run_id,),
-        ).fetchall()
-        protocol_tokens = 0
-        worker_tokens = 0
-        counted = 0
-        for r in rows:
-            packet_path = Path(run_path) / "tasks" / str(r["task_id"]) / "packet.json"
-            try:
-                packet_bytes = packet_path.stat().st_size
-            except OSError:
-                continue
-            worker = int(r["in_t"] or 0) + int(r["out_t"] or 0)
-            if worker <= 0:
-                continue
-            protocol_tokens += packet_bytes // 4
-            worker_tokens += worker
-            counted += 1
-        if counted > 0 and worker_tokens > 0:
-            tracker.set_protocol_overhead_ratio(min(1.0, protocol_tokens / worker_tokens))
-        else:
-            tracker.protocol_overhead_ratio_reason = (
-                "no attempts carried both a published packet and token usage"
-            )
-
-        receipt_rows = conn.execute(
-            """
-            SELECT t.task_id FROM attempts a JOIN tasks t ON t.task_id = a.task_id
-            WHERE t.run_id = ?
-            GROUP BY t.task_id
-            """,
-            (run_id,),
-        ).fetchall()
-        max_empty = None
-        for r in receipt_rows:
-            result_path = Path(run_path) / "tasks" / str(r["task_id"]) / "result.json"
-            try:
-                raw = result_path.read_bytes()
-                doc = json.loads(raw.decode("utf-8"))
-            except (OSError, ValueError, UnicodeDecodeError):
-                continue
-            records = doc.get("records") if isinstance(doc, dict) else None
-            if records == []:
-                size = len(raw)
-                max_empty = size if max_empty is None else max(max_empty, size)
-        if max_empty is not None:
-            tracker.set_empty_receipt_max_bytes(max_empty)
-        else:
-            tracker.empty_receipt_max_bytes_reason = (
-                "no empty-receipt (no-findings) attempts in this run"
-            )
+        s6_metrics.apply_s6_slo_gap_metrics(conn, run_path, run_id, tracker)
 
     @staticmethod
     def _apply_usage_records(conn: Any, run_id: str, tracker: CostTracker) -> None:
-        """Aggregate the run's persisted usage_records into the CostTracker.
+        s6_metrics.apply_usage_records(conn, run_id, tracker)
 
-        Token-dimension records with exact/estimated availability are summed
-        into set_tokens with their real availability; a run with usage records
-        but no token values, or with none at all, keeps the token metric
-        unavailable with the reason that states which case happened. Retry
-        counts come from the attempts table (tasks dispatched more than once).
-
-        Requirements: SWR-020(用量汇总) / DSR-067(成本遥测), DSR-033(重试计数)
-        """
-        rows = conn.execute(
-            """
-            SELECT dimension, availability, value, unit, source
-            FROM usage_records WHERE run_id = ?
-            """,
-            (run_id,),
-        ).fetchall()
-
-        token_rows = [
-            r for r in rows
-            if r["dimension"] == "tokens" and r["availability"] in ("exact", "estimated")
-            and r["value"] is not None
-        ]
-        if token_rows:
-            tracker.set_tokens(
-                sum(int(r["value"]) for r in token_rows),
-                source="exact" if all(r["availability"] == "exact" for r in token_rows) else "estimated",
-            )
-        elif rows:
-            tracker.unavailable_reason = (
-                "usage records were persisted but none carried a token-dimension value"
-            )
-        else:
-            tracker.unavailable_reason = "no usage records were persisted for this run"
-
-        retry_rows = conn.execute(
-            """
-            SELECT count(*) - 1 AS extra_attempts
-            FROM attempts a
-            JOIN tasks t ON a.task_id = t.task_id
-            WHERE t.run_id = ?
-            GROUP BY a.task_id
-            HAVING count(*) > 1
-            """,
-            (run_id,),
-        ).fetchall()
-        retries = sum(r["extra_attempts"] for r in retry_rows)
-        if retries:
-            tracker.set_retries(int(retries), source="ledger")
-
-    # ------------------------------------------------------------------
-    # SR-014 / DSR-070 wiring: real run statistics for the skill self-review.
-    # ------------------------------------------------------------------
     def _build_run_stats(
         self,
         conn: Any,
@@ -6857,130 +6515,24 @@ class AuditService:
         all_findings: List[Dict[str, Any]],
         empty_receipt_bytes: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
-        """Assemble the self-review inputs from real ledger/plan/finding data.
-
-        Requirements: SWR-014(自审输入) / DSR-070(真实统计), DSR-044(场景输入)
-        """
-        stage_tasks: Dict[str, int] = {}
-        total_tasks = 0
-        for r in conn.execute(
-            "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? GROUP BY kind",
-            (run_id,),
-        ).fetchall():
-            stage_tasks[r["kind"]] = r["cnt"]
-            total_tasks += r["cnt"]
-        stage_tasks["report"] = REPORT_STAGE_TASKS
-        total_tasks += REPORT_STAGE_TASKS
-
-        verdict_distribution: Dict[str, int] = {}
-        for f in all_findings:
-            v = f.get("verdict", "unknown")
-            verdict_distribution[v] = verdict_distribution.get(v, 0) + 1
-
-        knowledge_gaps = [
-            e["payload"]
-            for e in events
-            if e["event_type"] == "analysis_gap_recorded"
-            and isinstance(e.get("payload"), dict)
-            and (
-                e["payload"].get("source") == "knowledge"
-                or e["payload"].get("gap_kind") == "knowledge_gap"
-            )
-        ]
-
-        detected_languages = sorted({
-            f.get("language", "unknown")
-            for f in manifest_dict.get("files", [])
-            if f.get("language")
-        })
-        catalog = KnowledgeCatalog(self.knowledge_dir)
-        uncovered_languages = [
-            lang for lang in detected_languages
-            if lang != "unknown" and not catalog.get_language_index(lang)
-        ]
-        # SDR21-038 card-coverage inputs: cited cards (from submitted
-        # receipts) vs the active catalog; zero-output cards are the diff.
-        cited_cards, cited_other_tag = self._collect_cited_cards(conn, run_id)
-        card_inputs = {
-            "card_catalog_ids": catalog.active_card_ids(),
-            "cited_card_ids": sorted(cited_cards),
-            "cited_other_tag_count": cited_other_tag,
-        }
-
-        usage_missing_rows = conn.execute(
-            """
-            SELECT count(*) AS cnt
-            FROM attempts a
-            JOIN tasks t ON a.task_id = t.task_id
-            LEFT JOIN usage_records u ON u.attempt_id = a.attempt_id
-            WHERE t.run_id = ? AND (u.attempt_id IS NULL OR u.availability = 'unavailable')
-            """,
-            (run_id,),
-        ).fetchone()["cnt"]
-
-        error_events = sum(1 for e in events if e["event_type"] in ERROR_EVENT_TYPES)
-
-        coverage_unreported = sum(
-            1 for e in events
-            if e["event_type"] == "analysis_gap_recorded"
-            and (e.get("payload") or {}).get("gap_kind") == "coverage_unreported"
+        return s6_metrics.build_run_stats(
+            self.skill_dir,
+            conn,
+            run_id,
+            events,
+            plan_dict,
+            manifest_dict,
+            coverage_summary,
+            cost_metrics,
+            all_findings,
+            empty_receipt_bytes=empty_receipt_bytes,
+            collect_final_candidates_fn=self._collect_final_candidates,
+            report_stage_tasks=REPORT_STAGE_TASKS,
+            fixed_prompt_token_estimate=FIXED_PROMPT_TOKEN_ESTIMATE,
+            error_event_types=ERROR_EVENT_TYPES,
+            recon_guard_event=RECON_GUARD_EVENT,
+            coverage_accounting_event_types=COVERAGE_ACCOUNTING_EVENT_TYPES,
         )
-        guard_baseline_reported = sum(
-            1 for e in events if e["event_type"] == RECON_GUARD_EVENT
-        )
-        triage_recorded = 1 if plan_dict.get("units") else 0
-
-        hunt_done = conn.execute(
-            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND kind = 'hunt' AND state = 'done'",
-            (run_id,),
-        ).fetchone()["cnt"]
-        candidate_count = len(self._collect_final_candidates(conn, run_id))
-        observed_rate = (
-            round(candidate_count / hunt_done, 4) if hunt_done else None
-        )
-        calibration = {
-            "configured_candidate_rate_estimate": 0.2,
-            "observed_candidates_per_hunt_unit": observed_rate,
-            "hunt_units_executed": hunt_done,
-            "candidates": candidate_count,
-        }
-
-        return {
-            "total_tasks": total_tasks,
-            "stage_tasks": stage_tasks,
-            "coverage_summary": dict(
-                coverage_summary,
-                coverage_gaps=[
-                    e["payload"] for e in events
-                    if e["event_type"] in COVERAGE_ACCOUNTING_EVENT_TYPES
-                ],
-            ),
-            "cost_metrics": cost_metrics,
-            "verdict_distribution": verdict_distribution,
-            "knowledge_gaps": knowledge_gaps,
-            "knowledge_version": conn.execute(
-                "SELECT knowledge_version FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()["knowledge_version"],
-            "detected_languages": detected_languages,
-            "uncovered_languages": uncovered_languages,
-            "error_events": error_events,
-            "usage_missing_count": int(usage_missing_rows),
-            "coverage_unreported_count": coverage_unreported,
-            "guard_baseline_reported": guard_baseline_reported,
-            "guard_triage_consumed": triage_recorded,
-            "budget_coverage_forecast": plan_dict.get("budget_coverage_forecast"),
-            "calibration": calibration,
-            "plan_hunt_units": plan_dict.get("hunt_units"),
-            "total_inventoried_files": len(manifest_dict.get("files", [])),
-            "card_catalog_ids": card_inputs["card_catalog_ids"],
-            "cited_card_ids": card_inputs["cited_card_ids"],
-            "cited_other_tag_count": card_inputs["cited_other_tag_count"],
-            "empty_receipt_bytes": list(empty_receipt_bytes or []),
-            "protocol_overhead_inputs": {
-                "fixed_prompt_tokens": FIXED_PROMPT_TOKEN_ESTIMATE,
-                "executed_tasks": int(total_tasks),
-            },
-        }
 
 
 # Transitional alias preserving legacy M3/test imports cleanly while converging on AuditService

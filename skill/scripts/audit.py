@@ -371,6 +371,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pause = subparsers.add_parser("pause", help="Zero-hold pause via short lock or control/ inbox deposit")
     p_pause.add_argument("--run-dir", required=True, help="Run directory")
     p_pause.add_argument("--reason", default="user_requested")
+    p_pause.add_argument(
+        "--reclaim",
+        action="store_true",
+        default=False,
+        help="In in-session mode (no long lock), immediately expire and release active claim leases",
+    )
     p_pause.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_pause)
 
@@ -520,7 +526,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     f"pause --reason exceeds {PAUSE_REASON_MAX_CHARS} characters (got {len(args.reason)})",
                     details={"limit": PAUSE_REASON_MAX_CHARS, "length": len(args.reason)},
                 )
-            res = app.pause("", run_dir=args.run_dir, reason=args.reason)
+            res = app.pause("", run_dir=args.run_dir, reason=args.reason, reclaim=args.reclaim)
             emit_result(res, args.format, args.subcommand)
             return 0
 

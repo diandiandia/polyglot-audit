@@ -324,16 +324,19 @@ class CircuitOpenError(HostFailureError):
         self.breaker_tripped = True
 
 
+class SafetyApprovalRequiredError(HostFailureError):
+    """Host isolation posture is not enforced and safety_acceptance.user_approved is false."""
+
+    error_code = "SAFETY_APPROVAL_REQUIRED"
+    retryable = True
+
+
 # --- Transitional compatibility aliases (cleared across M1-M3 call-site updates) ---
 
 
 StorageError = LedgerCorruptError
 CorruptRunError = LedgerCorruptError
 InvalidStateError = StateError
-
-
-class SafetyApprovalRequiredError(HostFailureError):
-    error_code = "SAFETY_APPROVAL_REQUIRED"
 
 
 def get_exit_code(err: BaseException) -> int:

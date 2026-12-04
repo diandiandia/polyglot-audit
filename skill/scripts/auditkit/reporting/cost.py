@@ -319,10 +319,13 @@ class CostTracker:
             round(verify_exec / cand, 3) if cand and cand > 0 else None
         )
 
-        quarantined = stage_executed.get("quarantined", 0)
-        failed = stage_executed.get("failed", 0)
+        loss = self.loss_stats or {}
+        loss_exec = loss.get("executed_tasks")
+        quarantined = loss.get("quarantined_tasks", stage_executed.get("quarantined", 0))
+        failed = loss.get("failed_tasks", stage_executed.get("failed", 0))
+        invalid_denom = loss_exec if loss_exec else executed
         invalid_ratio = (
-            round((quarantined + failed) / executed, 4) if executed else None
+            round((quarantined + failed) / invalid_denom, 4) if invalid_denom else None
         )
 
         if self.usage_covered is not None and self.usage_total:
@@ -333,7 +336,6 @@ class CostTracker:
         def _m(value, status, reason=None):
             return {"value": value, "status": status, **({"reason": reason} if reason else {})}
 
-        loss = self.loss_stats or {}
         redo_tasks = loss.get("redo_tasks")
         loss_exec = loss.get("executed_tasks")
         redo_rate = (

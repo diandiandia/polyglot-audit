@@ -35,7 +35,7 @@ Entry point: `python3 -I skill/scripts/audit.py <subcommand> [--format json|huma
 | `next` | Short-lock atomic per-bucket claim (`Verify > Hunt`), writes `0600 claim.json` + packet; token omitted from stdout DTO. |
 | `submit` | Single-transaction validation (`--attempt <id> <file\|->`, `--dry-run`), server SHA-256 recomputation, coverage & usage commit. |
 | `status` | Lock-free read-only projection of state, dual-denominator coverage, 3 buckets, and `unknown` capabilities. |
-| `pause` | Zero-hold pause: deposits into `control/` inbox if a `long` lock is active; otherwise transitions to `paused` and reports in-flight leases. |
+| `pause` | Zero-hold pause: deposits into `control/` inbox if a `long` lock is active; otherwise transitions to `paused` and reports in-flight leases (`--reclaim` immediately releases active `in_session` orphan claims). |
 | `resume` | Verifies version, artifacts, and snapshot hash; `--salvage` replays events from `corrupt`; `--top-up <bucket>=<N>` expands budget; `--cede-verify <N>` cedes idle tail bucket-2 quota to bucket 3 (both inbox-capable, keep `paused`). |
 | `finalize` | Short-lock staged `G1/G2 -> B1/B2 -> G3/G4` atomic multi-generation publish; optional `--adjudicate <path>` for `E1 -> E2` external adjudication. |
 | `report` | Lock-free read of latest complete generation; supports `--export sarif\|csv\|portable\|chains`. |
@@ -48,7 +48,7 @@ Entry point: `python3 -I skill/scripts/audit.py <subcommand> [--format json|huma
 - `run.json`, `config.json`, `events.db`, `snapshot/manifest.json`, `plan/plan.json`, `inventory/summary.json`
 - `tasks/<task_id>/{packet.json,result.json,validation.json,usage.json}`, `tasks/<task_id>/attempts/<attempt_id>/claim.json`
 - `report/{REPORT.md,findings.json,NEEDS-VALIDATION.md,COVERAGE.md,coverage.csv,AUDIT-TRAIL.md,COST.md}`, `skill-review/{SKILL-REVIEW.md,portable.json}`
-- `candidates/final.json`, `findings/<id>/{record,history}.json` (`prove/<id>.json` when `--enable-s4` runs)
+- `candidates/{final,chain-export}.json`, `findings/<id>/{record,history}.json` (`prove/<id>.json` when `--enable-s4` runs)
 
 ## 5. Dual Engines & Installation
 

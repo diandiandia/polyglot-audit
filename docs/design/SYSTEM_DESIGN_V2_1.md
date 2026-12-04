@@ -294,11 +294,11 @@ flowchart TB
 | `guide` | 基于知识库的安全问答（空/过短/无动作词的模糊请求先澄清） | 只读，不创建运行目录 |
 | `doctor` | 探测 Python、静态工具（`registry/probes.json`）、宿主 CLI 与隔离/用量能力 | 只读，不隐式降级 |
 | `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内） | 创建不可变 `run.json` |
-| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`） | 单写者调度循环 |
+| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4） | 单写者调度循环 |
 | `next` | `in-session` 批量领取任务（**按桶独立判定**：Hunt 桶 1 触顶不影响桶 2 Verify 照常领取；写不可变 `attempts/<attempt_id>/claim.json`，stdout 不回显 token） | `short` 锁事务领占并直接置 `in_flight` |
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
-| `pause` | 安全暂停派发并报告在途状态 | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
+| `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领孤儿租约） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
 | `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放）；`--top-up bucket=N` 仅追加额度，`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态** | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
 | `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
 | `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`） | 纯只读，不取锁 |
@@ -306,7 +306,7 @@ flowchart TB
 
 - **8 份顶层权威 Schema（`$defs` 收纳子对象，严禁不跑校验的死契约）与 `x-*` 剥离规则**：
   1. `run_config`（运行输入配置）
-  2. `run_state`（`run.json` 不可变元数据、解析保真度矩阵、双分母与状态视图）
+  2. `run_state`（`run.json` 在 `prepare` 落盘后保持不可变初始化快照，含解析保真度矩阵、双分母、策略与能力视图；实时生命周期状态、三桶余额与单调 `revision` 由 `events.db` 事件投影持久化）
   3. `snapshot_manifest`（冻结清单、可复用 `snapshot_id` 与根哈希）
   4. `unit`（常规单元、sub-20k 合包单元、T3 批量分诊单元与边界单元）
   5. `task_spec`（`Recon`/`Hunt`/`Verify`/`Prove` 分支及 `$defs`: `claim`/`output_contract`；派生自由文本字段以 `x-untrusted-derived: true` 注解标记）
@@ -336,7 +336,7 @@ flowchart LR
 
 #### 一、 S0 不可变复用快照与三档静态前端（`SyntaxIndexProvider`）
 1. **快照解耦复用与双分母**：
-   - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
+   - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；同步采集可选 `source_control` 版本控制只读元信息（非 Git 仓如实记录而不阻断）；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
    - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
    - **双分母**：报表同步列明 `snapshot_total`（全快照总量）与 `plan_scoped_total`（本 Run 计划范围分母）。**量纲裁决**：同名的两套计量各有固定量纲——`run.json`/`plan` 的 `denominators`、`run_prepared` 事件与 `G0` 以文件数计（`planned_units_original` 等另以单元数计）；`coverage.py` 与 `REPORT.md`/`COVERAGE.md` 的覆盖率以行数计，首屏显式标注 `(lines)`；`G1` 以原始计划单元对账。事件载荷字段不改名，以免破坏重放。
 2. **三档语法与调用邻域索引**：
@@ -357,7 +357,7 @@ flowchart LR
   - **知识卡片六检**：至少 3 个语言特有接口或语法形态、卡片间去重相似度低于阈值（不跨卡复制套话）、接口全部正向登记于 `knowledge/registry/apis.json`（含官方文档，未登记则 CI 失败）、配对正反合成测试示例、强制包含“不算候选的情形”安全限定节（坏味道类仅在落入鉴权/验签/证书/权限/输入校验路径时方算候选）、载荷文本统一使用英文。
 
 #### 三、 S1～S4 核心分析、验证与等级不变量
-1. **S1（框架线索 + 守卫抽样证伪）**：S0 先归纳路由/中间件/DI 入口文件交由 S1 识别目标类型与全局守卫基线；程序随后对 S1 声称的“全局生效守卫”自动生成边缘路由/绕过模式**抽样证伪核验任务**，防目标注释诱导 S1 掩护后续全库漏报（未经证实守卫不得单独用于 S2 放行）。
+1. **S1（框架线索 + 守卫抽样证伪）**：S0 先归纳路由/中间件/DI 入口文件交由 S1 识别目标类型与全局守卫基线；`Recon` 以最高侦察优先级（`priority=40`）排在普通单元之前，在多槽位并发窗口内若相邻 `Hunt` 槽位于 S1 完成前先期拉起，对应提示包显式获注 `"unknown"` 守卫基线（保守不依赖未经证实守卫）；程序随后对 S1 声称的“全局生效守卫”自动生成边缘路由/绕过模式**抽样证伪核验任务**，防目标注释诱导 S1 掩护后续全库漏报（未经证实守卫不得单独用于 S2 放行）。
 2. **S2（分段提示预算 + 防空包 + 例外上报错位）**：
    - 提示包保持“稳定前置段（命中提示缓存：角色规则 ~250 + 方法核心 ~450 + 运行简报 ~500 + 守卫基线 ~300 + 输出契约 ~350）+ 动态后置段（单元范围 ~800 + 语言索引 ~1,300 + 代码片段）”合计约 **4,000 token** 固定分段预算（省略记 `omitted_counts`/`packet_overflow`，禁止静默截断）。
    - 单片段超字符上限时**严禁下发不含 `<untrusted_code>` 的空包或虚报 `context_supplied`**，当即挂起并按冻结行宽贪婪拆为并行有界 `continuation`（触发单单元拆批或环上限诚实记 `packet_overflow`）。
@@ -365,8 +365,8 @@ flowchart LR
 3. **S3（批量邻域连线 + Verify 强绑定 + 抗同源复核 + `I×X` 定级）**：
    - **批量连线与确定性去重**：未配对的 `Frontier`/`SinkProbe` 先基于 S0 全局调用邻域聚簇为 ≥20k token 批量连接单元（末尾少量孤立残余直接并入目标 Sink 的 Verify 包，消灭微连接任务）。候选去重按 `sha256(issue_id + "|" + normalized_sink_path + "|" + normalized_sink_symbol + "|" + source_kind)` 归并（不含易变行号，数据结构及必填键写入 `finding.schema.json` `$defs`）并保留全量来源 ID。**自动归并键为“指纹 + `source.path`”**（设计裁决）：同指纹同来源路径自动归并（记 `candidate_deduplicated`，代表候选在 `provenance.candidates` 保留全部来源 ID）；同指纹不同来源路径视为不同攻击路径，双方均保留并各自 Verify，仅记 `dedup_suggested` 缺口供人工确认合并，避免一条路径未经验证即被吞并而漏报。因此不同发现可共享同一指纹摘要，跨 Run 关联只做成员判定，不受影响。
    - **完整输入与双防线 Verify**：强制注入完整待核查结构（候选/发现原文、`open_questions`、守卫分析、半链连接边证据描述；Hunter 自由文本包入 `<untrusted_derived>`）以及**直接由权威 Schema 派生的同一份 `output_contract`**（杜绝任务包契约与入库校验口径不一致，落实"一处定义、同源派生"）。
-   - **独立性与软上限**：强制要求 `verify_attempt_id != hunt_attempt_id` 独立上下文闸门，严禁旁路直写 Findings，并对 Verifier 越界阅读深度与高危变体搜索设**可配置的单任务文件数/阅读跳数软上限，触顶时明确截断并留痕为 `needs_validation` 或分析缺口**。
-   - **高危第二意见**：**`High`/`Critical` 的 `confirmed` 发现各派生 1 个第二意见 Verify 任务**（幂等键 `verify:second-opinion:<finding_id>` 保证每条发现至多 1 次，占用桶 3；`budgets.max_second_opinion_per_candidate` 默认 1，设 0 即关闭，此时记 `second_opinion_pending` 缺口且 `G2` 判 `incomplete`）；策略由 `RunConfig.second_opinion_mode` 选择：默认 `heterogeneous`（指示宿主改派异构模型），单模型环境应配置 `reverse_challenge`（先假定已被保护再找绕过铁证）。`in-session` 模式下系统无法检测宿主是否真的换了模型，`heterogeneous` 只是路由指示；`driver` 模式只有单一适配器即同一模型，`heterogeneous` 第二意见会记 `second_opinion_same_driver_model` 缺口显式披露；第二意见与原裁决一致记 `corroborated`，冲突则降级为 `needs_validation` 并保留双方意见（`conflict_demoted`）。
+   - **独立性与软上限**：强制要求 `verify_attempt_id != hunt_attempt_id` 独立上下文闸门，严禁旁路直写 Findings，并对 Verifier 越界阅读深度与高危变体搜索设**由 `RunConfig` 透传的可配置单任务文件数（`verify_max_files`）/阅读跳数软上限，触顶时明确截断并留痕为 `needs_validation` 或分析缺口**。
+   - **高危第二意见**：**`High`/`Critical` 的 `confirmed` 发现各派生 1 个第二意见 Verify 任务**（幂等键 `verify:second-opinion:<finding_id>` 保证每条发现至多 1 次，占用桶 3；`budgets.max_second_opinion_per_candidate` 默认 1，设 0 即关闭，此时记 `second_opinion_pending` 缺口且 `G2` 判 `incomplete`）；策略由 `RunConfig.second_opinion_mode` 选择：默认 `heterogeneous`（指示宿主改派异构模型），单模型环境应配置 `reverse_challenge`（先假定已被保护再找绕过铁证）。`in-session` 模式下系统无法检测宿主是否真的换了模型，`heterogeneous` 只是路由指示；`driver` 模式只有单一适配器即同一模型，`heterogeneous` 第二意见除记 `second_opinion_same_driver_model` 缺口显式披露外，提示渲染器自动附加同模型反向挑战引导以抑制同源确认偏误；第二意见与原裁决一致记 `corroborated`，冲突则降级为 `needs_validation` 并保留双方意见（`conflict_demoted`）。
    - **裁决 × 证据等级封闭转移矩阵（`finding.schema.json` 强制校验）**：
      - 合法终局组合：`confirmed → {E2, E3}`；`needs_validation → {E1}`（必附封闭枚举 `blockers` 与 `validation_plan`）；`rejected → {E1, E2}`（**强制要求可核验反证锚点**；`E2` 须反证过强锚点判据，永不 `E3`）；`unverified → {E1}`（队列未能执行，**绝不伪装成安全**）。
      - **严格单调转移**：初始一律 `E1`；满足强锚点（路径+行+符号词元真实存在）与逐跳证据才升 `E2`；仅经 OS 沙箱 S4 动态复现记录（`prove/<id>.json`）才升 `E3`；因因子理由缺失降级时经唯一收口统一回落 `E1`（不存在 `E3` 直降路径），校验器拦截一切非法跨级或组合（如 `rejected+E3`、无 S4 宣称 `E3`）。
@@ -379,7 +379,7 @@ flowchart LR
 | **2**（有限越界） | Medium (`P1`) | Medium (`P2`) | Low (`P3`) | Low (`P3`) |
 | **1**（轻微信息暴露） | Low (`P2`) | Low (`P2`) | Low (`P3`) | Info (`P3`) |
 
-4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4` 开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
+4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4` 在 Run 未处于 `paused`/`corrupt` 等中断态时开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
 
 ---
 
@@ -422,7 +422,7 @@ stateDiagram-v2
 3. **`<run-dir>/` 卷宗目录布局（三档分离）**：
 ```text
 <run-dir>/
-  run.json                         # [层 A] 不可变元数据（snapshot_id、保真度矩阵、双分母、策略、能力）
+  run.json                         # [层 A] prepare 冻结的不可变初始化快照（snapshot_id、保真度矩阵、双分母、策略、能力；实时状态与 revision 见 events.db）
   events.db                        # [层 A] SQLite WAL（15 类 append-only 事件 + 视图）
   lock & control/                  # [层 A] long/short 互斥锁 + pause/--top-up 收件箱
   snapshot/                        # [层 A] COW 或非特权只读硬链接隔离源码冻结副本
@@ -438,7 +438,7 @@ stateDiagram-v2
 #### 三、 三桶隔离预算与动态背压
 1. **配额隔离**：由于多数宿主暂不能强制可靠单次 token 硬件限额与细粒度子调用上限（仅作事后审计维度软预算），系统将唯一可跨宿主硬执行的 `tasks` 维度划为互不挪用的三桶（辅以可观测 token 软告警）：桶 1（计划配额，含可配置的 `continuation` 折算倍率，单单元有拆批封顶）、桶 2（Verify 专享保留底座——**Hunt 绝对禁占**）、桶 3（高危第二意见 + 可选 S4 机动池；默认配额 `max(4, ⌈0.2 × 派发单元数⌉)`，可由 `budgets.bucket_3_escalate` 覆盖；每条发现至多 1 个第二意见任务，由幂等键与 `max_second_opinion_per_candidate` 共同强制；S4 默认关闭，仅 `run --enable-s4` 开启〔账本记 `authorize_s4`〕后对选定高危 `confirmed/E2` 发现执行，在桶 3 总额内另受账本强制的 S4 子额度 `s4_consumed ≤ s4_limit` 约束）；**当 Hunt 触及桶 1 限额时，调度器不得全局停机，必须自动转入消费桶 2 保留底座，直至验证队清空或保留耗尽**；`--adjudicate` 由操作者另行授权增量额度（默认等于待复核条目数，不回扣已结清的三桶预算）。
 2. **加额与防反哺红线**：通过 `resume --top-up bucket=N` 对桶 1 加额时按当前校准候选密度同步等比保留桶 2 Verify 配额；**严禁将桶 2 闲置残余回流给桶 1（Hunt）**（防止清尾 Hunt 产出无额度验证的假说），终局残余仅允许留存或显式让渡给桶 3（操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3` 原子让渡：仅当无桶 1/桶 2 待办、在领或失败任务时允许，记一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕；无任何命令自动让渡，残余默认留存）。
-3. **动态候选率背压**：首批任务完成立即校准候选密度；当高密度威胁桶 2 时主动放缓或暂停低优先级 Hunt 派发，优先兑现高危 Verify 闭环。
+3. **动态候选率背压**：首批任务完成立即校准候选密度；当高密度威胁桶 2 时主动触发背压节流（记 `budget_adjusted` 并暂停/放缓低优先级 Hunt 派发），优先兑现高危 Verify 闭环；当排队 Verify 积压回落至安全水位以下时自动执行 `refresh_backpressure` 解除 Hunt 节流，避免队列饿死。
 
 #### 四、 严格分层覆盖模型与无盲区门禁（G0–G4）
 - **五层覆盖语义（由单一纯函数去重计算区间并集）**：`inventoried`（分母，区分全快照与计划范围）→ `signal_scanned` → `context_supplied`（**条件可信核心覆盖**：按甜点区下发并扣除 `unexamined_categories`/`skipped_ranges`）→ `observed_read`（辅助宿主日志，缺即 `unknown`）→ `verified_anchor`（最高语义确认覆盖）。
@@ -450,7 +450,7 @@ stateDiagram-v2
   - **`G4`**：`skill-review/` 完整产出且缺失指标按 `null` 注明原因；层 B1 交付校验无明文密钥字面值残留（允许合法保留目标路径与符号名）；层 B2 `portable.json` 始终完整落盘且通过零私有名、零自由文本与默认外传锁定校验。
 
 #### 五、 S5/S6 机械报告编排与精准词元自审
-1. **机械派生与固定版式（S5）**：模型全程不撰写收尾文档，所有交付产物由确定性程序从账本机械渲染（自然语言描述跟随操作者指定语言，JSON 键与枚举固定英文），并**严格按两阶段原子发布顺序执行：先评 `G1`/`G2` 定目标终态 → 按目标终态暂存渲染全部交付物（含层 B1 与始终落盘的层 B2 `portable.json`）→ 再评 `G3`/`G4` → 全通过方执行 `fsync` + 原子 `rename` + `artifacts` 幂等替换发布**（任一校验失败即中止且不损既有完好代次）：
+1. **机械派生与固定版式（S5）**：模型全程不撰写收尾文档，所有交付产物由确定性程序从账本机械渲染（自然语言描述跟随操作者指定语言，JSON 键与枚举固定英文），并**严格按两阶段原子发布顺序执行：先评 `G1`/`G2` 定目标终态 → 按目标终态暂存渲染全部交付物（含层 A `candidates/chain-export.json` 跨运行链导出、全套层 B1 交付与始终落盘的层 B2 `portable.json`）→ 再评 `G3`/`G4` → 全通过方执行 `fsync` + 原子 `rename` + `artifacts` 幂等替换发布**（任一校验失败即中止且不损既有完好代次）：
    - `REPORT.md` 第一屏固定呈现终态结论、语言解析保真度声明、双口径覆盖率声明与按紧迫度降序排列的发现总表；逐路径细节一律分流至 `coverage.csv`；主报告设总体积预算（默认 512 KiB），首屏与发现总表永不外移，超出预算的发现卡片整卡移入 `report/details/<fid>.md`、主报告只留一行指针，单条调用链超内联上限时亦单独外移；
    - 单条发现采用固定卡片结构（编号与紧迫度 → 裁决/证据等级/定级因子 → `Source → Sink` 有序调用链 → 守卫分析 → 利用前提 → 修复建议 → 来源溯源〔列出 `provenance` 中的 Hunt/Verify/Prove 任务与尝试 ID，缺省标“未记录”〕），作为黄金测试逐字回归基线；硬编码凭据类发现在层 B1 忠实保留代码位置与结构标记，仅字面值经脱敏器遮蔽。
 2. **自审度量与精准词元滤波（S6）**：
@@ -511,7 +511,7 @@ stateDiagram-v2
 
 | 机制 | 当前实际行为 | 残余 / 未覆盖 |
 |---|---|---|
-| 运行前安全确认（§1.5/1、§3.1 二） | `prepare` 按保守默认能力卡判定，任一维非 `enforced` 即要求 `safety_acceptance.user_approved` | **设计裁决：探针不可豁免确认**。`doctor --probe` 的隔离反例探针是单向的——观测到越界即判 `not_enforced`，否则只能判 `unknown`（无法区分沙箱拒绝与模型未遵从），永远产出不了 `enforced`，故读取探针结果也不可能豁免确认；豁免需对宿主执行上下文做正向实测（同 S4 沙箱包装自探针），列为后续扩展 |
+| 运行前安全确认（§1.5/1、§3.1 二） | `prepare` 按保守默认能力卡判定，任一维非 `enforced` 即要求 `safety_acceptance.user_approved` | **设计裁决：探针不可豁免确认**。`doctor --probe` 的隔离反例探针是单向的——观测到越界时说明无法完全隔离（只能保守判为 `mitigated` 或 `unknown`，而非 `enforced`），无法区分沙箱拒绝与模型未遵从，永远产出不了 `enforced`，故读取探针结果也不可能豁免确认；豁免需对宿主执行上下文做正向实测（同 S4 沙箱包装自探针），列为后续扩展 |
 | 第二意见（§3.3 三/3） | `High`/`Critical` 的 `confirmed` 发现各 1 个第二意见任务，策略为 `heterogeneous`（默认）或 `reverse_challenge`，结论为 `corroborated` 或 `conflict_demoted` | `max_second_opinion_per_candidate`（默认 1，0 即关闭并记 `second_opinion_pending`、`G2` 判 `incomplete`）与幂等键共同强制“至多 1 次”；`driver` 模式下 `heterogeneous` 实为同模型，记 `second_opinion_same_driver_model` 缺口披露；**残余**：`in-session` 模式下系统无法检测宿主是否真换了模型 |
 | S4 额度（§3.4 三/1） | 由 `--enable-s4` 开关门控（账本记 `authorize_s4`），Prove 任务计入桶 3，并经 `reserve_s4`/`settle_s4` 强制 `s4_consumed ≤ s4_limit` 子额度 | 无 |
 | 桶 2 → 桶 3 让渡（§3.4 三/2） | 操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3`，仅在无桶 1/桶 2 待办、在领或失败任务时允许，原子记一对 `budget_adjusted`（桶 2 −N、桶 3 +N） | 无自动让渡，终局残余默认留存（设计选择） |

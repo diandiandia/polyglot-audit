@@ -179,6 +179,12 @@
     "unverified_reason": {
       "type": "string"
     },
+    "verify_task_id": {
+      "type": "string"
+    },
+    "verify_task_state": {
+      "type": "string"
+    },
     "variant_search": {
       "type": "object"
     },

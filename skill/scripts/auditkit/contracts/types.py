@@ -477,6 +477,8 @@ class Finding(TypedDict, total=False):
     validation_plan: str
     counter_evidence: Dict[str, Any]
     unverified_reason: str
+    verify_task_id: str
+    verify_task_state: str
     variant_search: Dict[str, Any]
     second_opinion: Dict[str, Any]
     prove_record: ProveRecord
