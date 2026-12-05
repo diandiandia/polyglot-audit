@@ -30,6 +30,10 @@ def _derive_contract_literals() -> Dict[str, Any]:
     wr_req: Tuple[str, ...] = ("schema_version", "task_id", "attempt_id", "kind", "coverage", "records", "overflow")
     triage_dispositions: Tuple[str, ...] = ("promote_candidate", "half_chain", "not_applicable", "false_positive_anchor")
     connection_statuses: Tuple[str, ...] = ("hypothesized", "verified", "rejected", "unresolved")
+    candidate_req: Tuple[str, ...] = ("candidate_id", "issue", "source", "sink", "steps", "guard_analysis", "impact_claim", "open_questions", "provenance")
+    frontier_req: Tuple[str, ...] = ("frontier_id", "source", "boundary", "steps", "open_questions", "provenance")
+    sink_probe_req: Tuple[str, ...] = ("probe_id", "sink", "boundary", "steps", "guard_analysis", "open_questions", "provenance")
+    overflow_req: Tuple[str, ...] = ("dimension", "estimated_count", "reason")
     try:
         wr = load_schema("worker_result")
         props = wr.get("properties") or {}
@@ -50,6 +54,23 @@ def _derive_contract_literals() -> Dict[str, Any]:
         c_enum = (((defs.get("connection") or {}).get("properties") or {}).get("status") or {}).get("enum")
         if isinstance(c_enum, list):
             connection_statuses = tuple(str(x) for x in c_enum)
+        for def_name, req_list in (
+            ("candidate", "candidate_req"),
+            ("frontier", "frontier_req"),
+            ("sink_probe", "sink_probe_req"),
+            ("overflow_item", "overflow_req"),
+        ):
+            req = (defs.get(def_name) or {}).get("required")
+            if isinstance(req, list) and req:
+                req_tuple = tuple(str(x) for x in req)
+                if def_name == "candidate":
+                    candidate_req = req_tuple
+                elif def_name == "frontier":
+                    frontier_req = req_tuple
+                elif def_name == "sink_probe":
+                    sink_probe_req = req_tuple
+                else:
+                    overflow_req = req_tuple
         fd = load_schema("finding")
         b_enum = (((fd.get("properties") or {}).get("blockers") or {}).get("items") or {}).get("enum")
         if isinstance(b_enum, list):
@@ -64,6 +85,10 @@ def _derive_contract_literals() -> Dict[str, Any]:
         "blockers": blockers_enum,
         "triage_dispositions": triage_dispositions,
         "connection_statuses": connection_statuses,
+        "candidate_required": candidate_req,
+        "frontier_required": frontier_req,
+        "sink_probe_required": sink_probe_req,
+        "overflow_required": overflow_req,
     }
 
 
@@ -76,7 +101,9 @@ _WORKER_ENVELOPE_CONTRACT = (
     f"dimension: \"({'|'.join(_SCHEMA_DERIVED['coverage_dimensions'])})\", "
     "ranges: [{path, line_start, line_end}]}], "
     "cards_cited: [\"<card_id from Primary/Base Language Index, or other:<tag>>\"], "
-    "records: [...], overflow: [...]}. "
+    f"records: [...], overflow: [{{dimension: \"<str>\", estimated_count: <int>, reason: \"<str>\"}}]}}. "
+    "overflow items MUST be objects with exactly those three keys -- never plain strings. "
+    "snapshot_id and unit_id belong ONLY inside each coverage entry -- NEVER emit them at the top level of worker_result; no top-level keys beyond the required/card-cited/telemetry set are allowed (additionalProperties=false). "
     "Top-level cards_cited is used for skill self-review telemetry; cite any applicable language card IDs inspected."
 )
 
@@ -88,7 +115,8 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         "sink: {path, line, symbol, kind, effect} (candidate/sink_probe ONLY -- always use key 'sink', never 'sink_probe'), "
         "steps: [{path, line, role: \"source|hop|sink\", note}], "
         "guard_analysis, impact_claim, open_questions: [...], provenance: {hunt_tasks: [\"<task_id>\"]}}] "
-        "(or frontier with frontier_id+source+boundary / sink_probe with probe_id+sink+boundary). "
+        f"(or frontier {{{', '.join(_SCHEMA_DERIVED['frontier_required'])}}} / "
+        f"sink_probe {{{', '.join(_SCHEMA_DERIVED['sink_probe_required'])}}} -- all listed keys REQUIRED, no extra keys). "
         "source and sink MUST be objects with path and line -- never plain strings. "
         "Put top-level cards_cited: [...] on worker_result. "
         "Never pad bulk cleared tables; report skipped_ranges and unexamined_categories explicitly. "
@@ -119,7 +147,7 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
     "triage": (
         f"Emit worker_result.$defs/signal_disposition records ({{signal_id, path, line, disposition: \"{'|'.join(_SCHEMA_DERIVED['triage_dispositions'])}\", rationale}}; "
         "StrongSignalTriage internal helper state: candidate_created|dismissed|pending) "
-        "plus cards_cited, skipped_ranges, unexamined_categories, and an overflow array; "
+        f"plus cards_cited, skipped_ranges, unexamined_categories, and an overflow array of {{{', '.join(_SCHEMA_DERIVED['overflow_required'])}}} objects (never strings); "
         "never pad bulk cleared lists; strong signals left pending never count as reviewed. "
         + _WORKER_ENVELOPE_CONTRACT
     ),

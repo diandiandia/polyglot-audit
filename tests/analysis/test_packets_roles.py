@@ -52,6 +52,40 @@ class TestPacketRoles(unittest.TestCase):
         self.assertNotEqual(hunt["packet_digest"], triage["packet_digest"])
 
 
+class TestContractTextMatchesSchema(unittest.TestCase):
+    """Contract text must state every schema-required record key verbatim (2026-12-05
+    live-run quarantine: abbreviated frontier/sink_probe key lists and shapeless
+    `overflow: [...]` made every headless worker submission schema-invalid)."""
+
+    def _required_keys(self, def_name):
+        from auditkit.contracts.schema_validator import load_schema
+        wr = load_schema("worker_result")
+        return list((((wr.get("$defs") or {}).get(def_name)) or {}).get("required") or [])
+
+    def _assert_all_keys_mentioned(self, contract, keys, label):
+        for key in keys:
+            self.assertIn(key, contract, f"{label} contract omits schema-required key {key!r}")
+
+    def test_hunt_contract_states_full_record_key_sets(self):
+        packet, _, _ = PacketBuilder().build_hunt_packet("snp-1", UNIT, CONTENTS)
+        contract = packet["output_contract"]
+        for def_name in ("candidate", "frontier", "sink_probe"):
+            self._assert_all_keys_mentioned(contract, self._required_keys(def_name), f"hunt/{def_name}")
+
+    def test_envelope_contract_states_overflow_item_shape(self):
+        overflow_keys = self._required_keys("overflow_item")
+        builder = PacketBuilder()
+        for role in ("hunt", "verify", "triage"):
+            packet, _, _ = builder.build_packet(role, "snp-1", UNIT, CONTENTS)
+            self._assert_all_keys_mentioned(packet["output_contract"], overflow_keys, f"{role}/overflow_item")
+            # overflow entries must be stated as objects, never bare strings
+            self.assertIn("never plain strings", packet["output_contract"])
+
+    def test_envelope_contract_forbids_top_level_snapshot_unit_ids(self):
+        packet, _, _ = PacketBuilder().build_packet("hunt", "snp-1", UNIT, CONTENTS)
+        self.assertIn("NEVER emit them at the top level", packet["output_contract"])
+
+
 class TestReconPacket(unittest.TestCase):
 
     def test_recon_packet_selects_language_index_by_unit_language(self):
