@@ -85,6 +85,21 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         packet, _, _ = PacketBuilder().build_packet("hunt", "snp-1", UNIT, CONTENTS)
         self.assertIn("NEVER emit them at the top level", packet["output_contract"])
 
+    def test_verify_contract_states_enums_and_e3_invariant(self):
+        """2026-12-05 live-run verify rejections: workers emitted lowercase
+        severity/urgency enums, an empty issue on confirmed, a symbol absent
+        from the cited lines, and an E3 claim the S4-sole-producer invariant
+        must reject -- the contract text now states all four authoritatively."""
+        packet, _, _ = PacketBuilder().build_packet("verify", "snp-1", UNIT, CONTENTS)
+        contract = packet["output_contract"]
+        self.assertIn("Info|Low|Medium|High|Critical (exact case)", contract)
+        self.assertIn("P0|P1|P2|P3", contract)
+        self.assertIn("V1|V2|V3", contract)
+        self.assertIn("MUST NOT claim E3", contract)
+        self.assertIn("non-empty for confirmed", contract)
+        self.assertIn("LITERALLY PRESENT in the cited file lines", contract)
+        self.assertNotIn("E2|E3 for confirmed", contract)
+
 
 class TestReconPacket(unittest.TestCase):
 
