@@ -318,7 +318,7 @@ class EventStore:
     def append_event(self, run_id, event_type, payload, actor="service",
                      payload_version="2.1", *, in_tx=False) -> int: ...   # 仅 16 个注册类型
     def transition_state(self, run_id, to_state, reason, *, actor="service",
-                         extra=None, in_tx=False) -> int: ...            # 仅 events.json 的 20 条合法边
+                         extra=None, in_tx=False) -> int: ...            # 仅 events.json 的 21 条合法边
     def replay_events(self, run_id) -> dict: ...                         # 状态/预算/任务/尝试视图由事件归约派生（--salvage）
 class TaskQueue:
     def enqueue(self, run_id, task_key, kind, spec, priority=10.0, *,

@@ -6462,6 +6462,8 @@ class AuditService:
                     raise StorageError(
                         f"finalize aborted by post-staging gate failure: "
                         f"G3={g3_res.status} ({g3_res.reason}) G4={g4_res.status} ({g4_res.reason or g4_detail})"
+                        f"; the run stays parked at 'finalizing' (state_transitions "
+                        f"finalizing->finalizing) so a corrected dossier can re-enter finalize"
                     )
 
                 for _gate in (g3_res, g4_res):

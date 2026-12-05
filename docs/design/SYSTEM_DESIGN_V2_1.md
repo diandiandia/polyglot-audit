@@ -402,6 +402,7 @@ stateDiagram-v2
     ready --> finalizing: "零派发直接结案 (G1 必判 incomplete)"
     finalizing --> complete: "G1-G4 全通过且原子发布"
     finalizing --> incomplete: "存在未覆盖/未验证/分析缺口"
+    finalizing --> finalizing: "G3/G4 门禁失败搁置后修复卷宗内容重入 finalize（幂等，generation 不推进）"
     finalizing --> corrupt: "卷宗工件校验或 DB 投影损坏"
     active --> corrupt: "共享快照遭篡改"
     paused --> corrupt: "暂停期共享快照遭篡改（resume 完整性核验发现）"
@@ -413,7 +414,7 @@ stateDiagram-v2
     adjudicating --> finalizing: "增量复核完成"
 ```
 
-> 图中除 `[*] → preparing` 入口外的 20 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。
+> 图中除 `[*] → preparing` 入口外的 21 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。**G3/G4 门禁失败**时暂存卷宗被丢弃、上一完好代保持不动，Run 搁置在 `finalizing`；修复卷宗内容（如 B1 层密钥字面量遮蔽缺陷）后重新执行 `finalize` 经 `finalizing → finalizing` 幂等重入（不推进 generation 编号），杜绝门禁失败把 Run 永久困死在无出边状态的死角。
 
 #### 二、 数据读写流向与原子持久化不变量
 1. **单事务提交与幂等冲突红线**：

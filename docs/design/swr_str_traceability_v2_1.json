@@ -86,7 +86,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "CI 直读注册表强卡（Schema==8、事件 16 且 <=16、11 态 20 边）；未登记事件/Schema/探针或透传额外旗标一票否决",
+      "clause": "CI 直读注册表强卡（Schema==8、事件 16 且 <=16、11 态 21 边）；未登记事件/Schema/探针或透传额外旗标一票否决",
       "evidence": [
         "tests/contracts/test_v21_registry_and_dag.py",
         "tests/ledger/test_ledger.py"

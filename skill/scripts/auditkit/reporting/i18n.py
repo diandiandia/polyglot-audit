@@ -310,19 +310,28 @@ class ReportLanguage:
     def __init__(self, requested: str) -> None:
         """Resolve the requested language; unknown falls back to zh (recorded).
 
+        A BCP-47 tag whose primary subtag is a supported language (``zh-CN`` →
+        ``zh``) resolves to that language directly: it is a normalization, not a
+        fallback, so no fallback disclosure is emitted.
+
         Requirements: SWR-012(语言解析) / DSR-068(回退留痕)
         """
         self.requested = requested
         if requested in SUPPORTED_LANGUAGES:
             self.language = requested
             self.fallback_applied = False
-        else:
-            # DSR-068: unknown language falls back to zh and must be recorded.
-            self.language = FALLBACK_LANGUAGE
-            self.fallback_applied = True
-            _logger.warning(
-                "Unknown report_language %r; falling back to %r", requested, FALLBACK_LANGUAGE
-            )
+            return
+        primary = str(requested or "").split("-", 1)[0].split("_", 1)[0].lower()
+        if primary != requested and primary in SUPPORTED_LANGUAGES:
+            self.language = primary
+            self.fallback_applied = False
+            return
+        # DSR-068: unknown language falls back to zh and must be recorded.
+        self.language = FALLBACK_LANGUAGE
+        self.fallback_applied = True
+        _logger.warning(
+            "Unknown report_language %r; falling back to %r", requested, FALLBACK_LANGUAGE
+        )
 
     @property
     def fallback_note(self) -> str:

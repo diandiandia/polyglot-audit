@@ -33,7 +33,15 @@ SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"(?i)(api[_-]?key\s*[:=]\s*['\"]?)[a-zA-Z0-9_\-\.]{12,}(['\"]?)"), r"\1[REDACTED_API_KEY]\2"),
     (re.compile(r"(?i)(secret[_-]?key\s*[:=]\s*['\"]?)[a-zA-Z0-9_\-\.]{12,}(['\"]?)"), r"\1[REDACTED_SECRET]\2"),
-    (re.compile(r"(?i)(password\s*[:=]\s*['\"]?)[^'\"\s,;]{4,}(['\"]?)"), r"\1[REDACTED_PASSWORD]\2"),
+    # The value class must stop at structural brackets (``{`` ``}`` ``[`` ``]``
+    # ``)``) and the JSON-escape backslash: a greedy class swallows them as part
+    # of the value, corrupting surrounding shell/JSON syntax (`${VAR:<secret>}`
+    # loses its brace), and a second masking pass over serialized JSON ate the
+    # escape backslash of ``VAR:[REDACTED_PASSWORD]\\\"`` — invalid-JSON-ing the
+    # staged report (G4-3 live-run discovery, 2026-12-05). Excluding ``[`` also
+    # stops the masked ``[REDACTED_PASSWORD]`` token itself from re-matching and
+    # appending one bracket per pass.
+    (re.compile(r"(?i)(password\s*[:=]\s*['\"]?)[^'\"\s,;}{)\[\]\\]{4,}(['\"]?)"), r"\1[REDACTED_PASSWORD]\2"),
     (re.compile(r"(?i)(claim_token\s*[:=]\s*['\"]?)[a-zA-Z0-9]{16,}(['\"]?)"), r"\1[REDACTED_TOKEN]\2"),
     (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
 ]
