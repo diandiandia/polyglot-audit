@@ -105,7 +105,15 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("LITERALLY PRESENT in the cited file lines", contract)
         self.assertIn('>= 2; first role="source", last role="sink"', contract)
         self.assertIn("remediation: {change, summary, regression_test}", contract)
-        self.assertIn("rationale inside it PLUS at least one verifiable anchor", contract)
+        # Live-run lesson (2026-12-05): all quarantines in one audit were
+        # rejections without anchors -- the contract must state the
+        # requirement as an actionable recipe (anchor the candidate's claimed
+        # sink/source line from the packet spec, verbatim), not just a schema
+        # restatement.
+        self.assertIn("anchors are MANDATORY on EVERY rejection", contract)
+        self.assertIn("ALWAYS rejected by the gate", contract)
+        self.assertIn("anchor the candidate's claimed sink (or source) line", contract)
+        self.assertIn("copy them verbatim", contract)
         self.assertNotIn("E2|E3 for confirmed", contract)
 
 
