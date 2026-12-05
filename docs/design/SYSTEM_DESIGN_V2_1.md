@@ -301,7 +301,7 @@ flowchart TB
 | `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领孤儿租约） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
 | `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放）；`--top-up bucket=N` 仅追加额度，`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态** | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
 | `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
-| `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`，支持 `--merge-runs` 跨多分区目录合并产出 `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md`） | 纯只读，不取锁 |
+| `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`，支持 `--merge-runs` 跨多分区目录合并产出 `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md`） | 对卷宗只读，不取锁；**仅显式 `--out-dir` 时**写出 `FINAL-*` 两个文件，且 `--out-dir` 落在任一参与 run 的 `snapshot/` 或审计 `target` 内（含相等）一律 `InvalidInputError` 拒绝（2026-12-05 P3 修订：不再表述为无条件"纯只读"） |
 | `mcp` | 为 `in-session` 暴露固定四工具（`next`/`submit`/`status`/`read_artifact`）标准 JSON-RPC 服务 | 传输薄封装；`read_artifact` 严格按 `artifact_id` 查 `artifacts` 表读取已发布工件，**严禁按任意相对路径读取未发布文件或 `events.db`** |
 
 - **8 份顶层权威 Schema（`$defs` 收纳子对象，严禁不跑校验的死契约）与 `x-*` 剥离规则**：
@@ -315,7 +315,7 @@ flowchart TB
   8. `dossier_export`（导出契约及 `$defs`: `chain-export.json`/`portable.json`）
   校验器加载时显式放行仅作注解的 `x-*` 键，向宿主 CLI 下发 `--json-schema`/`--output-schema` 前确定性剥离所有 `x-*` 键，**黄金测试断言剥离前后对同一组实例的校验结论一致**。
 - **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **15 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败（三份注册表与校验代码已落地：`contracts/registry.py`、`contracts/dag_guard.py`，CI 见 `tests/contracts/test_v21_registry_and_dag.py`）。调整上限时只改注册表与决议，不留“死预算”：
-  > **15 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
+  > **16 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`attempt_released`（2026-12-05 新增：租约释放/回收同事务落事件，重放映射回 `pending`，杜绝幽灵 `claimed`）、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
 
 ---
 
@@ -337,6 +337,7 @@ flowchart LR
 #### 一、 S0 不可变复用快照与三档静态前端（`SyntaxIndexProvider`）
 1. **快照解耦复用与双分母**：
    - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，`scope.include`/`exclude` 支持路径感知的 `**` 零或多层目录匹配以免遗漏顶层入口文件，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；同步采集可选 `source_control` 版本控制只读元信息（非 Git 仓如实记录而不阻断）；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
+   - **scope 通配语义（2026-12-05 P3 定义，消除未定义行为）**：① 模式与路径归一化**仅剥离字面量 `./` 前缀**（可重复），点文件名逐字保留——`.env` 永远匹配 `.env`，绝不被字符集剥成 `env`（`lstrip("./")` 类字符集剥离已判定为缺陷并禁止）；② `*` 为**单路径段**通配（fnmatch 语义，不跨 `/`，但可命中以点开头的段名）；③ `**` 为**跨层**通配：`dir/**/` 形式命中 `dir/` 下**零或多层**子目录（故 `dir/**/*.ext` 同时命中顶层 `dir/a.ext` 与嵌套 `dir/sub/b.ext`），裸 `**` 命中任意路径；④ 模式无 `/` 时附加**basename 回退匹配**（`Makefile` 命中任意目录下同名文件）；⑤ 匹配在正斜杠规范路径上进行（反斜杠先归一为 `/`）。
    - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
    - **双分母**：报表同步列明 `snapshot_total`（全快照总量）与 `plan_scoped_total`（本 Run 计划范围分母）。**量纲裁决**：同名的两套计量各有固定量纲——`run.json`/`plan` 的 `denominators`、`run_prepared` 事件与 `G0` 以文件数计（`planned_units_original` 等另以单元数计）；`coverage.py` 与 `REPORT.md`/`COVERAGE.md` 的覆盖率以行数计，首屏显式标注 `(lines)`；`G1` 以原始计划单元对账。事件载荷字段不改名，以免破坏重放。
 2. **三档语法与调用邻域索引**：

@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from auditkit.contracts.errors import InvalidInputError
 from auditkit.reporting.secret_masker import mask_secrets
 
 _VERDICT_STRENGTH = {"confirmed": 3, "needs_validation": 2, "unverified": 1, "rejected": 0}
@@ -233,6 +234,39 @@ def _extract_lesson_bullets(lessons_path: Path) -> Tuple[List[str], List[Tuple[s
     return anomalies, rows
 
 
+def _validate_output_dir(output_dir: Path, run_dirs: Sequence[Path]) -> None:
+    """Refuse `--out-dir` inside any involved run's frozen `snapshot/` or audited `target`.
+
+    `report` is read-only over the dossier; the only writes it may ever perform
+    are the explicit `--out-dir` FINAL-* files, and those must never land inside
+    an immutable snapshot or the target repository being audited (2026-12-05 P3).
+    """
+    try:
+        out_res = output_dir.resolve()
+    except OSError as exc:
+        raise InvalidInputError(
+            f"--out-dir cannot be resolved: {output_dir} ({exc})",
+            details={"out_dir": str(output_dir)},
+        ) from exc
+    for rdir in run_dirs:
+        protected: List[Tuple[str, Path]] = [("snapshot", rdir / "snapshot")]
+        meta = _safe_load_json(rdir / "config.json") or _safe_load_json(rdir / "run.json") or {}
+        target = meta.get("target") if isinstance(meta, dict) else None
+        if isinstance(target, str) and target.strip():
+            protected.append(("target", Path(target)))
+        for label, base in protected:
+            try:
+                base_res = base.resolve()
+            except OSError:
+                continue
+            if out_res == base_res or base_res in out_res.parents:
+                raise InvalidInputError(
+                    f"--out-dir must not be inside the {label} directory of run "
+                    f"`{rdir.name or rdir}`: {output_dir}",
+                    details={"out_dir": str(output_dir), "protected": str(base_res), "kind": label},
+                )
+
+
 def consolidate_runs(
     run_dirs: Sequence[str | Path],
     *,
@@ -379,6 +413,7 @@ def consolidate_runs(
     written_files: Dict[str, str] = {}
     if output_dir is not None:
         out_p = Path(output_dir)
+        _validate_output_dir(out_p, paths)
         out_p.mkdir(parents=True, exist_ok=True)
         sec_path = out_p / "FINAL-SECURITY-ISSUES.md"
         les_path = out_p / "FINAL-LESSONS.md"

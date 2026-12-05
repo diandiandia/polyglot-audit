@@ -1790,6 +1790,36 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-111",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "Recon 以最高侦察优先级 priority=40 先于普通单元入队与领取；并发窗口内先于 S1 完成拉起的相邻 Hunt 获显式 unknown 守卫基线",
+      "evidence": [
+        "tests/analysis/test_recon_priority_ordering.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-112",
+      "source_swr": [
+        "SWR21-007"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "source_control 只读采集：Git 仓元信息随 run.json 落档，非 Git 仓如实记录 non-git 而不阻断 prepare",
+      "evidence": [
+        "tests/snapshot/test_source_control_capture.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

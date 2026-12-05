@@ -1,7 +1,7 @@
 """Requirements traceability integrity checks (REQUIREMENTS_TRACEABILITY_V2_1.md §4).
 
-Mechanically guarantees the binding between the 43 system requirements
-(``SDR21-001..043``) and the 25 software requirements (``SWR21-001..025``):
+Mechanically guarantees the binding between the 54 system requirements
+(``SDR21-001..054``) and the 25 software requirements (``SWR21-001..025``):
 
 - Proposition A (forward completeness): every SDR has >= 1 primary SWR mapping.
 - Proposition B (no orphan SWR): every SWR is referenced by >= 1 mapping.
@@ -84,7 +84,7 @@ class TestRequirementsTraceability(unittest.TestCase):
 
     def test_upstream_documents_define_the_full_id_ranges(self):
         self.assertEqual(
-            len(self.sdr_defined), 43,
+            len(self.sdr_defined), 54,
             f"SDR doc defines {len(self.sdr_defined)} items: {sorted(self.sdr_defined)}",
         )
         self.assertEqual(
@@ -136,7 +136,7 @@ class TestRequirementsTraceability(unittest.TestCase):
 
     def test_modules_and_count_budgets_consistent(self):
         # The mapping count must match the ranges both documents lock in.
-        self.assertEqual(len(self.mappings), 43)
+        self.assertEqual(len(self.mappings), 54)
         # Registry-level budgets echo the same numbers (single source of counts).
         reg = json.loads(
             (REPO_ROOT / "skill" / "registry" / "schemas.json").read_text(encoding="utf-8")

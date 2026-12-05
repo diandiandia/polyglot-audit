@@ -794,6 +794,208 @@
       ],
       "status": "PARTIAL",
       "residual_gap": "release.py unknown fail-closed 在位；V2.1 证据汇总待 M4 统一出证"
+    },
+    {
+      "sdr": "SDR21-044",
+      "primary_swr": [
+        "SWR21-006"
+      ],
+      "supporting_swr": [
+        "SWR21-010"
+      ],
+      "modules": [
+        "snapshot.collector",
+        "snapshot.manifest",
+        "ledger.db"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-045",
+      "primary_swr": [
+        "SWR21-016"
+      ],
+      "supporting_swr": [
+        "SWR21-017"
+      ],
+      "modules": [
+        "hosts",
+        "app.service"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-046",
+      "primary_swr": [
+        "SWR21-009"
+      ],
+      "supporting_swr": [
+        "SWR21-014"
+      ],
+      "modules": [
+        "inventory.slicer",
+        "inventory.languages",
+        "hosts.probes"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-047",
+      "primary_swr": [
+        "SWR21-017"
+      ],
+      "supporting_swr": [
+        "SWR21-014"
+      ],
+      "modules": [
+        "app.service",
+        "hosts.doctor"
+      ],
+      "layers": [
+        "L1",
+        "L5"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "doctor 隔离探针为单向（观测越界仅可判 mitigated/unknown，永远产出不了 enforced），探针不可豁免安全确认为设计裁决；豁免所需对宿主执行上下文的正向实测矩阵（同 S4 自探针思路）列为后续扩展（P2）"
+    },
+    {
+      "sdr": "SDR21-048",
+      "primary_swr": [
+        "SWR21-020"
+      ],
+      "supporting_swr": [
+        "SWR21-013"
+      ],
+      "modules": [
+        "analysis.verifier",
+        "ledger.budget"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "driver 模式下 heterogeneous 实为同模型（记 second_opinion_same_driver_model 缺口披露）；in-session 模式无法检测宿主是否真换了模型（P2）"
+    },
+    {
+      "sdr": "SDR21-049",
+      "primary_swr": [
+        "SWR21-021"
+      ],
+      "supporting_swr": [
+        "SWR21-013"
+      ],
+      "modules": [
+        "analysis.prover",
+        "ledger.budget"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-050",
+      "primary_swr": [
+        "SWR21-013"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "ledger.budget"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-051",
+      "primary_swr": [
+        "SWR21-021"
+      ],
+      "supporting_swr": [
+        "SWR21-014"
+      ],
+      "modules": [
+        "analysis.prover",
+        "hosts.doctor"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "CLI 不下发 S4 沙箱配置（CLI 下 S4 恒 fail-closed s4_sandbox_unavailable）；嵌入方注入执行器路径为嵌入方自证（os_probe.mode=executor_attested）；实测正向路径需宿主支持用户/网络命名空间（P1/P2）"
+    },
+    {
+      "sdr": "SDR21-052",
+      "primary_swr": [
+        "SWR21-012"
+      ],
+      "supporting_swr": [
+        "SWR21-016"
+      ],
+      "modules": [
+        "ledger.task_queue",
+        "hosts"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": "claim_token 非身份鉴权因子；同 UID 子 Agent 可互读凭证（doctor 以 mcp_os_sandbox 披露，隔离需宿主或 OS 级子 Agent 沙箱）"
+    },
+    {
+      "sdr": "SDR21-053",
+      "primary_swr": [
+        "SWR21-009"
+      ],
+      "supporting_swr": [],
+      "modules": [
+        "inventory.slicer"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "status": "IMPLEMENTED",
+      "residual_gap": ""
+    },
+    {
+      "sdr": "SDR21-054",
+      "primary_swr": [
+        "SWR21-025"
+      ],
+      "supporting_swr": [
+        "SWR21-015"
+      ],
+      "modules": [
+        "hosts",
+        "tools.generate_release_evidence"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "status": "PARTIAL",
+      "residual_gap": "Codex 0.167.0 真实宿主无头探针 90s 超时未稳定通过，headless_cli 等能力保持 unknown；需在可用宿主上重跑双宿主矩阵（P1）"
     }
   ]
 }
