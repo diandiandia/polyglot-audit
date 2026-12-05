@@ -2133,6 +2133,32 @@ class AuditService:
             return result_path_or_obj
         return result_path_or_obj
 
+    @staticmethod
+    def _normalize_coverage_bounds(worker_result: Dict[str, Any], manifest_dict: Dict[str, Any]) -> None:
+        """Clamp worker coverage range bounds to the frozen manifest line counts.
+
+        Workers that read a file to EOF systematically report ``line_count + 1``
+        (the position after the final newline). Coverage is bookkeeping, not
+        evidence: normalize at acceptance instead of rejecting honest
+        "read to EOF" claims (same spirit as ``_normalize_trace_steps``).
+        """
+        lc_by_path: Dict[str, int] = {}
+        for mf in manifest_dict.get("files") or []:
+            if isinstance(mf, dict) and mf.get("path"):
+                lc_by_path[str(mf["path"])] = max(0, int(mf.get("line_count", 0) or 0))
+        for obs in worker_result.get("coverage") or []:
+            if not isinstance(obs, dict):
+                continue
+            for rng in obs.get("ranges") or []:
+                if not isinstance(rng, dict):
+                    continue
+                lc = lc_by_path.get(str(rng.get("path", "")), 0)
+                if lc > 0:
+                    s = max(1, int(rng.get("line_start", 1) or 1))
+                    e = max(s, int(rng.get("line_end", s) or s))
+                    rng["line_start"] = min(s, lc)
+                    rng["line_end"] = min(e, lc)
+
     def submit(
         self,
         run_id: str,
@@ -2223,6 +2249,14 @@ class AuditService:
                         worker_result = {}
                 except Exception:
                     worker_result = {}
+                if worker_result and manifest_dict:
+                    # Program-owned coverage normalization (RUN-LESSONS real-shape
+                    # family, same spirit as _normalize_trace_steps): workers that
+                    # read to EOF systematically report line_count+1 (the position
+                    # after the final newline). Coverage is bookkeeping, not
+                    # evidence -- clamp bounds to the frozen manifest instead of
+                    # rejecting honest "read to EOF" claims (2026-12-05 live run).
+                    self._normalize_coverage_bounds(worker_result, manifest_dict)
 
                 def _in_tx_acceptance() -> None:
                     store = EventStore(conn)

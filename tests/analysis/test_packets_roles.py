@@ -105,7 +105,7 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("LITERALLY PRESENT in the cited file lines", contract)
         self.assertIn('>= 2; first role="source", last role="sink"', contract)
         self.assertIn("remediation: {change, summary, regression_test}", contract)
-        self.assertIn("rationale inside it", contract)
+        self.assertIn("rationale inside it PLUS at least one verifiable anchor", contract)
         self.assertNotIn("E2|E3 for confirmed", contract)
 
 

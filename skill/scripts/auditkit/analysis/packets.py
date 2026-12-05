@@ -143,7 +143,7 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         "anchors: [{snapshot_id, path, line_start, line_end, file_sha256, symbol: \"<identifier token LITERALLY PRESENT in the cited file lines -- the validator reads those lines>\"}] (confirmed needs a strong anchor), "
         "guards: [...] (optional). "
         f"needs_validation adds blockers (closed enum: {'|'.join(_SCHEMA_DERIVED['blockers'])}) + validation_plan; "
-        "rejected adds counter_evidence with non-empty rationale inside it; unverified adds unverified_reason. "
+        "rejected adds counter_evidence with non-empty rationale inside it PLUS at least one verifiable anchor: [{snapshot_id, path, line_start, line_end, file_sha256, symbol: \"<token LITERALLY PRESENT in the cited lines>\"}] (the gate rejects a rejection without verifiable counter-evidence anchors); unverified adds unverified_reason. "
         "For second-opinion verify (when spec.second_opinion=true): emit a finding record for the target finding "
         "(finding_id = target id) with verdict/evidence_level E2|E1, "
         "provenance: {hunt_tasks: [...], verify_tasks: [\"<task_id>\"], verify_attempt_id: \"<attempt_id>\"}, and counter_evidence (when rejecting; non-empty rationale inside it). "
