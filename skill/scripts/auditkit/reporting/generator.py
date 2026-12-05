@@ -472,6 +472,14 @@ class ReportGenerator:
         for detail_rel, detail_md in offloaded:
             payloads.append(("report_detail", detail_rel, True, mask_secrets(detail_md).encode("utf-8")))
 
+        # 2b. SECURITY-ISSUES.md (single well-organized executive security issues view: confirmed + needs_validation + unverified)
+        sec_issues_md = self._render_security_issues_summary(
+            findings,
+            generation_id,
+            unverified_candidates=unverified_candidates,
+        )
+        payloads.append(("report_security_issues", "report/SECURITY-ISSUES.md", True, mask_secrets(sec_issues_md).encode("utf-8")))
+
         # 3. NEEDS-VALIDATION.md
         needs_val_md = self._render_needs_validation(
             findings, generation_id, half_chains=half_chains,
@@ -937,8 +945,9 @@ class ReportGenerator:
                 card.append(f"- **{t('preconditions')}**: {t('preconditions_none')}")
 
             card.append("")
-            card.append(f"{t('remediation')}: {remediation.get('change', 'N/A')}")
-            card.append(f"{t('regression_test')}: {remediation.get('regression_test', 'N/A')}")
+            rem_text = remediation.get("change") or remediation.get("summary") or "N/A"
+            card.append(f"{t('remediation')}: {rem_text}")
+            card.append(f"{t('regression_test')}: {remediation.get('regression_test') or 'N/A'}")
             prov = f.get("provenance")
             if isinstance(prov, dict) and prov:
                 prov_disp = "; ".join(
@@ -1123,6 +1132,39 @@ class ReportGenerator:
                         f"Sink: `{sink.get('path', '?')}:{sink.get('line', '?')}`"
                     )
                 lines.append("")
+        return "\n".join(lines)
+
+    def _render_security_issues_summary(
+        self,
+        findings: List[Dict[str, Any]],
+        generation_id: str,
+        unverified_candidates: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Render a structured single-file executive security issues summary (confirmed + needs_validation + unverified)."""
+        from auditkit.reporting.consolidate import (
+            partition_and_sort_findings,
+            render_security_issues_sections,
+        )
+
+        is_zh = getattr(self._lang, "lang", "en") == "zh"
+        confirmed, needs_val, unverified = partition_and_sort_findings(findings)
+        lines: List[str] = [
+            f"# {'信息安全问题总览报告 (Security Issues)' if is_zh else 'Security Issues Summary Report'}",
+            f"- **Run ID**: `{self.run_id}` | **{'代次' if is_zh else 'Generation'}**: `{generation_id}` | "
+            f"**confirmed**: {len(confirmed)} | **needs_validation**: {len(needs_val)} | **unverified**: {len(unverified)}",
+            "",
+        ]
+        lines.extend(
+            render_security_issues_sections(
+                confirmed,
+                needs_val,
+                unverified,
+                is_zh=is_zh,
+                show_partition_col=False,
+                unverified_candidates=unverified_candidates,
+            )
+        )
+        lines.append("")
         return "\n".join(lines)
 
     def _render_coverage_md(self, coverage_summary: Dict[str, Any], generation_id: str) -> str:

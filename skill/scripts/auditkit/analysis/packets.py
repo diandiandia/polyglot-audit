@@ -18,49 +18,115 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from auditkit.contracts.errors import InvalidInputError
 from auditkit.contracts.schema_validator import collect_x_untrusted_derived_paths, load_schema
+from auditkit.contracts.semantic_validator import ALLOWED_BLOCKERS, CLOSED_VERDICT_LEVEL_MATRIX
 
+
+def _derive_contract_literals() -> Dict[str, Any]:
+    """Derive closed enums and required keys directly from authoritative JSON Schemas (SD §1.1 SSOT)."""
+    blockers_enum = tuple(ALLOWED_BLOCKERS)
+    verdicts_enum = tuple(CLOSED_VERDICT_LEVEL_MATRIX.keys())
+    wr_kinds: Tuple[str, ...] = ("recon", "hunt", "verify", "prove")
+    cov_dims: Tuple[str, ...] = ("inventoried", "signal_scanned", "context_supplied", "observed_read", "verified_anchor")
+    wr_req: Tuple[str, ...] = ("schema_version", "task_id", "attempt_id", "kind", "coverage", "records", "overflow")
+    triage_dispositions: Tuple[str, ...] = ("promote_candidate", "half_chain", "not_applicable", "false_positive_anchor")
+    connection_statuses: Tuple[str, ...] = ("hypothesized", "verified", "rejected", "unresolved")
+    try:
+        wr = load_schema("worker_result")
+        props = wr.get("properties") or {}
+        defs = wr.get("$defs") or {}
+        if isinstance(wr.get("required"), list):
+            wr_req = tuple(str(x) for x in wr["required"])
+        if isinstance((props.get("kind") or {}).get("enum"), list):
+            wr_kinds = tuple(str(x) for x in props["kind"]["enum"])
+        cov_enum = (((defs.get("coverage_observation") or {}).get("properties") or {}).get("dimension") or {}).get("enum")
+        if isinstance(cov_enum, list):
+            cov_dims = tuple(str(x) for x in cov_enum)
+        v_enum = (((defs.get("verify_decision") or {}).get("properties") or {}).get("verdict") or {}).get("enum")
+        if isinstance(v_enum, list):
+            verdicts_enum = tuple(str(x) for x in v_enum)
+        t_enum = (((defs.get("signal_disposition") or {}).get("properties") or {}).get("disposition") or {}).get("enum")
+        if isinstance(t_enum, list):
+            triage_dispositions = tuple(str(x) for x in t_enum)
+        c_enum = (((defs.get("connection") or {}).get("properties") or {}).get("status") or {}).get("enum")
+        if isinstance(c_enum, list):
+            connection_statuses = tuple(str(x) for x in c_enum)
+        fd = load_schema("finding")
+        b_enum = (((fd.get("properties") or {}).get("blockers") or {}).get("items") or {}).get("enum")
+        if isinstance(b_enum, list):
+            blockers_enum = tuple(str(x) for x in b_enum)
+    except (OSError, ValueError, ImportError, KeyError, TypeError):
+        pass
+    return {
+        "worker_result_required": wr_req,
+        "worker_result_kinds": wr_kinds,
+        "coverage_dimensions": cov_dims,
+        "verdicts": verdicts_enum,
+        "blockers": blockers_enum,
+        "triage_dispositions": triage_dispositions,
+        "connection_statuses": connection_statuses,
+    }
+
+
+_SCHEMA_DERIVED = _derive_contract_literals()
 _WORKER_ENVELOPE_CONTRACT = (
-    "Emit one JSON object: {schema_version: \"2.1\", task_id, attempt_id, kind, "
-    "coverage: [{schema_version: \"2.1\", snapshot_id, unit_id, dimension "
-    "(observed_read|signal_scanned|context_supplied), ranges: [{path, line_start, line_end}]}], "
-    "records: [...], overflow: [...]}. coverage entries MUST carry snapshot_id, unit_id, "
-    "dimension and ranges with path/line_start/line_end."
+    f"Required worker_result top-level JSON keys ({', '.join(_SCHEMA_DERIVED['worker_result_required'])}; "
+    f"kind MUST match claimed task kind: {'|'.join(_SCHEMA_DERIVED['worker_result_kinds'])}): "
+    "{schema_version: \"2.1\", task_id, attempt_id, kind, "
+    f"coverage: [{{schema_version: \"2.1\", snapshot_id, unit_id, "
+    f"dimension: \"({'|'.join(_SCHEMA_DERIVED['coverage_dimensions'])})\", "
+    "ranges: [{path, line_start, line_end}]}], "
+    "cards_cited: [\"<card_id from Primary/Base Language Index, or other:<tag>>\"], "
+    "records: [...], overflow: [...]}. "
+    "Top-level cards_cited is used for skill self-review telemetry; cite any applicable language card IDs inspected."
 )
 
 ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
     "hunt": (
-        "Emit records: [{record_type: \"candidate|frontier|sink_probe\", "
-        "candidate_id or frontier_id or probe_id, "
-        "source: {path, line, symbol, kind} (candidate/frontier only), "
-        "sink: {path, line, symbol, kind} (candidate/sink_probe only), "
-        "steps: [{path, line, role: \"source|hop|sink\", note}] (structured objects ONLY; never plain strings or 'propagate'), "
-        "impact_claim, cards_cited: [...], confidence: \"high|medium|low\"}]. "
+        "Emit records matching worker_result.$defs (candidate|frontier|sink_probe; distinguish by candidate_id / frontier_id / probe_id with additionalProperties=false, do NOT add extra unknown keys): "
+        "[{candidate_id, issue, "
+        "source: {path, line, symbol, kind, control}, "
+        "sink: {path, line, symbol, kind, effect} (candidate/sink_probe ONLY -- always use key 'sink', never 'sink_probe'), "
+        "steps: [{path, line, role: \"source|hop|sink\", note}], "
+        "guard_analysis, impact_claim, open_questions: [...], provenance: {hunt_tasks: [\"<task_id>\"]}}] "
+        "(or frontier with frontier_id+source+boundary / sink_probe with probe_id+sink+boundary). "
         "source and sink MUST be objects with path and line -- never plain strings. "
+        "Put top-level cards_cited: [...] on worker_result. "
         "Never pad bulk cleared tables; report skipped_ranges and unexamined_categories explicitly. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "verify": (
-        "Emit records: [{verdict: \"confirmed|needs_validation|rejected|unverified\", "
-        "finding_id: \"F-<short>\", title, issue, languages: [...], "
+        "For normal verify (kind=\"verify\"): emit records: [{"
+        "finding_id: \"F-<short>\", candidate_refs: [\"<candidate_id>\"], "
+        f"verdict: \"{'|'.join(_SCHEMA_DERIVED['verdicts'])}\", "
+        "evidence_level: \"E2|E3 for confirmed; E1 for needs_validation/unverified; E1|E2 for rejected\", "
+        "title, issue_id: \"<CWE/issue>\", languages: [\"<lang>\"], "
         "source: {path, line, symbol, kind}, sink: {path, line, symbol, kind}, "
-        "steps: [{path, line, role: \"source|hop|sink\", note}] (structured objects ONLY; never plain strings or 'propagate'), "
-        "guards: [...], remediation: {change, regression_test}, "
-        "rating: {impact, exploitability, factor_reasons: {impact_why, exploitability_why}}, "
-        "counter_evidence (required with anchor for rejected)}]. Every record MUST carry "
-        "verdict and finding_id. E2 (confirmed) requires a verify_attempt_id "
-        "distinct from the hunt attempt. "
+        "steps: [MUST start with role=\"source\" and end with role=\"sink\"; each {path, line, role: \"source|hop|sink\", note}], "
+        "fingerprint: {algo: \"sha256\", digest: \"<use precomputed_fingerprint if provided, else sha256(issue_id|norm_sink_path|norm_sink_sym|source_kind)>\", issue_id, normalized_sink_path, normalized_sink_symbol, source_kind}, "
+        "anchors: [{snapshot_id, path, line_start, line_end, file_sha256, symbol: \"<identifier present in lines>\"}], "
+        "guards: [...], validation_plan: \"...\", "
+        f"blockers: [\"<required when needs_validation; closed enum: {'|'.join(_SCHEMA_DERIVED['blockers'])}>\"], "
+        "remediation: {change: \"...\", summary: \"...\", regression_test: \"...\"}, "
+        "rating: {schema_version: \"2.1\", impact: 1..4, exploitability: 1..4, factor_reasons: {impact_why, exploitability_why}, calculated_severity, final_severity, calculated_urgency/final_urgency (confirmed) or validation_priority: V1|V2|V3 (needs_validation)}, "
+        "counter_evidence (required with valid anchor for rejected), "
+        "provenance: {hunt_tasks: [...], verify_tasks: [\"<task_id>\"], verify_attempt_id: \"<attempt_id>\"}}]. "
+        "For second-opinion verify (when spec.second_opinion=true): emit records: [{"
+        "finding_id: \"<target_finding_id>\", candidate_refs: [\"<candidate_id>\"], "
+        f"verdict: \"{'|'.join(_SCHEMA_DERIVED['verdicts'])}\", evidence_level: \"E2|E1\", "
+        "rationale: \"...\", counter_evidence (if rejecting), provenance: {verify_tasks: [\"<task_id>\"], verify_attempt_id: \"<attempt_id>\"}}]. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "triage": (
-        "Emit sparse triage dispositions (candidate_created | dismissed | pending) "
+        f"Emit worker_result.$defs/signal_disposition records ({{signal_id, path, line, disposition: \"{'|'.join(_SCHEMA_DERIVED['triage_dispositions'])}\", rationale}}; "
+        "StrongSignalTriage internal helper state: candidate_created|dismissed|pending) "
         "plus cards_cited, skipped_ranges, unexamined_categories, and an overflow array; "
         "never pad bulk cleared lists; strong signals left pending never count as reviewed. "
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "connect": (
-        "Emit records: [{connection_id, frontier_id, probe_id, "
-        "status: \"hypothesized|unresolved|incompatible\", matching_factors: [...], "
-        "synthesized_candidate (status=hypothesized only with structured steps role source|hop|sink)}]. "
+        "Emit records matching worker_result.$defs/connection: [{connection_id, frontier_id, probe_id, matching_factors: [...], edge_description, "
+        f"status: \"{'|'.join(_SCHEMA_DERIVED['connection_statuses'])}\"}}] "
+        "(plus a separate candidate record with structured steps role source|hop|sink when status=hypothesized). "
         + _WORKER_ENVELOPE_CONTRACT
     ),
 }
@@ -674,6 +740,7 @@ class PacketBuilder:
     def render_verify(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
         """SD §4.7 `PacketRenderer.render_verify(ctx)` wrapper wrapping candidate fields in `<untrusted_derived>`."""
         cand = ctx.get("candidate") or (ctx.get("input") or {}).get("candidate") or {}
+        finding_in = ctx.get("finding") or (ctx.get("input") or {}).get("finding") or {}
         derived = dict(ctx.get("derived_context") or {})
         if isinstance(cand, dict) and cand:
             if cand.get("impact_claim"):
@@ -682,11 +749,30 @@ class PacketBuilder:
                 derived.setdefault("input.candidate.guard_analysis", cand["guard_analysis"])
             if cand.get("steps"):
                 derived.setdefault("input.candidate.steps[].note", [s.get("note", "") for s in cand["steps"] if isinstance(s, dict)])
-            derived.setdefault("finding", {k: cand[k] for k in ("candidate_id", "issue", "source", "sink", "open_questions") if k in cand})
+            derived.setdefault("finding", {k: cand[k] for k in ("candidate_id", "issue", "issue_id", "source", "sink", "open_questions") if k in cand})
+        if ctx.get("second_opinion"):
+            strategy = str(ctx.get("second_opinion_strategy") or "heterogeneous")
+            derived.setdefault(
+                "second_opinion_directive",
+                {
+                    "mode": "second_opinion",
+                    "strategy": strategy,
+                    "instruction": (
+                        str(ctx.get("second_opinion_contract") or "")
+                        or (
+                            "Reverse-challenge mode: assume global protection holds or path is unreachable; "
+                            "confirm ONLY with ironclad bypass evidence."
+                            if strategy == "reverse_challenge"
+                            else "Independently re-evaluate target finding; return corroborating or conflicting verdict."
+                        )
+                    ),
+                    "target_finding_id": finding_in.get("finding_id") if isinstance(finding_in, dict) else "",
+                },
+            )
         pkt, _dig, overflow = self.build_packet(
             "verify",
-            snapshot_id=str(ctx.get("snapshot_id") or cand.get("snapshot_id") or "default"),
-            unit=ctx.get("unit") or {"unit_id": cand.get("candidate_id") or "verify-unit", "ranges": []},
+            snapshot_id=str(ctx.get("snapshot_id") or (cand.get("snapshot_id") if isinstance(cand, dict) else "") or "default"),
+            unit=ctx.get("unit") or {"unit_id": (cand.get("candidate_id") if isinstance(cand, dict) else "") or (finding_in.get("finding_id") if isinstance(finding_in, dict) else "") or "verify-unit", "ranges": []},
             file_contents=ctx.get("file_contents") or {},
             guard_summary=ctx.get("guard_summary") or "",
             language_index=ctx.get("language_index"),
@@ -695,6 +781,9 @@ class PacketBuilder:
             derived_context=derived,
             manifest_files=ctx.get("manifest_files"),
         )
+        if ctx.get("second_opinion") and ctx.get("second_opinion_contract"):
+            pkt["second_opinion_strategy"] = str(ctx.get("second_opinion_strategy") or "heterogeneous")
+            pkt["output_contract"] = str(ctx["second_opinion_contract"])
         if overflow is not None:
             pkt["overflow"] = overflow
         return pkt

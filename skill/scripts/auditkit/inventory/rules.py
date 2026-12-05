@@ -21,7 +21,39 @@ Implements DSR-014 / DSR-054 / SD-03 / SR-004:
 from __future__ import annotations
 import fnmatch
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def _glob_matches(relpath: str, pattern: str) -> bool:
+    """Match ``relpath`` against ``pattern`` with path-aware ``**`` (0 or more dirs).
+
+    Python's stdlib ``fnmatch("dir/a.rs", "dir/**/*.rs")`` requires a literal slash
+    between ``dir`` and ``a.rs`` after ``**``, silently skipping top-level files.
+    """
+    norm_path = relpath.replace("\\", "/").lstrip("./")
+    norm_pat = pattern.replace("\\", "/").lstrip("./")
+    if "**" in norm_pat:
+        tokens = re.split(r"(\*\*/|\*\*)", norm_pat)
+        parts = ["^"]
+        for tok in tokens:
+            if tok == "**/":
+                parts.append("(?:.+/)?")
+            elif tok == "**":
+                parts.append(".*")
+            elif tok:
+                # Convert remaining single-level fnmatch wildcards without letting
+                # empty prefix fail: fnmatch.translate wraps in (?s:...)\Z or \z.
+                seg_re = fnmatch.translate(tok)
+                if seg_re.startswith("(?s:") and (seg_re.endswith(r")\Z") or seg_re.endswith(r")\z")):
+                    seg_re = seg_re[4:-3]
+                else:
+                    seg_re = re.sub(r"\\(?:Z|z)$", "", seg_re)
+                parts.append(seg_re)
+        parts.append("$")
+        if re.match("".join(parts), norm_path, flags=re.DOTALL):
+            return True
+    return fnmatch.fnmatch(norm_path, norm_pat) or fnmatch.fnmatch(os.path.basename(norm_path), norm_pat)
 
 DEFAULT_EXCLUDED_DIRS = {
     ".git",
@@ -129,16 +161,12 @@ class ExclusionRules:
     def _matches_include(self, relpath: str) -> bool:
         """Return True when relpath matches any include pattern.
 
-        A pattern matches either the full relative path or the bare basename,
-        so both ``src/**`` and ``Makefile`` styles work.
+        Supports both ``dir/**/*.ext`` (matching zero or more intermediate dirs,
+        including top-level ``dir/file.ext``) and basename patterns like ``Makefile``.
 
         Requirements: SWR-004(纳入范围) / SR-004(SD-03 范围语义).
         """
-        return any(
-            fnmatch.fnmatch(relpath, pattern)
-            or fnmatch.fnmatch(os.path.basename(relpath), pattern)
-            for pattern in self.user_includes
-        )
+        return any(_glob_matches(relpath, pattern) for pattern in self.user_includes)
 
     def evaluate(self, relpath: str) -> Tuple[bool, str]:
         """Determine whether a file is excluded (`(True, reason)` or `(False, '')`).
@@ -174,7 +202,7 @@ class ExclusionRules:
 
         # 2. User exclude rule
         for pattern in self.user_excludes:
-            if fnmatch.fnmatch(relpath, pattern) or fnmatch.fnmatch(basename, pattern):
+            if _glob_matches(relpath, pattern):
                 return True, "user_exclude", f"Matched user exclude pattern: {pattern}"
 
         # 3. Positive include scope (narrowing filter)

@@ -203,7 +203,9 @@ class TestServiceFinalize(unittest.TestCase):
         self.app.submit(
             run_id,
             claims[0]["attempt_id"],
-            self._hunt_result(claims[0], prep["snapshot_id"]),
+            self._recon_result(claims[0])
+            if claims[0].get("kind") == "recon"
+            else self._empty_hunt_result(claims[0]),
             run_dir=run_dir,
         )
 

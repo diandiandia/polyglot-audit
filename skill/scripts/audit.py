@@ -403,9 +403,21 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_format_argument(p_fin)
 
     # 11. report
-    p_rep = subparsers.add_parser("report", help="Read latest complete generation report or export format")
-    p_rep.add_argument("--run-dir", required=True, help="Run directory")
+    p_rep = subparsers.add_parser("report", help="Read latest complete generation report, export format, or consolidate multiple runs")
+    p_rep.add_argument("--run-dir", required=True, help="Run directory (or primary run directory when --merge-runs is set)")
     p_rep.add_argument("--export", choices=["sarif", "csv", "portable", "chains"], default=None)
+    p_rep.add_argument(
+        "--merge-runs",
+        nargs="+",
+        default=None,
+        metavar="RUN_DIR",
+        help="Consolidate findings & skill lessons across multiple partition run directories",
+    )
+    p_rep.add_argument(
+        "--out-dir",
+        default=None,
+        help="Optional output directory to write FINAL-SECURITY-ISSUES.md and FINAL-LESSONS.md when using --merge-runs",
+    )
     p_rep.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_rep)
 
@@ -490,7 +502,45 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.subcommand == "next":
             claims = app.next_batch("", args.batch, run_dir=args.run_dir)
-            emit_result({"claims": claims}, args.format, args.subcommand)
+            st = app.status("", run_dir=args.run_dir)
+            t_counts = st.get("tasks") or {}
+            rem_pending = int(t_counts.get("pending", 0)) + int(t_counts.get("failed", 0))
+            in_flight = int(t_counts.get("claimed", 0))
+            exhausted_buckets = [
+                str(b.get("dimension") or b.get("bucket_id") or "")
+                for b in (st.get("budgets") or [])
+                if isinstance(b, dict) and int(b.get("remaining", 0)) <= 0
+            ]
+            if claims:
+                stop_reason = "claims_dispatched"
+                guidance = (
+                    f"Dispatched {len(claims)} task(s); {rem_pending} pending and {in_flight} in-flight remain. "
+                    "Submit each attempt and continue calling `next` until queue_drained."
+                )
+            elif rem_pending > 0 and exhausted_buckets:
+                stop_reason = "budget_exhausted"
+                guidance = (
+                    f"Queue NOT complete: {rem_pending} pending task(s) blocked by exhausted bucket(s) "
+                    f"{exhausted_buckets}. Run `resume --top-up <bucket>=<N>` to finish full audit."
+                )
+            elif in_flight > 0:
+                stop_reason = "waiting_in_flight"
+                guidance = f"Waiting on {in_flight} active in-flight lease(s) ({rem_pending} pending)."
+            else:
+                stop_reason = "queue_drained"
+                guidance = "All queued tasks completed (0 pending, 0 in-flight); ready for `finalize`."
+            emit_result(
+                {
+                    "claims": claims,
+                    "remaining_pending": rem_pending,
+                    "in_flight": in_flight,
+                    "budget_exhausted_buckets": exhausted_buckets,
+                    "stop_reason": stop_reason,
+                    "guidance": guidance,
+                },
+                args.format,
+                args.subcommand,
+            )
             return 0
 
         if args.subcommand == "submit":
@@ -547,7 +597,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         if args.subcommand == "report":
-            res = app.report(args.run_dir, export=args.export)
+            res = app.report(
+                args.run_dir,
+                export=args.export,
+                merge_runs=args.merge_runs,
+                out_dir=args.out_dir,
+            )
             emit_result(res, args.format, args.subcommand)
             return 0
 

@@ -1,0 +1,404 @@
+"""Cross-run consolidation of security findings and skill lessons (`SDR21-034`, `SDR21-036`).
+
+Reads multiple finalized (or halted) `<run-dir>/` dossiers using only stdlib +
+layer-safe dossier artifacts (`run.json`, `report/findings.json`,
+`skill-review/portable.json`, `report/lessons.md`) without importing `sqlite3`
+or altering source skill payloads. Produces:
+1. A deduplicated executive security report (`FINAL-SECURITY-ISSUES.md`).
+2. A deduplicated skill-lessons & anomaly summary (`FINAL-LESSONS.md`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from auditkit.reporting.secret_masker import mask_secrets
+
+_VERDICT_STRENGTH = {"confirmed": 3, "needs_validation": 2, "unverified": 1, "rejected": 0}
+_URGENCY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+_PRIO_RANK = {"V1": 0, "V2": 1, "V3": 2}
+
+
+def partition_and_sort_findings(
+    findings: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Partition non-rejected findings into (confirmed, needs_validation, unverified) sorted by urgency/priority."""
+    confirmed = [f for f in findings if f.get("verdict") == "confirmed"]
+    needs_val = [f for f in findings if f.get("verdict") == "needs_validation"]
+    unverified = [f for f in findings if f.get("verdict") == "unverified"]
+    confirmed.sort(
+        key=lambda f: (
+            _URGENCY_RANK.get(str((f.get("rating") or {}).get("final_urgency") or "P3"), 9),
+            str(f.get("finding_id") or ""),
+        )
+    )
+    needs_val.sort(
+        key=lambda f: (
+            _PRIO_RANK.get(str((f.get("rating") or {}).get("validation_priority") or "V2"), 9),
+            str(f.get("finding_id") or ""),
+        )
+    )
+    return confirmed, needs_val, unverified
+
+
+def render_security_issues_sections(
+    confirmed: List[Dict[str, Any]],
+    needs_val: List[Dict[str, Any]],
+    unverified: List[Dict[str, Any]],
+    *,
+    is_zh: bool = True,
+    show_partition_col: bool = False,
+    unverified_candidates: Optional[List[Dict[str, Any]]] = None,
+) -> List[str]:
+    """Render shared index table + confirmed/needs_validation/unverified sections for Security Issues reports."""
+    lines: List[str] = [
+        f"## {'一、问题索引总表' if is_zh else '1. Executive Index'}",
+        "",
+    ]
+    ordered_all = confirmed + needs_val + unverified
+    if not ordered_all:
+        lines.append(
+            "未检出已确认或待核验安全问题。" if is_zh else "No confirmed, needs_validation, or unverified security issues."
+        )
+    else:
+        if show_partition_col:
+            lines.append("| ID | 来源分区 | 裁决 | 紧迫度/优先级 | 严重度 | 证据 | 标题 / 问题类 | 位置 (Sink) |")
+            lines.append("|---|---|---|---|---|---|---|---|")
+        else:
+            lines.append(
+                "| ID | 裁决 | 紧迫度/优先级 | 严重度 | 证据 | 问题类 / 标题 | 位置 (Sink) |"
+                if is_zh
+                else "| ID | Verdict | Urgency/Priority | Severity | Evidence | Issue / Title | Location (Sink) |"
+            )
+            lines.append("|---|---|---|---|---|---|---|")
+        for f in ordered_all:
+            fid = str(f.get("finding_id") or "")
+            verdict = str(f.get("verdict") or "")
+            r = f.get("rating") if isinstance(f.get("rating"), dict) else {}
+            prio = str(r.get("final_urgency") or r.get("validation_priority") or "-")
+            sev = str(r.get("final_severity") or r.get("calculated_severity") or "-")
+            ev = str(f.get("evidence_level") or "E1")
+            issue_title = str(f.get("title") or f.get("issue_id") or f.get("issue") or "").replace("|", "/")
+            snk = f.get("sink") if isinstance(f.get("sink"), dict) else {}
+            loc = f"{snk.get('path', '?')}:{snk.get('line', '?')}" if snk.get("path") else "?"
+            if show_partition_col:
+                parts = ", ".join(f.get("_source_partitions") or [])
+                lines.append(f"| `{fid}` | `{parts}` | `{verdict}` | **{prio}** | {sev} | `{ev}` | {issue_title} | `{loc}` |")
+            else:
+                lines.append(f"| `{fid}` | `{verdict}` | **{prio}** | {sev} | `{ev}` | {issue_title} | `{loc}` |")
+
+    sec2_title = "二、已确认安全漏洞详情（建议优先修复）" if is_zh else "2. Confirmed Vulnerabilities"
+    lines.extend(["", f"## {sec2_title}", ""])
+    if not confirmed:
+        lines.append("无已确认漏洞。" if is_zh else "None.")
+    for f in confirmed:
+        r = f.get("rating") if isinstance(f.get("rating"), dict) else {}
+        src = f.get("source") if isinstance(f.get("source"), dict) else {}
+        snk = f.get("sink") if isinstance(f.get("sink"), dict) else {}
+        rem = f.get("remediation") if isinstance(f.get("remediation"), dict) else {}
+        rem_text = rem.get("change") or rem.get("summary") or "N/A"
+        lines.append(
+            f"### {f.get('finding_id')} [{r.get('final_urgency', 'P3')} / {r.get('final_severity', '-')}] "
+            f"{f.get('title') or f.get('issue_id') or ''}"
+        )
+        if show_partition_col:
+            parts = ", ".join(f.get("_source_partitions") or [])
+            lines.append(f"- **来源分区**: {parts} | **证据等级**: `{f.get('evidence_level', 'E2')}`")
+            lines.append(
+                f"- **Source → Sink**: `{src.get('path', '?')}:{src.get('line', '?')}` -> "
+                f"`{snk.get('path', '?')}:{snk.get('line', '?')}`"
+            )
+            steps = [st for st in (f.get("steps") or []) if isinstance(st, dict)]
+            if steps:
+                lines.append("- **调用链要点**:")
+                for idx, st in enumerate(steps, 1):
+                    lines.append(f"  {idx}. `{st.get('path', '?')}:{st.get('line', '?')}` [{st.get('role', 'hop')}] {st.get('note', '')}")
+        else:
+            lines.append(
+                f"- **{'位置' if is_zh else 'Location'}**: `{src.get('path', '?')}:{src.get('line', '?')}` -> "
+                f"`{snk.get('path', '?')}:{snk.get('line', '?')}`"
+            )
+        lines.extend([f"- **{'修复建议' if is_zh else 'Remediation'}**: {rem_text}", ""])
+
+    sec3_title = "三、待核验安全隐患（附阻塞原因与下一步）" if is_zh else "3. Needs-Validation Leads"
+    lines.extend(["", f"## {sec3_title}", ""])
+    if not needs_val:
+        lines.append("无待核验项。" if is_zh else "None.")
+    for f in needs_val:
+        r = f.get("rating") if isinstance(f.get("rating"), dict) else {}
+        snk = f.get("sink") if isinstance(f.get("sink"), dict) else {}
+        blockers = ", ".join(str(b) for b in (f.get("blockers") or [])) or "unknown"
+        lines.append(
+            f"### {f.get('finding_id')} [{r.get('validation_priority', 'V2')}] {f.get('title') or f.get('issue_id') or ''}"
+        )
+        loc_part = f"**{'位置' if is_zh else 'Location'}**: `{snk.get('path', '?')}:{snk.get('line', '?')}`"
+        if show_partition_col:
+            loc_part = f"**来源分区**: {', '.join(f.get('_source_partitions') or [])} | {loc_part}"
+        lines.extend([
+            f"- {loc_part} | **blockers**: `{blockers}`",
+            f"- **{'核验计划' if is_zh else 'Validation Plan'}**: {f.get('validation_plan') or 'N/A'}",
+            "",
+        ])
+
+    cand_fallback = [c for c in (unverified_candidates or []) if isinstance(c, dict)] if not unverified else []
+    if unverified or cand_fallback:
+        lines.extend(["", f"## {'四、中止时尚未验证候选' if is_zh else '4. Unverified Candidates On Halt'}", ""])
+        for f in unverified:
+            snk = f.get("sink") if isinstance(f.get("sink"), dict) else {}
+            parts_prefix = f"{', '.join(f.get('_source_partitions') or [])}, " if show_partition_col else ""
+            lines.append(
+                f"- `{f.get('finding_id')}` ({parts_prefix}`{snk.get('path', '?')}:{snk.get('line', '?')}`): "
+                f"{f.get('unverified_reason') or 'queued'}"
+            )
+        for c in cand_fallback:
+            snk = c.get("sink") if isinstance(c.get("sink"), dict) else {}
+            cid = c.get("candidate_id") or c.get("finding_id") or "candidate"
+            lines.append(
+                f"- `{cid}` (`{snk.get('path', '?')}:{snk.get('line', '?')}`): "
+                f"{c.get('issue_id') or c.get('issue') or 'queued'}"
+            )
+        lines.append("")
+    return lines
+
+
+def _format_token_metric(raw_tok: Any) -> str:
+    if isinstance(raw_tok, dict):
+        val = raw_tok.get("value")
+        reason = raw_tok.get("reason")
+        if val is not None:
+            return str(val)
+        return f"null ({reason})" if reason else "null"
+    return str(raw_tok) if raw_tok is not None else "null"
+
+
+def _safe_load_json(path: Path) -> Any:
+    try:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _finding_dedup_key(f: Dict[str, Any]) -> str:
+    fp = f.get("fingerprint")
+    if isinstance(fp, dict) and fp.get("digest"):
+        src = f.get("source") if isinstance(f.get("source"), dict) else {}
+        return f"fp:{fp['digest']}|{src.get('path', '')}"
+    snk = f.get("sink") if isinstance(f.get("sink"), dict) else {}
+    src = f.get("source") if isinstance(f.get("source"), dict) else {}
+    issue = f.get("issue_id") or f.get("issue") or f.get("title") or f.get("finding_id") or ""
+    return f"fallback:{issue}|{snk.get('path', '')}|{snk.get('symbol', '')}|{src.get('path', '')}"
+
+
+def _extract_lesson_bullets(lessons_path: Path) -> Tuple[List[str], List[Tuple[str, str, str, str]]]:
+    """Extract auto-review lines and open/confirmed diagnostic rows from a run's `lessons.md`."""
+    anomalies: List[str] = []
+    rows: List[Tuple[str, str, str, str]] = []
+    if not lessons_path.is_file():
+        return anomalies, rows
+    text = lessons_path.read_text(encoding="utf-8", errors="replace")
+    sec2 = ""
+    if "## 二、" in text:
+        sec2 = text.split("## 二、", 1)[1].split("## 三、", 1)[0]
+    for line in sec2.splitlines():
+        s = line.strip()
+        if s.startswith("- "):
+            item = s[2:].strip()
+            # Skip empty template-glitch bullets such as "**[medium] cost**:" with no body.
+            if re.match(r"^\*\*\[[^\]]+\]\s+[^*]+\*\*:\s*$", item):
+                continue
+            anomalies.append(item)
+    for sec_marker in ("## 三、", "## 四、"):
+        if sec_marker not in text:
+            continue
+        sec_body = text.split(sec_marker, 1)[1].split("\n## ", 1)[0]
+        for line in sec_body.splitlines():
+            s = line.strip()
+            if not s.startswith("|"):
+                continue
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            tag = cells[0].strip("` ") if cells else ""
+            if len(cells) < 4 or not re.match(r"^(?:[LO]-\d+|AUTO-\d+)$", tag):
+                continue
+            if tag.startswith("L-") and len(cells) >= 5:
+                # L-xx table: | # | 轮次 | 现象 | 根因 | 修复 | 回归测试 | 状态 |
+                rows.append((tag, cells[2], cells[3], cells[4]))
+            else:
+                # O-xx / AUTO-xx table: | # | 证据 | 影响 | 建议修复方向 | 状态 |
+                rows.append((tag, cells[1], cells[2], cells[3]))
+    return anomalies, rows
+
+
+def consolidate_runs(
+    run_dirs: Sequence[str | Path],
+    *,
+    output_dir: Optional[str | Path] = None,
+    include_rejected: bool = False,
+) -> Dict[str, Any]:
+    """Consolidate multiple `<run-dir>` dossiers into unified security and lessons reports."""
+    paths = [Path(p) for p in run_dirs if p]
+    run_summaries: List[Dict[str, Any]] = []
+    merged_findings: Dict[str, Dict[str, Any]] = {}
+    lesson_anomalies: Dict[str, set[str]] = {}
+    diagnostic_rows: List[Dict[str, str]] = []
+    seen_diag_keys: set[Tuple[str, str]] = set()
+    zero_cited_runs: List[str] = []
+
+    for rdir in paths:
+        label = rdir.name or str(rdir)
+        run_meta = _safe_load_json(rdir / "run.json")
+        run_id = str((run_meta or {}).get("run_id") or label)
+        portable = _safe_load_json(rdir / "skill-review" / "portable.json")
+        sk_metrics = (portable or {}).get("metrics") if isinstance(portable, dict) else {}
+        cov = (portable or {}).get("coverage") if isinstance(portable, dict) else {}
+        if isinstance(cov, dict) and cov.get("cards_cited_distinct") == 0:
+            zero_cited_runs.append(label)
+
+        raw_findings = _safe_load_json(rdir / "report" / "findings.json")
+        flist: List[Dict[str, Any]] = []
+        if isinstance(raw_findings, list):
+            flist = [f for f in raw_findings if isinstance(f, dict)]
+        elif isinstance(raw_findings, dict) and isinstance(raw_findings.get("findings"), list):
+            flist = [f for f in raw_findings["findings"] if isinstance(f, dict)]
+
+        c_cnt = sum(1 for f in flist if f.get("verdict") == "confirmed")
+        nv_cnt = sum(1 for f in flist if f.get("verdict") == "needs_validation")
+        uv_cnt = sum(1 for f in flist if f.get("verdict") == "unverified")
+        run_summaries.append({
+            "partition": label,
+            "run_id": run_id,
+            "snapshot_id": str((run_meta or {}).get("snapshot_id") or "-"),
+            "confirmed": c_cnt,
+            "needs_validation": nv_cnt,
+            "unverified": uv_cnt,
+            "context_coverage_ratio": (cov or {}).get("context_coverage_ratio"),
+            "token_total": (sk_metrics or {}).get("token_total"),
+        })
+
+        for f in flist:
+            verdict = str(f.get("verdict") or "unverified")
+            if verdict == "rejected" and not include_rejected:
+                continue
+            key = _finding_dedup_key(f)
+            existing = merged_findings.get(key)
+            if existing is None:
+                copy_f = json.loads(json.dumps(f))
+                copy_f["_source_partitions"] = [label]
+                merged_findings[key] = copy_f
+            else:
+                if label not in existing["_source_partitions"]:
+                    existing["_source_partitions"].append(label)
+                if _VERDICT_STRENGTH.get(verdict, 0) > _VERDICT_STRENGTH.get(str(existing.get("verdict")), 0):
+                    parts = existing["_source_partitions"]
+                    merged_findings[key] = json.loads(json.dumps(f))
+                    merged_findings[key]["_source_partitions"] = parts
+
+        anoms, d_rows = _extract_lesson_bullets(rdir / "report" / "lessons.md")
+        for a in anoms:
+            lesson_anomalies.setdefault(a, set()).add(label)
+        for tag, col2, col3, col4 in d_rows:
+            dk = (col2, col3)
+            if dk not in seen_diag_keys:
+                seen_diag_keys.add(dk)
+                diagnostic_rows.append({
+                    "partition": label,
+                    "id": tag,
+                    "summary": col2,
+                    "detail": col3,
+                    "fix": col4,
+                })
+
+    all_findings = list(merged_findings.values())
+    confirmed, needs_val, unverified = partition_and_sort_findings(all_findings)
+
+    # --- Build FINAL-SECURITY-ISSUES.md ---
+    sec_lines: List[str] = [
+        "# 最终信息安全问题汇总报告 (Consolidated Security Issues)",
+        "",
+        f"- **汇总分区 / Run 数**: {len(run_summaries)} | **去重后总计**: {len(all_findings)} "
+        f"(**confirmed**: {len(confirmed)} | **needs_validation**: {len(needs_val)} | **unverified**: {len(unverified)})",
+        "",
+    ]
+    sec_lines.extend(
+        render_security_issues_sections(
+            confirmed,
+            needs_val,
+            unverified,
+            is_zh=True,
+            show_partition_col=True,
+        )
+    )
+
+    # --- Build FINAL-LESSONS.md ---
+    les_lines: List[str] = [
+        "# 最终 Skill 问题与自审汇总 (Consolidated Skill Lessons)",
+        "",
+        f"> 共聚合 **{len(run_summaries)}** 个运行卷宗的自审与运行期诊断记录（按层 B1 脱敏口径生成，不修改源 Skill 载荷）。",
+        "",
+        "## 一、各分区运行概览",
+        "",
+        "| 分区目录 | Run ID | confirmed | needs_validation | unverified | 上下文覆盖率 | Token 总量 |",
+        "|---|---|---:|---:|---:|---|---|",
+    ]
+    for rs in run_summaries:
+        cov_val = rs["context_coverage_ratio"]
+        cov_str = f"{cov_val:.4f}" if isinstance(cov_val, (int, float)) else "unknown"
+        tok_str = _format_token_metric(rs["token_total"])
+        les_lines.append(
+            f"| `{rs['partition']}` | `{rs['run_id']}` | {rs['confirmed']} | {rs['needs_validation']} | {rs['unverified']} | {cov_str} | {tok_str} |"
+        )
+
+    les_lines.extend(["", "## 二、跨分区汇总的 SKILL-REVIEW 异常", ""])
+    if not lesson_anomalies and not zero_cited_runs:
+        les_lines.append("各分区未检出异常告警。")
+    else:
+        for text, parts in sorted(lesson_anomalies.items()):
+            les_lines.append(f"- {text} （涉及分区: {', '.join(sorted(parts))}）")
+        if zero_cited_runs:
+            les_lines.append(f"- **[knowledge] card_coverage**: 共 {len(zero_cited_runs)} 个分区知识卡引用数为 0（{', '.join(sorted(zero_cited_runs))}）")
+
+    les_lines.extend(["", "## 三、汇总的运行缺陷与开放诊断条目", ""])
+    if not diagnostic_rows:
+        les_lines.append("未收集到 `L-xx`/`O-xx`/`AUTO-xx` 结构化诊断行。")
+    else:
+        les_lines.append("| 编号 | 首次出现分区 | 现象 / 证据 | 根因 / 影响 | 修复方向 |")
+        les_lines.append("|---|---|---|---|---|")
+        for row in diagnostic_rows:
+            les_lines.append(
+                f"| `{row['id']}` | `{row['partition']}` | {row['summary']} | {row['detail']} | {row['fix']} |"
+            )
+    les_lines.append("")
+
+    sec_md = mask_secrets("\n".join(sec_lines))
+    les_md = mask_secrets("\n".join(les_lines))
+
+    written_files: Dict[str, str] = {}
+    if output_dir is not None:
+        out_p = Path(output_dir)
+        out_p.mkdir(parents=True, exist_ok=True)
+        sec_path = out_p / "FINAL-SECURITY-ISSUES.md"
+        les_path = out_p / "FINAL-LESSONS.md"
+        sec_path.write_text(sec_md, encoding="utf-8")
+        les_path.write_text(les_md, encoding="utf-8")
+        written_files = {
+            "final_security_issues_md": str(sec_path),
+            "final_lessons_md": str(les_path),
+        }
+
+    return {
+        "schema_version": "2.1",
+        "runs_consolidated": len(run_summaries),
+        "total_findings_dedup": len(all_findings),
+        "counts": {
+            "confirmed": len(confirmed),
+            "needs_validation": len(needs_val),
+            "unverified": len(unverified),
+        },
+        "consolidated_security_md": sec_md,
+        "consolidated_lessons_md": les_md,
+        "written_files": written_files,
+    }

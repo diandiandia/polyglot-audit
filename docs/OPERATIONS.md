@@ -79,31 +79,31 @@ python3 -I skill/scripts/audit.py doctor [--host claude|codex] [--probe]
 # 1. 准备：校验三根分离与配置，冻结快照，规划任务单元，评估 G0
 python3 -I skill/scripts/audit.py prepare --target <目标目录> --run-dir <输出目录> --config <config.json>
 
-# 2. 激活并驱动（IFC-06）
-#    --host session（默认）：只激活 run 并打印会话内执行指引（next/start/submit 由宿主会话自己驱动；CLI 不空转、不伪装执行）
-#    --host claude|codex：进入驱动循环，经 DriverAdapter + AIMD ConcurrencyController 驱动任务直至队列清空/暂停/预算耗尽
+# 2. 激活并驱动（SD §3.2）
+#    --host session（默认）：激活 run 并由宿主会话循环执行 `next` -> 委派/分析 -> `submit`，
+#      直至 `next` 返回 `stop_reason == "queue_drained"`（`remaining_pending == 0` 且 `in_flight == 0`）后才可执行 `finalize`；
+#      若遇到 `stop_reason == "budget_exhausted"`，必须先 `resume --top-up <bucket>=<N>` 扩容再继续，切勿只跑第一批就停下
+#    --host claude|codex：进入 driver 单写者循环，经 DriverAdapter + AIMD ConcurrencyController 自动跑完全部队列
 python3 -I skill/scripts/audit.py run --run-dir <输出目录> [--host claude|codex|session] [--concurrency N]
 
-# 3. 领取 / 开始 / 提交（claim 与结果一律走 stdin，凭证不经 argv；session 模式下由宿主会话逐步执行）
+# 3. 领取 / 提交（结果一律走 stdin 或隔离文件，凭证不经 argv；`next` 会先自动回收已过期租约）
 python3 -I skill/scripts/audit.py next   --run-dir <输出目录> [--batch N]
-python3 -I skill/scripts/audit.py start  --run-dir <输出目录>   < claim.json
-python3 -I skill/scripts/audit.py submit --run-dir <输出目录>   < payload.json
+python3 -I skill/scripts/audit.py submit --run-dir <输出目录> --attempt <attempt_id> <payload.json|-> [--dry-run]
 
-# 3b. 宿主/worker 失败上报（可重试则任务重新入队，超出重试上限则隔离并记覆盖缺口）
-python3 -I skill/scripts/audit.py host-fail --run-dir <输出目录> [--task <task_id>] [--retryable] [--max-retries 2] < fail.json
+# 3b. 宿主/worker 失败上报（在同一 short 锁事务记 attempt_failed；可重试重排，--no-retry 隔离并记诚实覆盖缺口）
+python3 -I skill/scripts/audit.py submit --run-dir <输出目录> --attempt <attempt_id> --status failed [--reason TEXT] [--no-retry]
 
 # 4. 观测与控制
 python3 -I skill/scripts/audit.py status --run-dir <输出目录>
-#    pause：透出暂停代次与在途统计（revision / in_flight_tasks / in_flight_attempt_ids）；
-#    --reason 超过 256 字符时非零退出（INVALID_INPUT，退出码 2），不静默截断
-python3 -I skill/scripts/audit.py pause  --run-dir <输出目录> [--reason TEXT]
-python3 -I skill/scripts/audit.py resume --run-dir <输出目录>   # 先校验完整性再恢复
+#    pause：透出暂停代次与在途统计（--reclaim 可在无长锁时立即释放失效的 in-session 租约）；
+#    --reason 超过 256 字符时非零退出（InvalidInputError，退出码 2），不静默截断
+python3 -I skill/scripts/audit.py pause  --run-dir <输出目录> [--reason TEXT] [--reclaim]
+python3 -I skill/scripts/audit.py resume --run-dir <输出目录> [--salvage] [--top-up <bucket>=<N>] [--cede-verify N]
 
-# 5. 收尾：评估 G1..G4 门禁，发布报告；incomplete 会透出 incomplete_reasons/coverage_gaps
-python3 -I skill/scripts/audit.py finalize --run-dir <输出目录>
-#    report：返回 {"generation_id", "report_md"}；generation_id 优先取自工件表最新
-#    REPORT 记录，缺失时回退解析 REPORT.md 头部的 Generation 行
-python3 -I skill/scripts/audit.py report --run-dir <输出目录>
+# 5. 收尾与报告：先确认 `status` 中 `pending == 0` 再执行 finalize（评 G1..G4 并发布 REPORT.md / SECURITY-ISSUES.md / lessons.md 等）
+python3 -I skill/scripts/audit.py finalize --run-dir <输出目录> [--adjudicate <path>]
+#    report：读取最新完好代次报告（支持 --export 与跨分区 --merge-runs 汇总输出）
+python3 -I skill/scripts/audit.py report --run-dir <输出目录> [--export sarif|csv|portable|chains] [--merge-runs <dir2> [<dir3>...]] [--out-dir <dir>]
 
 # 6. （候选）MCP stdio 服务器（标准 MCP 协议：initialize / notifications/initialized /
 #    tools/list / tools/call；同时兼容旧式"method=工具名"直连；未知 method 返回 -32601）
@@ -128,17 +128,21 @@ python3 -I skill/scripts/audit.py status   --run-dir <输出目录> --format hum
 python3 -I skill/scripts/audit.py finalize --run-dir <输出目录> --format human
 ```
 
-`config.json` 最小示例（与 tests/e2e 用法一致）：
+`config.json` v2.1 示例（支持 path-aware `**` 与显式三桶预算）：
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "2.1",
   "target": "/abs/path/target",
   "run_dir": "/abs/path/run",
   "report_language": "zh",
-  "profile": "standard",
-  "scope": {"include": ["*.py"], "exclude": ["tests/*"]},
-  "budgets": [{"schema_version": "1.0", "dimension": "tasks", "mode": "enforced", "limit": 20, "settled": 0, "reserved": 0, "unit": "tasks", "availability": "exact"}],
+  "coverage_strategy": "tiered",
+  "scope": {"include": ["src/**/*.py"], "exclude": ["tests/*"]},
+  "budgets": {
+    "bucket_1_hunt": 25,
+    "bucket_2_verify": 25,
+    "bucket_3_escalate": 5
+  },
   "safety_acceptance": {"allow_unverified_execution": false, "allow_unverified_network": false, "allow_unverified_write": false, "user_approved": true}
 }
 ```
@@ -147,40 +151,36 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 
 **continuation 配置键（[DA-16]，可选）**：`packet_continuation_max_depth`（默认 8——溢出余量按估算字符预算装包后的环保护深度）与 `packet_continuation_budget_chars`（默认 13600，≈包容量 × 0.85——行宽取自冻结 manifest）。非法值回退安全默认。超长行内容（如压缩 JS）依赖此机制保证尾部全量续读而非深度帽截断。
 
-## 5. 命令参考表（冻结接口，DSR-074）
+## 5. 命令参考表（v2.1 冻结 12 子命令）
 
-全部子命令输出统一 JSON 信封（默认，`--format json`）：成功 `{"schema_version":"1.0","ok":true,"value":{...}}`；失败 `{"schema_version":"1.0","ok":false,"error":{"code","message","retryable","details"}}`。`--format human` 输出紧凑人读文本（见 §4"输出格式"）；退出码与格式无关。诊断信息只写 stderr。
+全部子命令输出统一 JSON 信封（默认，`--format json`）：成功 `{"schema_version":"2.1","ok":true,"value":{...}}`；失败 `{"schema_version":"2.1","ok":false,"error":{"code","message","retryable","details"}}`。`--format human` 输出紧凑人读文本；退出码与格式无关。诊断信息只写 stderr。
 
 | 子命令 | 关键参数 | stdin | 作用 |
 |---|---|---|---|
-| `doctor` | `--host claude\|codex\|session`、`--probe` | — | 探测宿主环境、Python、CLI 可用性（只读） |
-| `prepare` | `--target`、`--run-dir`、`--config`（均必填） | — | 校验并冻结快照、规划单元、评 G0 |
-| `run` | `--run-dir`、`--host`、`--concurrency` | — | `--host claude\|codex`：激活并进入驱动循环（宿主 CLI 不在 PATH 时非零退出 `HOST_FAILURE`，不空转）；`--host session`（默认）：只激活并打印会话内 next/start/submit 指引 |
-| `next` | `--run-dir`、`--batch` | — | 事务性领取下一批任务（含 claim_token） |
-| `start` | `--run-dir` | claim JSON | 标记 attempt 为 running |
-| `submit` | `--run-dir` | claim + result JSON | 幂等提交 worker 结果（凭证/claim 不从 argv 读取） |
-| `status` | `--run-dir` | — | 输出 run 状态、revision、任务与预算计数 |
-| `pause` | `--run-dir`、`--reason` | — | 安全暂停调度；输出含 `revision`、`in_flight_tasks`、`in_flight_attempt_ids`；`--reason` 超 256 字符非零退出 |
-| `resume` | `--run-dir` | — | 校验快照与产物完整性后恢复 |
-| `finalize` | `--run-dir` | — | 评 G1..G4、对账并发布报告（透出 `incomplete_reasons`/`coverage_gaps`） |
-| `report` | `--run-dir` | — | 返回 `{"generation_id", "report_md"}`（generation_id 取工件表最新 REPORT 记录，回退 REPORT.md 头部 Generation 行） |
-| `mcp` | `--run-dir` | JSON-RPC 行 | stdio MCP 服务器。**标准 MCP 协议**：`initialize`（回显 protocolVersion，默认 `2024-11-05`；serverInfo= polyglot-audit-mcp + skill/VERSION）→ `notifications/initialized`（无 id 通知不回包）→ `tools/list`（四工具 name/description/inputSchema）→ `tools/call`（结果包 `{content:[{type:"text",text:<JSON>}], isError}`；工具内部错误置 `isError:true`，不中断 stdio 循环）；未知 method 返回 JSON-RPC `-32601`。**兼容旧式直连**：无斜杠 method 直接命中四工具名（next/submit/status/read_artifact）时按旧语义返回原始工具结果。线上格式固定 JSON-RPC 2.0，`--format` 仅接受 `json` |
-| `host-fail` | `--run-dir`、`--task`、`--retryable`、`--max-retries` | claim + 失败详情 JSON | 上报宿主失败：可重试则重排（generation+1），否则隔离并记覆盖缺口（DSR-065） |
 | `guide` | `--query`、`--language` | — | 轻量问答；模糊请求返回澄清问题；**不建卷宗** |
+| `doctor` | `--host claude\|codex\|session`、`--probe` | — | 探测宿主环境、Python、CLI 与静态前端可用性（只读） |
+| `prepare` | `--target`、`--run-dir`、`--config`（均必填）、`--snapshot-from`、`--link-prior-run`、`--framework-pack` | — | 校验并冻结快照、规划单元与三桶预算、评 G0 |
+| `run` | `--run-dir`、`--host`、`--concurrency`、`--enable-s4` | — | `--host claude\|codex`：进入驱动循环直至清零/暂停；`--host session`（默认）：激活并提示循环执行指引 |
+| `next` | `--run-dir`、`--batch` | — | 先自动回收过期租约，再按桶领批并返回 `stop_reason` / `remaining_pending`（无明文 token） |
+| `submit` | `--run-dir`、`--attempt`、`--status failed`、`--dry-run` | result JSON | 单事务提交结果或失败上报（严格校验 `kind == task_kind`；`Usage` 可随结果上报） |
+| `status` | `--run-dir` | — | 输出 run 状态、revision、任务与三桶余额计数 |
+| `pause` | `--run-dir`、`--reason`、`--reclaim` | — | 安全暂停调度（`--reclaim` 可立即失效释放 `in_session` 孤儿租约） |
+| `resume` | `--run-dir`、`--salvage`、`--top-up`、`--cede-verify` | — | 校验完整性后恢复，或从损坏账本重放、加额、让渡 |
+| `finalize` | `--run-dir`、`--adjudicate` | — | 评 G1..G4 原子发布层 B1（含 `REPORT.md`、`SECURITY-ISSUES.md`、`lessons.md`）与层 B2 |
+| `report` | `--run-dir`、`--export`、`--merge-runs`、`--out-dir` | — | 读取最新完整代次报告，支持跨分区合并汇总 `FINAL-SECURITY-ISSUES.md` / `FINAL-LESSONS.md` |
+| `mcp` | `--run-dir` | JSON-RPC 行 | stdio MCP 服务器（`next` / `submit` / `status` / `read_artifact`）；线上固定 JSON-RPC 2.0 |
 
 ### 退出码语义（与 `auditkit/contracts/errors.py` 一致）
 
 | 退出码 | 语义 | 典型错误码 |
 |---|---|---|
 | 0 | 成功 | — |
-| 2 | 输入 / schema / 超限 | `INVALID_INPUT`、`UNSUPPORTED_SCHEMA`、`PATH_UNSAFE`、`LIMIT_EXCEEDED` |
-| 3 | 状态 / 并发冲突 | `INVALID_STATE`、`STALE_ATTEMPT`、`IDEMPOTENCY_CONFLICT` |
-| 4 | 预算 / 能力不可用 | `BUDGET_EXHAUSTED`、`CAPABILITY_UNAVAILABLE`、`SAFETY_APPROVAL_REQUIRED`、`USAGE_UNKNOWN` |
-| 5 | 宿主失败 | `HOST_FAILURE` |
-| 6 | 存储 / 损坏 / 快照不一致 | `STORAGE_ERROR`、`CORRUPT_RUN`、`SNAPSHOT_INCONSISTENT` |
-| 7 | 门禁失败 | `GATE_FAILED` |
+| 1 | 账本损坏 / 快照漂移 / 发布失败 | `LEDGER_CORRUPT`、`STORAGE_ERROR`、`SNAPSHOT_DRIFT` |
+| 2 | 用法 / 配置 / 版本错配 / 超限 | `INVALID_INPUT`、`VERSION_MISMATCH`、`SCHEMA_LOAD_ERROR`、`LIMIT_EXCEEDED` |
+| 3 | 状态 / 锁 / 冲突 / 租约 / 预算耗尽 | `STATE_ERROR`、`LOCK_HELD`、`STALE_ATTEMPT`、`CONTENT_CONFLICT`、`BUDGET_EXHAUSTED` |
+| 4 | 契约校验或门禁失败 | `VALIDATION_REJECTED`、`GATE_FAILED` |
+| 5 | 沙箱 / 路径 / FS / 探针 / 宿主失败 | `PATH_ESCAPE`、`FS_UNSUPPORTED`、`PROBE_REFUSED`、`SANDBOX_UNAVAILABLE`、`HOST_FAILURE`、`SAFETY_APPROVAL_REQUIRED` |
 | 130 | 用户取消（SIGINT/Ctrl-C） | — |
-| 1 | 未分类内部错误（`INTERNAL_ERROR`） | — |
 
 未知子命令或非法参数一律非零退出。
 
@@ -215,7 +215,7 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 | Claude Code CLI 版本 | 结构化输出/探针在真实宿主通过（real_cli 7 passed）；隔离与预算能力 unknown（GATE-01-b），具体版本号未定——不标受支持 |
 | Codex CLI 版本 | 本沙箱 headless 不可用（O-08）；真实环境实测后评估——保持 unknown |
 | SQLite 文件系统适用范围 | GATE-02 故障注入结论：pass（`docs/evidence/gate02-summary.json`） |
-| JSON Schema 子集 / CLI+MCP 接口版本 | `schema_version: "1.0"`；完整 JSON Schema 兼容性不声称（GATE-07 pass 仅覆盖声明子集） |
+| JSON Schema 子集 / CLI+MCP 接口版本 | `schema_version: "2.1"`；完整 JSON Schema 兼容性不声称（GATE-07 pass 仅覆盖声明子集） |
 
 发布前必须先完成 `docs/RELEASE-CHECKLIST.md`。
 
@@ -238,13 +238,13 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 
 | 现象 / 错误码 | 退出码 | 排查 |
 |---|---|---|
-| `PATH_UNSAFE` | 2 | 三根目录重叠或存在逃逸 symlink；改为互不嵌套的绝对路径 |
-| `SNAPSHOT_INCONSISTENT` | 6 | 快照采集期间目标被修改；确保目标静态后重试 `prepare` |
-| `BUDGET_EXHAUSTED` | 4 | 预算到达；查看 `NEEDS-VALIDATION.md` 的部分结论或调大预算 |
-| `CORRUPT_RUN` | 6 | 见 §6.2；勿手改 events.db |
-| `STALE_ATTEMPT` | 3 | 提交晚于租约；重新 `next` 领取新 attempt |
-| `IDEMPOTENCY_CONFLICT` | 3 | 同 attempt 用了不同 digest 重复提交；核对提交内容 |
-| `GATE_FAILED` | 7 | 查看 finalize 输出的 `gates` 与 `incomplete_reasons`；补证据或接受 incomplete |
-| `USAGE_UNKNOWN` | 4 | 宿主未回传统计；确认宿主遥测能力，不得伪造用量 |
+| `PATH_ESCAPE` | 5 | 三根目录重叠或存在逃逸 symlink；改为互不嵌套的绝对路径 |
+| `SNAPSHOT_DRIFT` | 1 | 快照采集期间目标被修改或共享挂载漂移；确保目标静态后重试 `prepare`（共享漂移判 `corrupt`） |
+| `BUDGET_EXHAUSTED` | 3 | 指定桶预算到达；按提示用 `resume --top-up <bucket>=<N>` 补充额度后再跑 |
+| `LEDGER_CORRUPT` | 1 | 见 §6.2；事件页完整时可用 `resume --salvage` 重放重建（终局标 `incomplete`） |
+| `STALE_ATTEMPT` | 3 | 提交晚于租约或已被回收；重新 `next` 领取新 attempt |
+| `CONTENT_CONFLICT` | 3 | 同 attempt 用了不同 digest 重复提交；核对提交内容 |
+| `GATE_FAILED` | 4 | 查看 `G0` 错误或 `finalize` 报告的 `incomplete_reasons` |
+| `VALIDATION_REJECTED` | 4 | 提交未通过 Schema/语义校验（见 `tasks/<id>/validation.json`），确保 `kind` 与任务一致并补全字段（含 `cards_cited` 与 `fingerprint`） |
 | guide 一直返回 ambiguous | 0 | 查询需 ≥8 字符并含请求动词；或调整 `GuideService` 动词白名单 |
 | 命令退出 1 / `INTERNAL_ERROR` | 1 | 查看 stderr 诊断；多为路径不存在或环境问题，提 issue 附 `doctor` 输出 |

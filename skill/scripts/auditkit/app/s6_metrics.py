@@ -323,3 +323,130 @@ def build_run_stats(
             "executed_tasks": int(total_tasks),
         },
     }
+
+
+def build_lessons_markdown(
+    skill_dir: Path,
+    conn: Any,
+    run_id: str,
+    manifest_dict: Dict[str, Any],
+    plan_dict: Dict[str, Any],
+    run_stats: Dict[str, Any],
+    findings: List[Dict[str, Any]],
+    *,
+    snapshot_id: str = "",
+    utc_now_iso_str: str = "",
+    provisional_state: str = "",
+) -> str:
+    """Render a clean, self-contained `report/lessons.md` populated from SelfReview + ledger diagnostics."""
+    from auditkit.reporting.self_review import SelfReview
+
+    try:
+        lessons_template = (Path(skill_dir) / "references" / "lessons-template.md").read_text(encoding="utf-8")
+    except OSError:
+        lessons_template = "# Skill 问题 Lesson 模板（运行产物标准形态）\n\n## 一、运行元信息\n\n## 二、自动自审结论（SKILL-REVIEW 摘要）\n\n## 四、开放问题（O-xx）\n"
+
+    done_units = int(
+        conn.execute(
+            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state = 'done'",
+            (run_id,),
+        ).fetchone()["cnt"]
+    )
+    ver_row = conn.execute("SELECT skill_version FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    skill_ver_str = (ver_row[0] if ver_row else None) or "?"
+    c_cnt = sum(1 for f in findings if f.get("verdict") == "confirmed")
+    nv_cnt = sum(1 for f in findings if f.get("verdict") == "needs_validation")
+    uv_cnt = sum(1 for f in findings if f.get("verdict") == "unverified")
+
+    meta_table = "\n".join([
+        "| 项 | 值 |",
+        "|---|---|",
+        f"| `run_id` | `{run_id}` |",
+        f"| 日期 / 快照 ID / skill 版本 | {utc_now_iso_str} / `{snapshot_id or manifest_dict.get('snapshot_id', '?')}` / {skill_ver_str} |",
+        f"| 终态 / 发现汇总 | `{provisional_state or 'finalizing'}` (`confirmed={c_cnt}, needs_validation={nv_cnt}, unverified={uv_cnt}`) |",
+        f"| 覆盖率（完成任务 / 计划 Hunt 单元） | {done_units} / {plan_dict.get('hunt_units', '?')} |",
+    ])
+    empty_meta_block = (
+        "| 项 | 值 |\n"
+        "|---|---|\n"
+        "| run_id / run 目录 | |\n"
+        "| 目标项目 | （按授权记录；默认只记规模与语言分布，不记名称） |\n"
+        "| 日期 / 快照 ID / skill 版本 | |\n"
+        "| 覆盖率（已审单元 / 总单元） | |"
+    )
+    if empty_meta_block in lessons_template:
+        lessons_out = lessons_template.replace(empty_meta_block, meta_table, 1)
+    else:
+        lessons_out = lessons_template.replace("## 一、运行元信息", "## 一、运行元信息\n\n" + meta_table, 1)
+
+    anoms = SelfReview(run_stats).collect()
+    if anoms:
+        review_lines = []
+        for a in anoms:
+            cat = str(a.get("category") or "anomaly")
+            ev_txt = str(a.get("evidence") or a.get("summary") or a.get("detail") or "").strip()
+            imp_txt = str(a.get("impact") or "").strip()
+            rec_txt = str(a.get("recommendation") or "").strip()
+            parts = [p for p in (ev_txt, f"影响: {imp_txt}" if imp_txt else "", f"建议: {rec_txt}" if rec_txt else "") if p]
+            review_lines.append(f"- **[{cat}]** {'；'.join(parts)}")
+        review_block = "\n".join(review_lines)
+    else:
+        review_block = "- 本次运行 8 类自审检测均未检出异常。"
+
+    # Add telemetry digest line under section 2
+    cost_m = run_stats.get("cost_metrics") or {}
+    cited_n = len(run_stats.get("cited_card_ids") or [])
+    cat_n = len(run_stats.get("card_catalog_ids") or [])
+    tok_tot = cost_m.get("total_tokens")
+    tok_disp = str(tok_tot) if tok_tot is not None else f"null ({cost_m.get('unavailable_reason') or 'unavailable'})"
+    review_block += f"\n- **[telemetry]** `total_tokens={tok_disp}` | `cards_cited={cited_n}/{cat_n}`"
+    lessons_out = lessons_out.replace(
+        "## 二、自动自审结论（SKILL-REVIEW 摘要）",
+        "## 二、自动自审结论（SKILL-REVIEW 摘要）\n\n" + review_block,
+        1,
+    )
+
+    # Synthesize runtime diagnostic rows (`AUTO-xx`) under section 4
+    diag_rows: List[str] = []
+    rej_rows = conn.execute(
+        "SELECT count(*) AS cnt FROM events WHERE run_id = ? AND event_type = 'attempt_failed'",
+        (run_id,),
+    ).fetchone()
+    rej_cnt = int(rej_rows["cnt"]) if rej_rows else 0
+    if rej_cnt > 0:
+        diag_rows.append(
+            f"| AUTO-01 | `events.db attempt_failed` ({rej_cnt} 次) | 部分提交被校验拒收或任务失败重排 | 检查对应 `tasks/<id>/validation.json` 规则提示并校准 worker 输出契约 | 自动记录 |"
+        )
+    exp_cnt = int(
+        conn.execute(
+            "SELECT count(*) AS cnt FROM attempts a JOIN tasks t ON a.task_id = t.task_id "
+            "WHERE t.run_id = ? AND a.status IN ('expired', 'superseded')",
+            (run_id,),
+        ).fetchone()["cnt"]
+    )
+    if exp_cnt > 0:
+        diag_rows.append(
+            f"| AUTO-02 | `attempts expired/superseded` ({exp_cnt} 次) | 分析任务超时或重派产生了失效租约 | 增大单批超时/缩短单包规模或减少 `--batch` 并发 | 自动记录 |"
+        )
+    gap_rows = conn.execute(
+        "SELECT gap_kind, count(*) AS cnt FROM analysis_gaps WHERE run_id = ? GROUP BY gap_kind ORDER BY cnt DESC LIMIT 5",
+        (run_id,),
+    ).fetchall()
+    if gap_rows:
+        summary_g = ", ".join(f"{r['gap_kind']}×{r['cnt']}" for r in gap_rows)
+        diag_rows.append(
+            f"| AUTO-03 | `analysis_gaps` ({summary_g}) | 存在未闭合的分析缺口（如例外区间或同模型第二意见） | 按缺口类型补齐覆盖或切换异构模型复核 | 自动记录 |"
+        )
+    if cat_n > 0 and cited_n == 0:
+        diag_rows.append(
+            f"| AUTO-04 | `cards_cited = 0 / {cat_n}` | 知识卡未在顶层 `cards_cited` 字段中被 worker 引用 | 在 packet 显式注入卡索引并要求顶层返回 `cards_cited` | 自动记录 |"
+        )
+    if diag_rows:
+        sec4_header = "| # | 证据（file:line / 事件） | 影响 | 建议修复方向（必须为通用机制） | 状态 |\n|---|---|---|---|---|"
+        if sec4_header in lessons_out:
+            lessons_out = lessons_out.replace(
+                sec4_header,
+                sec4_header + "\n" + "\n".join(diag_rows),
+                1,
+            )
+    return lessons_out

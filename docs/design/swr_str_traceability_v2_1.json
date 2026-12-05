@@ -1651,6 +1651,115 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-102",
+      "source_swr": [
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "scope.include/exclude 支持路径感知 ** 匹配（如 dir/**/*.py 同时命中顶层 dir/a.py 与嵌套 dir/sub/a.py），不再静默遗漏入口文件",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-103",
+      "source_swr": [
+        "SWR21-012"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "TaskQueue.submit 严格核验 worker_result.kind == task_kind（错位提交返回 task_kind_mismatch VALIDATION_REJECTED 而不标为 done）",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-104",
+      "source_swr": [
+        "SWR21-013",
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "prepare 默认桶 1 配额计入 recon 续查余量；next 领批前自动回收过期 in_session 租约且在回执透出 remaining_pending/stop_reason（区分 queue_drained 与 budget_exhausted）",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-105",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "recon 提交携带 candidate 或半链时通过共享 _ingest_candidate_records 管线进入去重、Verify 入队与 candidates/final.json",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-106",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "PacketBuilder 在 _WORKER_ENVELOPE_CONTRACT 顶层声明 cards_cited 与 sink 端口键，recon/verify/混语言单元均注入可用卡索引；Verify 包携带自述 Finding 契约、预计算 fingerprint 与 second_opinion 指令",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/analysis/test_packets_roles.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-107",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "finalize 同步发布结构化 report/SECURITY-ISSUES.md 与自动填充无空冒号的 report/lessons.md（含 AUTO-xx 运行期诊断），且报告卡片修复建议兼容 remediation.summary 回退",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/reporting/test_reporting.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-108",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "consolidate_runs / report --merge-runs 跨多分区目录去重合并产出 FINAL-SECURITY-ISSUES.md 与 FINAL-LESSONS.md，只读且通过层 B1 脱敏",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

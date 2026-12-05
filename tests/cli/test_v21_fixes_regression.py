@@ -323,6 +323,374 @@ class TestV21FixesRegression(unittest.TestCase):
         self.assertEqual(vs.get("schema_version"), "2.1")
         self.assertTrue(vs.get("truncated"))
 
+    def test_scope_include_double_star_matches_top_and_nested_files(self):
+        from auditkit.inventory.rules import ExclusionRules
+
+        eng = ExclusionRules(user_includes=["pkg/**/*.py"])
+        self.assertFalse(eng.evaluate("pkg/top.py")[0], "dir/**/*.ext must match dir/top.py")
+        self.assertFalse(eng.evaluate("pkg/sub/nested.py")[0])
+        self.assertTrue(eng.evaluate("other/top.py")[0])
+
+    def test_submit_rejects_mismatched_task_kind_and_recon_ingests_candidates(self):
+        target = self.tmp / "src_kind_recon"
+        run_dir = self.tmp / "run_kind_recon"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        run_id = prep["run_id"]
+        self.app.run(run_dir, run_id=run_id, host="session")
+
+        claims = self.app.next_batch(run_id, 5, run_dir=run_dir)
+        recon_claim = next(c for c in claims if c["kind"] == "recon")
+        pkt = json.loads((run_dir / recon_claim["packet_ref"]).read_text(encoding="utf-8"))
+        # 1. Submitting wrong kind ('hunt' for a 'recon' task) must be rejected cleanly.
+        wrong_res = {
+            "schema_version": "2.1",
+            "task_id": recon_claim["task_id"],
+            "attempt_id": recon_claim["attempt_id"],
+            "kind": "hunt",
+            "coverage": [{
+                "schema_version": "2.1",
+                "snapshot_id": prep["snapshot_id"],
+                "unit_id": pkt.get("unit_id") or "recon-u",
+                "dimension": "observed_read",
+                "source": "worker",
+                "ranges": [{"path": "app.py", "line_start": 1, "line_end": 4}],
+                "confidence": "exact",
+            }],
+            "records": [],
+            "overflow": [],
+        }
+        from auditkit.contracts.errors import ValidationRejected
+
+        with self.assertRaises(ValidationRejected):
+            self.app.submit(run_id, recon_claim["attempt_id"], wrong_res, run_dir=run_dir)
+
+        # 2. Submitting valid recon with BOTH a guard record and a candidate must enqueue verify!
+        good_res = dict(
+            wrong_res,
+            kind="recon",
+            cards_cited=["py-01"],
+            records=[
+                {
+                    "guard_id": "g-1",
+                    "status": "unknown",
+                    "mechanism": "no auth middleware",
+                    "anchors": [{"path": "app.py", "line": 1}],
+                    "applicability": "global",
+                    "exceptions": [],
+                },
+                {
+                    "candidate_id": "C-RECON-1",
+                    "issue": "CWE-502",
+                    "source": {
+                        "path": "app.py",
+                        "line": 3,
+                        "symbol": "raw_bytes",
+                        "kind": "http_param",
+                        "control": "untrusted",
+                    },
+                    "sink": {
+                        "path": "app.py",
+                        "line": 4,
+                        "symbol": "pickle.loads",
+                        "kind": "deser",
+                        "effect": "code_execution",
+                    },
+                    "steps": [
+                        {"path": "app.py", "line": 3, "role": "source", "note": "entry"},
+                        {"path": "app.py", "line": 4, "role": "sink", "note": "pickle.loads"},
+                    ],
+                    "guard_analysis": "No auth or signature check before pickle.loads",
+                    "impact_claim": "Arbitrary code execution",
+                    "open_questions": ["Verify raw_bytes reachability"],
+                    "provenance": {"hunt_tasks": [recon_claim["task_id"]]},
+                },
+            ],
+        )
+        self.app.submit(run_id, recon_claim["attempt_id"], good_res, run_dir=run_dir)
+        with get_db_connection(run_dir / "events.db") as conn:
+            vrows = conn.execute(
+                "SELECT task_id, spec_json FROM tasks WHERE run_id = ? AND kind = 'verify'",
+                (run_id,),
+            ).fetchall()
+            self.assertGreaterEqual(len(vrows), 1)
+            # Claiming verify packet exposes precomputed fingerprint metadata & top-level cards_cited contract.
+            v_claims = self.app.next_batch(run_id, 1, run_dir=run_dir)
+            self.assertEqual(v_claims[0]["kind"], "verify")
+            vpkt = json.loads((run_dir / v_claims[0]["packet_ref"]).read_text(encoding="utf-8"))
+            self.assertIn("verify_precomputed_metadata", vpkt["prompt_text"])
+            self.assertIn("cards_cited", vpkt["output_contract"])
+
+    def test_next_auto_reclaims_expired_and_reports_budget_exhausted_stop_reason(self):
+        target = self.tmp / "src_next_auto"
+        run_dir = self.tmp / "run_next_auto"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        # Omitted budgets -> prepare auto-sizes b1_default >= dispatch + recon.
+        cfg_auto = {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(run_dir),
+            "report_language": "en",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*.py"], "exclude": []},
+            "safety_acceptance": _make_config(target, run_dir)["safety_acceptance"],
+        }
+        prep = self.app.prepare(str(target), str(run_dir), cfg_auto)
+        run_id = prep["run_id"]
+        self.app.run(run_dir, run_id=run_id, host="session")
+
+        with get_db_connection(run_dir / "events.db") as conn:
+            t_total = conn.execute(
+                "SELECT count(*) FROM tasks WHERE run_id = ? AND bucket_id = 'bucket_1_hunt'",
+                (run_id,),
+            ).fetchone()[0]
+            b1_lim = conn.execute(
+                "SELECT limit_val FROM budget_dimensions WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
+                (run_id,),
+            ).fetchone()[0]
+            self.assertGreater(b1_lim, t_total)
+
+        # Claim 1 task with already-expired lease -> next_batch auto-reclaims in active state!
+        c1 = self.app.next_batch(run_id, 1, run_dir=run_dir, lease_seconds=0)
+        self.assertEqual(len(c1), 1)
+        with get_db_connection(run_dir / "events.db") as conn:
+            conn.execute(
+                "UPDATE attempts SET expires_at = '2020-01-01T00:00:00+00:00' WHERE attempt_id = ?",
+                (c1[0]["attempt_id"],),
+            )
+            conn.commit()
+        c2 = self.app.next_batch(run_id, 5, run_dir=run_dir)
+        self.assertTrue(any(c["task_id"] == c1[0]["task_id"] for c in c2))
+
+        # Exhaust bucket_1_hunt deliberately and verify CLI `next` reports stop_reason='budget_exhausted'.
+        with get_db_connection(run_dir / "events.db") as conn:
+            conn.execute(
+                "UPDATE attempts SET status = 'expired' WHERE attempt_id IN (SELECT attempt_id FROM attempts)"
+            )
+            conn.execute("UPDATE tasks SET state = 'pending' WHERE run_id = ?", (run_id,))
+            conn.execute(
+                "UPDATE budget_dimensions SET reserved = limit_val WHERE run_id = ? AND dimension = 'bucket_1_hunt'",
+                (run_id,),
+            )
+            conn.commit()
+        proc = _run_cli(["next", "--format", "json", "--run-dir", str(run_dir), "--batch", "2"])
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        val = json.loads(proc.stdout)["value"]
+        self.assertEqual(val["claims"], [])
+        self.assertEqual(val["stop_reason"], "budget_exhausted")
+        self.assertGreater(val["remaining_pending"], 0)
+        self.assertIn("bucket_1_hunt", val["budget_exhausted_buckets"])
+
+    def test_security_issues_lessons_populated_and_consolidate_runs(self):
+        import hashlib
+
+        target = self.tmp / "src_cons"
+        r1 = self.tmp / "run_c1"
+        r2 = self.tmp / "run_c2"
+        out_cons = self.tmp / "consolidated_out"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        file_sha = hashlib.sha256(VULN_PY.encode("utf-8")).hexdigest()
+
+        for rdir in (r1, r2):
+            prep = self.app.prepare(str(target), str(rdir), _make_config(target, rdir))
+            run_id = prep["run_id"]
+            self.app.run(rdir, run_id=run_id, host="session")
+            finding = {
+                "schema_version": "2.1",
+                "finding_id": f"F-CONS-{rdir.name}",
+                "candidate_refs": ["C-1"],
+                "fingerprint": {
+                    "algo": "sha256",
+                    "digest": file_sha,
+                    "issue_id": "CWE-502",
+                    "normalized_sink_path": "app.py",
+                    "normalized_sink_symbol": "pickle.loads",
+                    "source_kind": "http_param",
+                },
+                "verdict": "confirmed",
+                "evidence_level": "E2",
+                "title": "Unsafe pickle deserialization",
+                "issue": "CWE-502",
+                "languages": ["python"],
+                "source": {"path": "app.py", "line": 3, "symbol": "raw_bytes", "kind": "http_param"},
+                "sink": {"path": "app.py", "line": 4, "symbol": "pickle.loads", "kind": "deser"},
+                "steps": [
+                    {"path": "app.py", "line": 3, "role": "source", "note": "raw user input"},
+                    {"path": "app.py", "line": 4, "role": "sink", "note": "pickle.loads(raw_bytes)"},
+                ],
+                "remediation": {"summary": "Replace pickle with json.loads on strict schema."},
+                "anchors": [
+                    {
+                        "snapshot_id": prep["snapshot_id"],
+                        "path": "app.py",
+                        "line_start": 4,
+                        "line_end": 4,
+                        "file_sha256": file_sha,
+                        "symbol": "pickle.loads",
+                    }
+                ],
+                "rating": {
+                    "schema_version": "2.1",
+                    "impact": 4,
+                    "exploitability": 4,
+                    "factor_reasons": {"impact_why": "RCE", "exploitability_why": "direct input"},
+                    "calculated_severity": "Critical",
+                    "final_severity": "Critical",
+                    "calculated_urgency": "P0",
+                    "final_urgency": "P0",
+                },
+                "provenance": {"hunt_tasks": ["H-1"], "verify_tasks": ["V-1"], "verify_attempt_id": "att-v1"},
+            }
+            self.app.finalize(run_id, rdir, findings=[finding])
+
+        sec_single = (r1 / "report" / "SECURITY-ISSUES.md").read_text(encoding="utf-8")
+        self.assertIn("F-CONS-run_c1", sec_single)
+        self.assertIn("Replace pickle with json.loads", sec_single)
+        rep_single = (r1 / "report" / "REPORT.md").read_text(encoding="utf-8")
+        self.assertIn("Replace pickle with json.loads", rep_single)
+        lessons_single = (r1 / "report" / "lessons.md").read_text(encoding="utf-8")
+        self.assertNotIn("**: \n", lessons_single)
+        self.assertIn("[telemetry]", lessons_single)
+
+        proc = _run_cli([
+            "report", "--format", "json",
+            "--run-dir", str(r1),
+            "--merge-runs", str(r2),
+            "--out-dir", str(out_cons),
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        val = json.loads(proc.stdout)["value"]
+        self.assertEqual(val["runs_consolidated"], 2)
+        self.assertEqual(val["total_findings_dedup"], 1)
+        self.assertTrue((out_cons / "FINAL-SECURITY-ISSUES.md").is_file())
+        self.assertTrue((out_cons / "FINAL-LESSONS.md").is_file())
+
+    def test_packet_output_contracts_match_authoritative_schemas(self):
+        from auditkit.analysis.packets import ROLE_OUTPUT_CONTRACTS, _WORKER_ENVELOPE_CONTRACT
+        from auditkit.contracts.semantic_validator import ALLOWED_BLOCKERS, CLOSED_VERDICT_LEVEL_MATRIX
+
+        finding_schema = load_schema("finding")
+        wr_schema = load_schema("worker_result")
+        schema_blockers = tuple(finding_schema["properties"]["blockers"]["items"]["enum"])
+        self.assertEqual(schema_blockers, ALLOWED_BLOCKERS)
+        for blocker in ALLOWED_BLOCKERS:
+            self.assertIn(blocker, ROLE_OUTPUT_CONTRACTS["verify"])
+        for stale in ("unverified_sanitizer", "indirect_dispatch"):
+            self.assertNotIn(stale, ROLE_OUTPUT_CONTRACTS["verify"])
+        for verdict in CLOSED_VERDICT_LEVEL_MATRIX:
+            self.assertIn(verdict, ROLE_OUTPUT_CONTRACTS["verify"])
+        for req_key in wr_schema["required"]:
+            self.assertIn(req_key, _WORKER_ENVELOPE_CONTRACT)
+        for kind_val in wr_schema["properties"]["kind"]["enum"]:
+            self.assertIn(kind_val, _WORKER_ENVELOPE_CONTRACT)
+        for disp in wr_schema["$defs"]["signal_disposition"]["properties"]["disposition"]["enum"]:
+            self.assertIn(disp, ROLE_OUTPUT_CONTRACTS["triage"])
+        for c_stat in wr_schema["$defs"]["connection"]["properties"]["status"]["enum"]:
+            self.assertIn(c_stat, ROLE_OUTPUT_CONTRACTS["connect"])
+        self.assertNotIn("incompatible", ROLE_OUTPUT_CONTRACTS["connect"])
+        self.assertNotIn("synthesized_candidate", ROLE_OUTPUT_CONTRACTS["connect"])
+        self.assertNotIn("record_type:", ROLE_OUTPUT_CONTRACTS["hunt"])
+
+    def test_next_stop_reason_all_branches_and_multifile_recon_budget(self):
+        target = self.tmp / "src_recon_multi"
+        run_dir = self.tmp / "run_recon_multi"
+        target.mkdir()
+        filler = "# padding comment line for synthetic unit sizing\n"
+        for i in range(4):
+            (target / f"mod_{i}.py").write_text(VULN_PY + filler * 18, encoding="utf-8")
+        cfg = {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(run_dir),
+            "report_language": "en",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*.py"], "exclude": []},
+            "packet_continuation_budget_chars": 512,
+            "safety_acceptance": _make_config(target, run_dir)["safety_acceptance"],
+        }
+        prep = self.app.prepare(str(target), str(run_dir), cfg)
+        run_id = prep["run_id"]
+        self.app.run(run_dir, run_id=run_id, host="session")
+
+        # Draining the entire run with no explicit budgets succeeds without budget_exhausted.
+        in_flight = []
+        p_claims = _run_cli(["next", "--format", "json", "--run-dir", str(run_dir), "--batch", "20"])
+        self.assertEqual(p_claims.returncode, 0, p_claims.stderr or p_claims.stdout)
+        v1 = json.loads(p_claims.stdout)["value"]
+        self.assertEqual(v1["stop_reason"], "claims_dispatched")
+        in_flight.extend(v1["claims"])
+
+        # Drain any remaining pending tasks until waiting_in_flight or empty
+        while True:
+            pn = _run_cli(["next", "--format", "json", "--run-dir", str(run_dir), "--batch", "20"])
+            self.assertEqual(pn.returncode, 0, pn.stderr or pn.stdout)
+            vn = json.loads(pn.stdout)["value"]
+            if not vn["claims"]:
+                self.assertEqual(vn["stop_reason"], "waiting_in_flight")
+                self.assertGreater(vn["in_flight"], 0)
+                break
+            self.assertEqual(vn["stop_reason"], "claims_dispatched")
+            in_flight.extend(vn["claims"])
+
+        for c in in_flight:
+            self.app.submit(
+                run_id,
+                c["attempt_id"],
+                {
+                    "schema_version": "2.1",
+                    "task_id": c["task_id"],
+                    "attempt_id": c["attempt_id"],
+                    "kind": c["kind"],
+                    "coverage": [],
+                    "records": [],
+                    "overflow": [],
+                },
+                run_dir=run_dir,
+            )
+
+        p_done = _run_cli(["next", "--format", "json", "--run-dir", str(run_dir), "--batch", "5"])
+        self.assertEqual(p_done.returncode, 0, p_done.stderr or p_done.stdout)
+        vd = json.loads(p_done.stdout)["value"]
+        self.assertEqual(vd["claims"], [])
+        self.assertEqual(vd["stop_reason"], "queue_drained")
+        self.assertEqual(vd["remaining_pending"], 0)
+        self.assertEqual(vd["in_flight"], 0)
+
+    def test_consolidate_handles_mixed_lesson_tables_and_token_dict(self):
+        from auditkit.reporting.consolidate import consolidate_runs
+
+        p1 = self.tmp / "cons_part1"
+        out_dir = self.tmp / "cons_merged"
+        (p1 / "report").mkdir(parents=True)
+        (p1 / "skill-review").mkdir(parents=True)
+        (p1 / "run.json").write_text(json.dumps({"run_id": "run-m1", "snapshot_id": "snp-m1"}), encoding="utf-8")
+        (p1 / "report" / "findings.json").write_text("[]", encoding="utf-8")
+        (p1 / "skill-review" / "portable.json").write_text(
+            json.dumps({
+                "metrics": {"token_total": {"reason": "no token telemetry", "value": None}},
+                "coverage": {"context_coverage_ratio": 0.95, "cards_cited_distinct": 0},
+            }),
+            encoding="utf-8",
+        )
+        (p1 / "report" / "lessons.md").write_text(
+            "# Lessons\n\n## 二、自审摘要\n\n- **[medium] cost**: \n- **[error]** schema reject observed\n\n"
+            "## 三、已确认修改记录\n\n| # | 轮次 | 现象 | 根因 | 修复 | 回归测试 | 状态 |\n|---|---|---|---|---|---|---|\n"
+            "| `L-01` | R1 | dropped recon cand | hunt-only path | shared helper | test_x | done |\n\n"
+            "## 四、开放问题\n\n| # | 证据 | 影响 | 建议修复方向 | 状态 |\n|---|---|---|---|---|\n"
+            "| `AUTO-01` | `events.db attempt_failed` (2 次) | rejected | fix contract | 自动记录 |\n",
+            encoding="utf-8",
+        )
+        res = consolidate_runs([p1], output_dir=out_dir)
+        les_md = res["consolidated_lessons_md"]
+        self.assertIn("null (no token telemetry)", les_md)
+        self.assertNotIn("{'reason':", les_md)
+        self.assertNotIn("**[medium] cost**:", les_md)
+        self.assertIn("`L-01` | `cons_part1` | dropped recon cand | hunt-only path | shared helper", les_md)
+        self.assertIn("`AUTO-01` | `cons_part1` | `events.db attempt_failed` (2 次) | rejected | fix contract", les_md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -217,6 +217,15 @@ class HuntResultParser:
                 kind = "candidate"
             else:
                 kind = rec.get("record_type") or rec.get("kind")
+                if (
+                    kind is None
+                    and "guard_id" in rec
+                    and not any(k in rec for k in ("candidate_id", "frontier_id", "probe_id"))
+                ):
+                    # Recon submissions mix guard baseline objects (`guard_id`, `status`,
+                    # `mechanism`) with optional candidates/half-chains; do not misroute
+                    # pure guard records into candidates.
+                    continue
                 if not isinstance(kind, str) or kind not in _KNOWN_KINDS:
                     # Infer from keys. A record carrying only one endpoint of
                     # the chain is a half-chain: sink-without-source is a

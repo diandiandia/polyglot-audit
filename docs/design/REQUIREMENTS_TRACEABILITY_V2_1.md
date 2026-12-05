@@ -58,9 +58,9 @@
 | `SDR21-031` | §3.3 三/4 | `SWR21-021` | — | ANA / `analysis.prover` | L1, L3 |
 | `SDR21-032` | §3.3 二 | `SWR21-022` | — | KNW / `knowledge.catalog` | L1, L4 |
 | `SDR21-033` | §3.3 二 | `SWR21-022` | — | KNW / `knowledge.admission` | L1 |
-| `SDR21-034` | §3.4 二/3 | `SWR21-022` | `SWR21-024` | KNW / `knowledge.admission`、lessons 模板 | L1, L3 |
+| `SDR21-034` | §3.4 二/3 | `SWR21-022` | `SWR21-024` | KNW / `knowledge.admission`、`app.s6_metrics`、lessons 模板 | L1, L3 |
 | `SDR21-035` | §3.4 四 | `SWR21-023` | — | RPT / `reporting.coverage` | L1, L4 |
-| `SDR21-036` | §3.4 五/1 | `SWR21-024` | — | RPT / `reporting.generator`、`app.service` | L1, L2 |
+| `SDR21-036` | §3.4 五/1 | `SWR21-024` | — | RPT / `reporting.generator`、`reporting.consolidate`、`app.s6_metrics`、`app.service` | L1, L2 |
 | `SDR21-037` | §3.1 三 | `SWR21-023` | — | RPT / `reporting.secret_masker` | L1, L3 |
 | `SDR21-038` | §1.4 二 | `SWR21-024` | — | RPT / `reporting.self_review`、`reporting.cost` | L1, L4 |
 | `SDR21-039` | §4.3 二/1 | `SWR21-025` | — | QAV / `tests/contracts`、`tests/ledger`、`tests/cli`、`tests/swr` | L1 |

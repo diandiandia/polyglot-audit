@@ -124,7 +124,6 @@ from auditkit.analysis.dedup import (
 from auditkit.analysis.guards import VALID_GUARD_STATUSES, GuardManager, GuardRecord
 from auditkit.analysis.hunter import HuntResultParser
 from auditkit.analysis.packets import PacketBuilder, FIXED_PROMPT_TOKEN_ESTIMATE
-from auditkit.analysis.prover import ProveRunner
 from auditkit.analysis.rating import RatingEngine
 from auditkit.analysis.triage import StrongSignalTriage
 from auditkit.analysis.verifier import (
@@ -147,7 +146,6 @@ from auditkit.contracts.errors import (
     LedgerCorruptError,
     LockHeldError,
     PathEscapeError,
-    SandboxUnavailableError,
     SnapshotDriftError,
     StaleAttemptError,
     StateError,
@@ -203,7 +201,6 @@ from auditkit.reporting.cost import CostTracker
 from auditkit.reporting.coverage import CoverageCalculator
 from auditkit.reporting.generator import ReportGenerator
 from auditkit.reporting.secret_masker import SecretMasker, mask_secrets
-from auditkit.reporting.self_review import SelfReview
 from auditkit.snapshot.collector import Collector, SnapshotCollector
 from auditkit.snapshot.manifest import SnapshotManifest, compute_root_hash
 from auditkit.snapshot.paths import validate_three_roots
@@ -410,6 +407,7 @@ class AuditService:
         self._task_spec_validator: Optional[SchemaValidator] = None
         self._run_config_validator: Optional[SchemaValidator] = None
         self._run_state_validator: Optional[SchemaValidator] = None
+        self._manifest_lang_cache: Dict[str, Dict[str, str]] = {}
 
     @staticmethod
     def _record_gap(
@@ -727,6 +725,27 @@ class AuditService:
                 units = list(plan_out["units"])
                 dispatch_units = [u for u in units if u.get("disposition", "deep_audit") != "inventory_only"]
                 plan_denoms = dict(plan_out["denominators"])
+                recon_unit = self._build_recon_unit(units, snapshot_id)
+                est_recon_chars = 0
+                mf_widths = {
+                    str(f.get("path") or ""): (int(f.get("size_bytes") or 0), max(1, int(f.get("lines") or 1)))
+                    for f in (manifest.files or [])
+                    if isinstance(f, dict) and f.get("path")
+                }
+                for rr in recon_unit.get("ranges") or []:
+                    if not isinstance(rr, dict):
+                        continue
+                    rpath = str(rr.get("path") or "")
+                    rs = int(rr.get("line_start", 1) or 1)
+                    re_ = int(rr.get("line_end", rs) or rs)
+                    nb, nl = mf_widths.get(rpath, (0, 0))
+                    per_line = (max(1, nb // nl) if nb else self._CONTINUATION_DEFAULT_CHARS_PER_LINE) + 8
+                    est_recon_chars += max(1, re_ - rs + 1) * per_line
+                cont_budget_chars = max(
+                    512,
+                    int(cfg.get("packet_continuation_budget_chars", self.PACKET_CONTINUATION_BUDGET_CHARS)),
+                )
+                est_recon_tasks = 1 + max(0, math.ceil(est_recon_chars / cont_budget_chars))
 
                 skill_version = self._read_skill_version()
                 knowledge_version = "2.1.0"
@@ -755,7 +774,8 @@ class AuditService:
                     snapshot_gaps.append(dict(g, source="signal_scan"))
 
                 budgets_cfg = dict(cfg.get("budgets") or {})
-                b1_default = max(1, len(dispatch_units)) + 1
+                b1_margin = max(2, math.ceil(0.25 * max(1, len(dispatch_units))))
+                b1_default = max(1, len(dispatch_units) + est_recon_tasks + b1_margin)
                 b1_limit = int(budgets_cfg.get("bucket_1_hunt", b1_default))
                 verify_ratio = float(budgets_cfg.get("verify_ratio", 1.0))
                 b2_default = max(1, math.ceil(b1_limit * verify_ratio)) if units else 0
@@ -898,7 +918,6 @@ class AuditService:
                         priority=_hunt_dispatch_priority(u),
                     )
 
-                recon_unit = self._build_recon_unit(units, snapshot_id)
                 catalog = knowledge_catalog
                 recon_primary_index, recon_base_index = catalog.get_applicable_indices(
                     recon_unit.get("language", "unknown"), is_jvm=platform_is_jvm
@@ -1187,6 +1206,9 @@ class AuditService:
                         f"Cannot claim tasks for run '{eff_run_id}' in state '{run_state}' (must be 'active')"
                     )
                 queue = TaskQueue(conn)
+                # Auto-reclaim expired in-session leases so stalled/timed-out batches
+                # never block full-repo continuation in `active` state (L-05).
+                queue.reclaim_expired_attempts(eff_run_id)
                 claims = queue.next_batch(
                     eff_run_id,
                     limit=int(n),
@@ -1315,14 +1337,49 @@ class AuditService:
         file_contents = self._read_packet_files(run_path, unit)
         guard_summary = self._load_guard_summary(conn, run_id)
 
+        def _effective_unit_language(u: Dict[str, Any]) -> str:
+            u_lang = str((u or {}).get("language") or "").strip().lower()
+            if u_lang and u_lang not in ("unknown", "mixed"):
+                return u_lang
+            cache_key = os.path.realpath(run_path)
+            by_path = self._manifest_lang_cache.get(cache_key)
+            if by_path is None:
+                by_path = {}
+                try:
+                    manifest_obj = json.loads((Path(run_path) / "snapshot" / "manifest.json").read_text(encoding="utf-8"))
+                    by_path = {
+                        str(f.get("path") or ""): str(f.get("language") or "").strip().lower()
+                        for f in (manifest_obj.get("files") or [])
+                        if isinstance(f, dict)
+                    }
+                    self._manifest_lang_cache[cache_key] = by_path
+                except (OSError, ValueError):
+                    pass
+            counts: Dict[str, int] = {}
+            for r in (u or {}).get("ranges") or []:
+                if isinstance(r, dict) and r.get("path"):
+                    fl = by_path.get(str(r["path"]), "")
+                    if fl and fl != "unknown":
+                        counts[fl] = counts.get(fl, 0) + 1
+            if counts:
+                return max(sorted(counts), key=lambda k: counts[k])
+            return u_lang or "unknown"
+
         if kind == "recon":
+            recon_lang_idx = spec.get("language_index")
+            recon_base_idx = spec.get("base_language_index")
+            if not recon_lang_idx:
+                recon_lang_idx, recon_base_idx = catalog.get_applicable_indices(
+                    _effective_unit_language(unit),
+                    is_jvm=self._snapshot_platform_is_jvm(run_path),
+                )
             packet, _digest, overflow = builder.build_recon_packet(
                 snapshot_id,
                 unit,
                 file_contents,
                 guard_summary=guard_summary,
-                language_index=spec.get("language_index"),
-                base_language_index=spec.get("base_language_index"),
+                language_index=recon_lang_idx,
+                base_language_index=recon_base_idx,
             )
         elif kind == "verify":
             # SDR21-029①: the verify packet MUST carry the complete structure
@@ -1358,14 +1415,59 @@ class AuditService:
                     "packet cannot be rendered without the structure under review (SDR21-029)",
                     details={"task_id": task_id, "input_keys": sorted(verify_input.keys())},
                 )
+            if isinstance(candidate, dict) and candidate:
+                try:
+                    from auditkit.contracts.semantic_validator import compute_finding_fingerprint
+                    c_issue = str(candidate.get("issue_id") or candidate.get("issue") or "")
+                    c_src = candidate.get("source") if isinstance(candidate.get("source"), dict) else {}
+                    c_snk = candidate.get("sink") if isinstance(candidate.get("sink"), dict) else {}
+                    c_snk_path = str(c_snk.get("path") or c_snk.get("file") or "")
+                    c_snk_sym = str(c_snk.get("symbol") or "")
+                    c_src_kind = str(candidate.get("source_kind") or c_src.get("kind") or "")
+                    c_dig = compute_finding_fingerprint(c_issue, c_snk_path, c_snk_sym, c_src_kind)
+                    anchors_meta = self._normalize_counter_evidence_anchors(
+                        run_path,
+                        [{"path": c_snk_path, "line": c_snk.get("line", 1), "symbol": c_snk_sym}] if c_snk_path else [],
+                    )
+                    derived.setdefault(
+                        "verify_precomputed_metadata",
+                        {
+                            "snapshot_id": snapshot_id,
+                            "fingerprint": {
+                                "algo": "sha256",
+                                "digest": c_dig,
+                                "issue_id": c_issue,
+                                "normalized_sink_path": c_snk_path,
+                                "normalized_sink_symbol": " ".join(c_snk_sym.split()),
+                                "source_kind": c_src_kind,
+                            },
+                            "sink_anchor_base": anchors_meta[0] if anchors_meta else {},
+                        },
+                    )
+                except (ImportError, KeyError, TypeError, ValueError):
+                    pass
+            verify_lang_idx = spec.get("language_index")
+            verify_base_idx = spec.get("base_language_index")
+            if not verify_lang_idx:
+                v_lang = _effective_unit_language(unit)
+                if v_lang == "unknown" and isinstance(finding, dict) and finding.get("languages"):
+                    v_lang = str((finding.get("languages") or ["unknown"])[0]).lower()
+                verify_lang_idx, verify_base_idx = catalog.get_applicable_indices(
+                    v_lang,
+                    is_jvm=self._snapshot_platform_is_jvm(run_path),
+                )
             packet = builder.render_verify({
                 "snapshot_id": snapshot_id,
                 "unit": unit,
                 "file_contents": file_contents,
                 "guard_summary": guard_summary,
-                "language_index": spec.get("language_index"),
-                "base_language_index": spec.get("base_language_index"),
+                "language_index": verify_lang_idx,
+                "base_language_index": verify_base_idx,
                 "candidate": candidate if isinstance(candidate, dict) and candidate else {},
+                "finding": finding if isinstance(finding, dict) and finding else {},
+                "second_opinion": bool(spec.get("second_opinion")),
+                "second_opinion_strategy": spec.get("second_opinion_strategy"),
+                "second_opinion_contract": spec.get("output_contract") if spec.get("second_opinion") else None,
                 "derived_context": derived,
             })
             overflow = packet.get("overflow")
@@ -1389,7 +1491,7 @@ class AuditService:
             overflow = packet.get("overflow")
         else:
             primary_index, base_index = catalog.get_applicable_indices(
-                unit.get("language", "unknown"),
+                _effective_unit_language(unit),
                 is_jvm=self._snapshot_platform_is_jvm(run_path),
             )
             falsification = spec.get("falsification")
@@ -2293,6 +2395,9 @@ class AuditService:
 
         if kind == "recon":
             self._on_recon_result(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
+            # L-01 / O-01: share candidate & half-chain ingestion across recon and hunt
+            # so recon-discovered vulnerabilities enter deduplication and Verify.
+            self._ingest_candidate_records(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
         elif kind == "hunt":
             # SWR21-018: handle S2 skipped_ranges (<=1 continuation) & unexamined_categories
             skipped_list = [r for r in (worker_result.get("skipped_ranges") or []) if isinstance(r, dict)]
@@ -2419,72 +2524,8 @@ class AuditService:
                         )
                         break
 
-            candidates, frontiers, probes, parser_overflows = HuntResultParser().parse_worker_payload(
-                worker_result, claim["task_id"]
-            )
-            for ov in parser_overflows:
-                self._record_gap(
-                    store,
-                    run_id,
-                    "hunter_overflow",
-                    str(ov.get("reason", "parser_overflow")),
-                    in_tx=in_tx,
-                    task_id=claim["task_id"],
-                    attempt_id=claim["attempt_id"],
-                    dimension=ov.get("dimension", "unknown"),
-                    estimated_count=ov.get("estimated_count", 0),
-                )
-            for fr in frontiers:
-                fid = str(fr.get("frontier_id") or "")
-                store.append_event(
-                    run_id,
-                    HALF_CHAIN_RECORDED_EVENT,
-                    {
-                        "half_chain_kind": "frontier",
-                        "record_id": fid,
-                        "task_id": claim["task_id"],
-                        "attempt_id": claim["attempt_id"],
-                        "record": fr,
-                    },
-                    in_tx=in_tx,
-                )
-            for pr in probes:
-                pid = str(pr.get("probe_id") or "")
-                store.append_event(
-                    run_id,
-                    HALF_CHAIN_RECORDED_EVENT,
-                    {
-                        "half_chain_kind": "sink_probe",
-                        "record_id": pid,
-                        "task_id": claim["task_id"],
-                        "attempt_id": claim["attempt_id"],
-                        "record": pr,
-                    },
-                    in_tx=in_tx,
-                )
-            # DSR-063: duplicate candidates are reconciled before any verify
-            # work is dispatched; only deduplicated representatives continue.
-            candidates = self._deduplicate_candidates(conn, run_id, candidates, store, in_tx=in_tx)
-            self._enqueue_verify_tasks(conn, run_id, candidates, claim["task_id"], in_tx=in_tx)
-            # Cross-task connection (SR-005/DSR-026): aggregate this run's
-            # half-chains from the event ledger (history + this submission)
-            # before evaluating pairings, so a frontier reported by task A can
-            # pair with a probe reported by task B at B's submission time.
-            pending = self._gather_pending_half_chains(conn, run_id)
-            if (frontiers or probes) and pending["frontiers"] and pending["probes"]:
-                result = self._run_connector(
-                    conn, run_path, run_id, claim,
-                    [e["record"] for e in pending["frontiers"]],
-                    [e["record"] for e in pending["probes"]],
-                    store,
-                    in_tx=in_tx,
-                )
-            else:
-                result = {"connections": []}
-            self._record_unpaired_half_chains(
-                run_id, pending, result, store,
-                in_tx=in_tx,
-                exclude_ids=set(result.get("placed_half_chain_ids") or []),
+            self._ingest_candidate_records(
+                conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx
             )
         elif kind == "verify":
             spec = self._task_spec(conn, claim)
@@ -2492,6 +2533,82 @@ class AuditService:
                 self._adjudicate_second_opinion(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
             else:
                 self._store_verified_findings(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
+
+    def _ingest_candidate_records(
+        self,
+        conn: Any,
+        run_path: Path,
+        run_id: str,
+        claim: Dict[str, Any],
+        worker_result: Dict[str, Any],
+        store: EventStore,
+        *,
+        in_tx: bool = False,
+    ) -> None:
+        """Extract candidates & half-chains from a submission, deduplicate, and enqueue Verify/Connect."""
+        candidates, frontiers, probes, parser_overflows = HuntResultParser().parse_worker_payload(
+            worker_result, claim["task_id"]
+        )
+        for ov in parser_overflows:
+            self._record_gap(
+                store,
+                run_id,
+                "hunter_overflow",
+                str(ov.get("reason", "parser_overflow")),
+                in_tx=in_tx,
+                task_id=claim["task_id"],
+                attempt_id=claim["attempt_id"],
+                dimension=ov.get("dimension", "unknown"),
+                estimated_count=ov.get("estimated_count", 0),
+            )
+        for fr in frontiers:
+            fid = str(fr.get("frontier_id") or "")
+            store.append_event(
+                run_id,
+                HALF_CHAIN_RECORDED_EVENT,
+                {
+                    "half_chain_kind": "frontier",
+                    "record_id": fid,
+                    "task_id": claim["task_id"],
+                    "attempt_id": claim["attempt_id"],
+                    "record": fr,
+                },
+                in_tx=in_tx,
+            )
+        for pr in probes:
+            pid = str(pr.get("probe_id") or "")
+            store.append_event(
+                run_id,
+                HALF_CHAIN_RECORDED_EVENT,
+                {
+                    "half_chain_kind": "sink_probe",
+                    "record_id": pid,
+                    "task_id": claim["task_id"],
+                    "attempt_id": claim["attempt_id"],
+                    "record": pr,
+                },
+                in_tx=in_tx,
+            )
+        # DSR-063: duplicate candidates are reconciled before any verify
+        # work is dispatched; only deduplicated representatives continue.
+        candidates = self._deduplicate_candidates(conn, run_id, candidates, store, in_tx=in_tx)
+        self._enqueue_verify_tasks(conn, run_id, candidates, claim["task_id"], in_tx=in_tx)
+        pending = self._gather_pending_half_chains(conn, run_id)
+        if (frontiers or probes) and pending["frontiers"] and pending["probes"]:
+            result = self._run_connector(
+                conn, run_path, run_id, claim,
+                [e["record"] for e in pending["frontiers"]],
+                [e["record"] for e in pending["probes"]],
+                store,
+                in_tx=in_tx,
+            )
+        else:
+            result = {"connections": []}
+        self._record_unpaired_half_chains(
+            run_id, pending, result, store,
+            in_tx=in_tx,
+            exclude_ids=set(result.get("placed_half_chain_ids") or []),
+        )
 
     @staticmethod
     def _match_connect_attachments(
@@ -3860,14 +3977,6 @@ class AuditService:
     def _collect_final_candidates(self, conn: Any, run_id: str) -> List[Dict[str, Any]]:
         return dossier_ops.collect_final_candidates(conn, run_id)
 
-    @staticmethod
-    def _event_mentions_finding(event: Dict[str, Any], finding_id: str) -> bool:
-        return dossier_ops.event_mentions_finding(event, finding_id)
-
-    @staticmethod
-    def _safe_dossier_dir_name(finding_id: str, used: Dict[str, str]) -> str:
-        return dossier_ops.safe_dossier_dir_name(finding_id, used)
-
     def _load_run_findings(self, run_path: Path) -> Dict[str, Dict[str, Any]]:
         return dossier_ops.load_run_findings(run_path)
 
@@ -4203,13 +4312,15 @@ class AuditService:
                 "state": "active",
                 "mode": "session",
                 "message": (
-                    "Run activated. The dispatch loop is driven by this host "
-                    "session via `audit next` and `audit submit`."
+                    "Run activated for full-scope session audit. Do NOT stop after one batch: "
+                    "loop `audit next` -> worker -> `audit submit` until `stop_reason == \"queue_drained\"` "
+                    "(`remaining_pending == 0` and `in_flight == 0`); if `stop_reason == \"budget_exhausted\"`, "
+                    "call `audit resume --top-up <bucket>=<N>` before continuing."
                 ),
                 "next_steps": [
                     f"audit next --run-dir {run_dir} --batch N",
                     f"audit submit --run-dir {run_dir} --attempt <ATTEMPT_ID> <RESULT_JSON> [--dry-run]",
-                    f"repeat next/submit until next returns no claims, then audit finalize --run-dir {run_dir}",
+                    f"keep looping while remaining_pending > 0 or in_flight > 0; check audit status --run-dir {run_dir} before audit finalize --run-dir {run_dir}",
                 ],
             }
 
@@ -5951,42 +6062,17 @@ class AuditService:
                 except (OSError, ValueError):
                     capabilities_payload = None
 
-                # --- Build lessons.md before staged report publish (single atomic generation) ---
-                try:
-                    lessons_template = (self.skill_dir / "references" / "lessons-template.md").read_text(encoding="utf-8")
-                except OSError:
-                    lessons_template = "# 运行教训 (Run Lessons)\n"
-                done_units = conn.execute(
-                    "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state = 'done'",
-                    (run_id,),
-                ).fetchone()["cnt"]
-                _skill_ver_row = conn.execute("SELECT skill_version FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-                _skill_ver_str = (_skill_ver_row[0] if _skill_ver_row else None) or "?"
-                meta_rows = (
-                    "| run_id | `{}` |\n"
-                    "| 日期 / 快照 ID / skill 版本 | {} / `{}` / {} |\n"
-                    "| 覆盖率（已审单元 / 分析单元） | {} / {} |"
-                ).format(
+                lessons_filled = s6_metrics.build_lessons_markdown(
+                    self.skill_dir,
+                    conn,
                     run_id,
-                    utc_now_iso(),
-                    manifest_dict.get("snapshot_id", "?"),
-                    _skill_ver_str,
-                    done_units,
-                    plan_dict.get("hunt_units", "?"),
-                )
-                lessons_filled = lessons_template.replace("## 一、运行元信息", "## 一、运行元信息\n\n" + meta_rows, 1)
-                _preview_anoms = SelfReview(run_stats).collect()
-                if _preview_anoms:
-                    review_block = "\n".join(
-                        f"- **[{a.get('severity', 'medium')}] {a.get('category', 'anomaly')}**: {a.get('summary') or a.get('detail', '')}"
-                        for a in _preview_anoms
-                    )
-                else:
-                    review_block = "（本次运行自审未检出异常）"
-                lessons_filled = lessons_filled.replace(
-                    "## 二、自动自审结论（SKILL-REVIEW 摘要）",
-                    "## 二、自动自审结论（SKILL-REVIEW 摘要）\n\n" + review_block,
-                    1,
+                    manifest_dict,
+                    plan_dict,
+                    run_stats,
+                    all_findings,
+                    snapshot_id=manifest_dict.get("snapshot_id", ""),
+                    utc_now_iso_str=utc_now_iso(),
+                    provisional_state=provisional_state,
                 )
 
                 # --- §5.3 two-phase pipeline: STAGE first, gates, THEN publish ---
@@ -6284,8 +6370,16 @@ class AuditService:
         *,
         run_id: Optional[str] = None,
         export: Optional[str] = None,
+        merge_runs: Optional[Sequence[str | Path]] = None,
+        out_dir: Optional[str | Path] = None,
     ) -> Dict[str, Any]:
-        """Lock-free read of latest complete generation report and optional `--export` bundle."""
+        """Lock-free read of latest complete generation report, optional `--export`, or multi-run consolidation."""
+        if merge_runs:
+            from auditkit.reporting.consolidate import consolidate_runs
+
+            all_dirs: List[str | Path] = [run_dir] + list(merge_runs)
+            merged = consolidate_runs(all_dirs, output_dir=out_dir)
+            return merged
         run_path = Path(run_dir)
         report_path = run_path / "report" / "REPORT.md"
         if not report_path.is_file():

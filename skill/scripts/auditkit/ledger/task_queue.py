@@ -735,6 +735,18 @@ class TaskQueue:
 
             # Schema & semantic checks INSIDE rollback safety envelope
             violations = validate(parsed, self._worker_result_schema)
+            expected_kind = str(row["task_kind"])
+            if parsed.get("kind") != expected_kind:
+                violations.append(
+                    Violation(
+                        path="$.kind",
+                        message=(
+                            f"worker_result.kind '{parsed.get('kind')}' != task kind '{expected_kind}' "
+                            f"(submit records matching claimed task kind '{expected_kind}')"
+                        ),
+                        rule_id="task_kind_mismatch",
+                    )
+                )
             if parsed.get("task_id") != task_id:
                 violations.append(
                     Violation(
@@ -760,6 +772,7 @@ class TaskQueue:
                             "manifest": manifest,
                             "current_run_id": run_id,
                             "snapshot_root": snapshot_root,
+                            "expected_kind": expected_kind,
                         },
                     )
                 )

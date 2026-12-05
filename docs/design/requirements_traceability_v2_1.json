@@ -630,7 +630,7 @@
       ],
       "modules": [
         "knowledge.admission",
-        "app.service",
+        "app.s6_metrics",
         "skill/references/lessons-template.md"
       ],
       "layers": [
@@ -664,6 +664,8 @@
       "supporting_swr": [],
       "modules": [
         "reporting.generator",
+        "reporting.consolidate",
+        "app.s6_metrics",
         "app.service"
       ],
       "layers": [

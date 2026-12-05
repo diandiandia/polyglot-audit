@@ -842,7 +842,7 @@ def _check_worker_result(result: Any, ctx: Dict[str, Any], violations: List[Viol
                 violations=violations,
             )
 
-    if result.get("kind") == "verify":
+    if result.get("kind") == "verify" or ctx.get("expected_kind") == "verify":
         for rec_idx, rec in enumerate(result.get("records") or []):
             if isinstance(rec, dict) and "verdict" in rec and "finding_id" in rec:
                 sub_ctx = dict(ctx)
