@@ -111,7 +111,7 @@ sequenceDiagram
 
 ### 1.5 核心假设与外部依赖
 
-1. **宿主能力边界**：假设宿主至少支持“只读文件访问”与某种形式的结构化文本输出；文件写入、命令执行、网络三维中**任一维非 `enforced`（`unknown` 或 `mitigated`）**时，`prepare` 要求 `RunConfig.safety_acceptance.user_approved = true` 的操作者知情确认，否则以 `SafetyApprovalRequiredError` 拒绝建 Run（当前 `prepare` 按保守默认能力卡判定：写入/执行 `mitigated`、网络 `unknown`，因此实际总是需要确认）。
+1. **宿主能力边界**：假设宿主至少支持“只读文件访问”与某种形式的结构化文本输出；文件写入、命令执行、网络三维中**任一维非 `enforced`（`unknown` 或 `mitigated`）**时，`prepare` 要求 `RunConfig.safety_acceptance.user_approved = true` 的操作者知情确认，否则以 `SafetyApprovalRequiredError` 拒绝建 Run（当前 `prepare` 按保守默认能力卡判定：写入/执行 `mitigated`、网络 `unknown`，因此实际总是需要确认）。`safety_acceptance` 中的 `allow_unverified_execution`/`allow_unverified_network`/`allow_unverified_write` 为契约兼容的分维同意元数据，运行时放行闸门统一以 `user_approved = true` 裁决。
 2. **局部文件系统语义**：`events.db` 的事务一致性依赖本地文件系统正常的 POSIX `flock` 与原子 `rename` 语义；网络文件系统（NFS/SMB）明确列为不受支持的运行目录位置。
 3. **冻结期稳定性前提**：系统假设 `S0` 短暂的文件采集复查窗口内底层操作系统或用户未在毫秒内改写并回滚原文件元数据；采集复查发现漂移即中止准备。
 4. **模型侧假设**：Worker 模型能按下发的 `output_contract` 产出可解析 JSON（不合格即拒收重排，不做语义修补）；Hunter 与 Verifier 可能是同一模型，故同源误判靠独立 attempt、强锚点与第二意见缓解而非消除；**系统无法检测宿主实际调度的是否为异构模型**——`heterogeneous` 只是路由指示，单模型环境应配置 `reverse_challenge`；token 用量以宿主上报为准，Worker 自报不计。
@@ -158,7 +158,7 @@ flowchart TB
     end
 
     subgraph L4 ["4. 持久化、契约与信任存储层"]
-        DB["SQLite WAL 单账本 (15 标准事件 + 投影表 + 短/长 flock + control/)"]
+        DB["SQLite WAL 单账本 (16 标准事件 + 投影表 + 短/长 flock + control/)"]
         SCH["8 份顶层权威 JSON Schema (含 x-* 剥离规范) + 3 份 registry"]
         FS["三档敏感卷宗 (<run-dir>: 层 A / 层 B1 / 层 B2) + COW/安全只读快照"]
     end
@@ -241,7 +241,7 @@ flowchart TB
 |---|---|---|---|
 | **层 A：本地原始过程卷宗** | `run.json`、`events.db`、`lock`、`control/`、`snapshot/`、`inventory/`、`plan/`、`recon/`、`tasks/`、`candidates/`、`findings/`、`prove/` | 原样保留代码锚点与调试事实；**除 per-attempt `claim.json`（唯一明文凭证落点，权限 `0600`，见 §3.2 二）外，严禁写入 `claim_token` 或宿主认证凭据；账本与凭证投影仅存 SHA-256 摘要** | 校验工件完整与哈希一致，不做脱敏误杀 |
 | **层 B1：项目交付与本地复盘** | `report/*`（`REPORT.md`、`SECURITY-ISSUES.md`、`findings.json`、`NEEDS-VALIDATION.md`、`COVERAGE.md`/`coverage.csv`、`AUDIT-TRAIL.md`、`COST.md`、`lessons.md`）+ `skill-review/SKILL-REVIEW.md`（以及跨分区 `report --merge-runs` 产出的 `FINAL-SECURITY-ISSUES.md` / `FINAL-LESSONS.md`） | **允许合法保留目标仓库路径、类名与符号**（否则报告失去修复指引价值）；强制遮蔽明文密钥/Token 字面值；`lessons.md`、`FINAL-LESSONS.md` 与 `SKILL-REVIEW.md` 禁止进入跨仓导出 | 仅检验**无未脱敏密钥字面值残留**（不因存在目标文件路径报错） |
-| **层 B2：跨仓可移植导出** | `skill-review/portable.json`（及 `report --export portable`） | 每次结束运行**始终生成并落盘**，内容严格限定为固定枚举、统计数字与“高基数私有名词元过滤 + 通用安全词白名单（保留 `auth`/`sql`/`token` 等）”脱敏后的短标签；**默认禁止自动外传/导入** | 严格校验**完整落盘 ∧ 无秘密 ∧ 无目标私有名 ∧ 无自由文本 ∧ 外传锁闭** |
+| **层 B2：跨仓可移植导出** | `skill-review/portable.json`（及 `report --export portable`） | 每次结束运行**始终生成并落盘**，内容严格限定为固定枚举、统计数字与“高基数私有名词元过滤 + 通用安全词白名单（保留 `auth`/`sql`/`token` 等）”脱敏后的短标签；文件内置 `"export_locked": true` 默认禁止跨仓自动导入（须经受控人工复核解锁），`report --export portable` 仅只读输出该已脱敏 JSON | 严格校验**完整落盘 ∧ 无秘密 ∧ 无目标私有名 ∧ 无自由文本 ∧ `export_locked=true`** |
 
 ---
 
@@ -282,7 +282,7 @@ flowchart TB
 
 > **CLI 变更与实测反例约束**：宿主 CLI 版本升级须重过 `doctor` 探针。已知两条本机实测反例作为 `doctor` 反回归夹具长期保留：① 忽略用户级配置的隔离开关会丢失认证；② 用户级默认权限模式在无头环境可能被拒，必须显式指定 `--permission-mode`。
 
-2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`，原会话有界修复或重排：每个 attempt 至多 2 轮修复，第 3 次拒收即判该 attempt 可重试失败、释放额度并重排任务）。
+2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`。`submit` / `in-session` 模式下每个 attempt 至多允许 2 轮原会话修复，第 3 次拒收即判该 attempt 可重试失败、释放额度并重排任务；`driver` 模式下每次校验拒收直接按 `max_retries` 计次释放额度并重排新 attempt，可选通过 `--resume <session>` 做适配器续接）。
 3. **双流故障分类与温和熔断**：联合解析 `stderr` ∪ `stdout`（认证失败等不可重试，无明确诊断签名的异常退出默认可重试以防误隔离）；限流采取分钟级退避日程并钳制指数上界。触发连续失败熔断时，**调度器将 Run 安全置为 `paused` 并将触达任务重排回队列，绝不级联批量隔离**。
 
 #### 五、 标准 API 面与机制契约注册表
@@ -293,7 +293,7 @@ flowchart TB
 |---|---|---|
 | `guide` | 基于知识库的安全问答（空/过短/无动作词的模糊请求先澄清） | 只读，不创建运行目录 |
 | `doctor` | 探测 Python、静态工具（`registry/probes.json`）、宿主 CLI 与隔离/用量能力 | 只读，不隐式降级 |
-| `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内） | 创建不可变 `run.json` |
+| `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内；可选 `--enable-s4` 或 `RunConfig.enable_s4` 预授权 S4，并同步落 `authorize_s4` 事件） | 创建不可变 `run.json` |
 | `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4） | 单写者调度循环 |
 | `next` | `in-session` 批量领取任务（领取前自动回收已过期孤儿租约，**按桶独立判定**：Hunt 桶 1 触顶不影响桶 2 Verify 照常领取；写不可变 `attempts/<attempt_id>/claim.json`，stdout 不回显 token，并回传 `stop_reason`/`remaining_pending` 区分完成与欠额） | `short` 锁事务回收/领占并置 `in_flight` |
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（严格校验 `worker_result.kind == task.kind` 防止错位消耗，或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；`recon` 与 `hunt` 共享候选提取/Verify 入队；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |

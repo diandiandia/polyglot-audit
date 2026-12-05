@@ -1327,7 +1327,9 @@ class AuditService:
         if unit is None:
             if kind == "verify":
                 unit = self._verify_unit_from_spec(
-                    spec, snapshot_paths=self._snapshot_paths(run_path)
+                    spec,
+                    snapshot_paths=self._snapshot_paths(run_path),
+                    line_counts={p: lc for p, (_b, lc) in self._manifest_widths(run_path).items()},
                 )
             else:
                 raise InvalidInputError(
@@ -1543,7 +1545,16 @@ class AuditService:
         # Coverage wiring (DSR-034 / SDR21-026): only ranges whose source text the packet
         # actually rendered in full are recorded as context_supplied; overflowed tail
         # ranges are covered by their continuation tasks or stay a packet_overflow gap.
+        # Ranges are clamped to the frozen manifest line counts -- never record a
+        # coverage claim past EOF (manifest-bounds truth, SWR-004).
+        widths = self._manifest_widths(run_path)
         for anchor in packet.get("supplied_ranges", unit.get("ranges", [])):
+            lc = widths.get(str(anchor.get("path")), (0, 0))[1]
+            start_line = max(1, int(anchor.get("line_start", 1) or 1))
+            end_line = max(start_line, int(anchor.get("line_end", start_line) or start_line))
+            if lc > 0:
+                start_line = min(start_line, lc)
+                end_line = min(end_line, lc)
             conn.execute(
                 """
                 INSERT INTO coverage_intervals (run_id, snapshot_id, unit_id, path, dimension, start_line, end_line, attempt_id, source, confidence)
@@ -1555,8 +1566,8 @@ class AuditService:
                     unit.get("unit_id", "default"),
                     anchor["path"],
                     "context_supplied",
-                    anchor["line_start"],
-                    anchor["line_end"],
+                    start_line,
+                    end_line,
                     claim["attempt_id"],
                     "packet_builder",
                     "exact",
@@ -1887,12 +1898,17 @@ class AuditService:
         return path
 
     @staticmethod
-    def _verify_unit_from_spec(spec: Dict[str, Any], snapshot_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+    def _verify_unit_from_spec(
+        spec: Dict[str, Any],
+        snapshot_paths: Optional[List[str]] = None,
+        line_counts: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, Any]:
         """Synthesize a packet unit for a verify task from its candidate/finding.
 
         Requirements: SWR-008(验证上下文供给) / DSR-027(解析感知SR-025)
         """
         snapshot_paths = snapshot_paths or []
+        line_counts = line_counts or {}
         payload = (spec.get("input") or {})
         target = payload.get("candidate") or payload.get("finding") or {}
         ranges: List[Dict[str, Any]] = []
@@ -1939,9 +1955,18 @@ class AuditService:
                     else:
                         parsed_ranges.append((1, 1))
                     for start, end in parsed_ranges:
+                        lc = line_counts.get(explicit_path)
+                        # Context windows must stay inside the frozen file:
+                        # candidates may claim lines past EOF (worker miscounts
+                        # near EOF); unclamped windows produced coverage ranges
+                        # the manifest-bounds validator correctly rejects
+                        # (2026-12-05 live run: line_end 49 > line_count 45).
+                        clamped_end = end + window if lc is None else min(end + window, lc)
                         rng = {"path": explicit_path,
                                "line_start": max(1, start - window),
-                               "line_end": end + window}
+                               "line_end": max(max(1, start - window), clamped_end)}
+                        if lc is not None:
+                            rng["line_start"] = min(rng["line_start"], lc)
                         key = (rng["path"], rng["line_start"], rng["line_end"])
                         if key not in seen:
                             seen.add(key)
