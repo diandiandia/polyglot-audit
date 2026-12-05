@@ -293,7 +293,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # 2. doctor
     p_doc = subparsers.add_parser("doctor", help="Probe host capabilities, syntax tools, and isolation state")
-    p_doc.add_argument("--host", choices=["claude", "codex", "session"], default="session")
+    p_doc.add_argument("--host", choices=["claude", "codex", "session"], default=None)
     p_doc.add_argument("--probe", action="store_true", help="Perform active CLI version/capability probe")
     p_doc.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_doc)
@@ -461,7 +461,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         if args.subcommand == "doctor":
-            caps = app.doctor(probe_cli=args.probe)
+            caps = app.doctor(probe_cli=args.probe, host=args.host)
             emit_result({"capabilities": caps}, args.format, args.subcommand)
             return 0
 

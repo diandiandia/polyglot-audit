@@ -11,4 +11,4 @@ CRITICAL INSTRUCTIONS:
    - applicability: scope of where this guard applies
    - exceptions: known routes, parameters, or conditions where the guard does not apply
 3. A registered guard does NOT automatically grant blanket exemption across all routes.
-4. Output must be strictly valid JSON conforming to the Guard schema.
+4. Output must be strictly valid JSON conforming to the WorkerResult schema (kind="recon") with records containing Guard entries.

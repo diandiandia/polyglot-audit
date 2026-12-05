@@ -638,6 +638,17 @@ class TestV21ReportingContracts(ReportingTestBase):
         self.assertEqual(rep["dimension_covered_lines"]["verified_anchor"], 16)
         self.assertEqual(len(rep["component_breakdown"]), 2)
 
+        # Unmarked manifest items (no in_plan_scope key) must still respect plan_scoped_paths.
+        rep2 = coverage(
+            [
+                {"path": "a.py", "language": "python", "line_count": 50},
+                {"path": "b.py", "language": "python", "line_count": 70},
+            ],
+            [],
+            plan_scoped_paths=["a.py"],
+        )
+        self.assertEqual(rep2["denominators"], {"snapshot_total": 120, "plan_scoped_total": 50})
+
     def test_dual_layer_secret_masker_b1_preserves_paths_and_b2_filters_private_tokens(self):
         from auditkit.reporting.secret_masker import SecretMasker
 

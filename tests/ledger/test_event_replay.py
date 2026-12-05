@@ -197,5 +197,70 @@ class TestExhaustiveRunStateMachine(unittest.TestCase):
         self.assertEqual(checked_illegal, 121 - 20)
 
 
+class TestSalvageRebuildsBudgetsAndAttempts(unittest.TestCase):
+    """STR21-116: salvage_run reconstructs budget_dimensions and attempts from events."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-salvage-budget-"))
+        self.db_path = self.temp_dir / "events.db"
+        init_database(self.db_path)
+        self.ledger = Ledger(self.db_path)
+        self.conn = self.ledger.conn
+        self.store = EventStore(self.conn)
+        self.budget = BudgetLedger(self.conn)
+        self.queue = TaskQueue(self.conn)
+        self.run_id = "run-salvage-budget"
+        self.store.create_run(self.run_id, "snp-sb")
+        self.store.transition_state(self.run_id, "ready", "ready")
+        self.budget.init_three_buckets(
+            self.run_id, bucket_1_hunt=4, bucket_2_verify=3, bucket_3_escalate=2, enable_s4=True
+        )
+        self.store.transition_state(self.run_id, "active", "active")
+
+    def tearDown(self):
+        self.ledger.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_salvage_run_reconstructs_budgets_and_attempts(self):
+        t1 = self.queue.enqueue(self.run_id, "hunt:u-1", "hunt", _hunt_spec("u-1"))
+        t2 = self.queue.enqueue(self.run_id, "hunt:u-2", "hunt", _hunt_spec("u-2"))
+        o1 = self.queue.claim(t1, mode="driver")
+        o2 = self.queue.claim(t2, mode="in_session", run_dir=self.temp_dir)
+        self.queue.submit(
+            o1["attempt_id"],
+            json.dumps({
+                "schema_version": "2.1",
+                "task_id": t1,
+                "attempt_id": o1["attempt_id"],
+                "kind": "hunt",
+                "coverage": [],
+                "records": [],
+                "overflow": [],
+            }),
+            mode="driver",
+        )
+        self.budget.top_up(self.run_id, "bucket_1_hunt", 2)
+        self.store.transition_state(self.run_id, "active", "ok") if False else None
+        self.store.transition_state(self.run_id, "paused", "p")
+        self.store.transition_state(self.run_id, "corrupt", "corrupted projection")
+
+        # Corrupt budget_dimensions and attempts projections while events remain intact
+        self.conn.execute("DELETE FROM budget_dimensions WHERE run_id = ?", (self.run_id,))
+        self.conn.execute("UPDATE attempts SET status = 'bogus' WHERE attempt_id IN (?, ?)", (o1["attempt_id"], o2["attempt_id"]))
+        self.conn.commit()
+
+        self.store.salvage_run(self.run_id)
+        summary = {b["bucket_id"]: b for b in self.budget.get_summary(self.run_id)}
+        self.assertEqual(summary["bucket_1_hunt"]["limit"], 6)
+        self.assertEqual(summary["bucket_1_hunt"]["settled"], 1)
+        self.assertEqual(summary["bucket_1_hunt"]["reserved"], 1)
+        self.assertTrue(summary["bucket_3_escalate"]["metadata"].get("enable_s4"))
+        self.assertEqual(summary["bucket_3_escalate"]["metadata"].get("s4_limit"), 2)
+        st1 = self.conn.execute("SELECT status FROM attempts WHERE attempt_id = ?", (o1["attempt_id"],)).fetchone()["status"]
+        st2 = self.conn.execute("SELECT status FROM attempts WHERE attempt_id = ?", (o2["attempt_id"],)).fetchone()["status"]
+        self.assertEqual(st1, "submitted")
+        self.assertEqual(st2, "claimed")
+
+
 if __name__ == "__main__":
     unittest.main()

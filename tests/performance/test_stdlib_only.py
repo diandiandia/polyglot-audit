@@ -27,11 +27,8 @@ SKILL_SCRIPTS = ROOT_DIR / "skill" / "scripts"
 # In-repo first-party package(s) that are not third-party dependencies.
 FIRST_PARTY = {"auditkit"}
 
-# Declared minimum Python version for the skill runtime (based on the
-# features actually used: dataclasses-free typing, `X | Y` unions behind
-# `from __future__ import annotations`, f-strings, stdlib_module_names-based
-# checks require >= 3.9 to *evaluate*; the code itself targets 3.9+).
-MINIMUM_PYTHON = (3, 9)
+# Declared minimum Python version for the skill runtime (SYSTEM_DESIGN_V2_1.md §1.5: >= 3.10).
+MINIMUM_PYTHON = (3, 10)
 
 
 def _iter_skill_modules():

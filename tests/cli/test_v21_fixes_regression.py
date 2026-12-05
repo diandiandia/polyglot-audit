@@ -691,6 +691,18 @@ class TestV21FixesRegression(unittest.TestCase):
         self.assertIn("`L-01` | `cons_part1` | dropped recon cand | hunt-only path | shared helper", les_md)
         self.assertIn("`AUTO-01` | `cons_part1` | `events.db attempt_failed` (2 次) | rejected | fix contract", les_md)
 
+    def test_doctor_host_filter_selects_requested_adapter(self):
+        all_caps = self.app.doctor(probe_cli=False)
+        self.assertEqual(
+            {c["adapter"] for c in all_caps},
+            {"python_core", "claude_cli", "codex_cli", "in_session", "syntax_frontends"},
+        )
+        claude_only = self.app.doctor(probe_cli=False, host="claude")
+        self.assertEqual(
+            {c["adapter"] for c in claude_only},
+            {"python_core", "claude_cli", "syntax_frontends"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

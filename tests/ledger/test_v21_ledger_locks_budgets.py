@@ -254,6 +254,28 @@ class TestV21LocksInboxBudgetsSalvage(unittest.TestCase):
         remaining = self.budget.get_remaining(run2, "bucket_1_hunt")
         self.assertEqual(remaining, 2)
 
+    def test_short_lock_contention_backs_off_cleanly(self):
+        """STR21-114 / SWR21-011: peer short lock backs off boundedly and succeeds once released."""
+        import threading
+        import time
+        from auditkit.ledger.locks import RunLock
+
+        holder = RunLock(self.run_dir, lock_kind="short", command="next")
+        holder.acquire()
+
+        def _release_soon():
+            time.sleep(0.08)
+            holder.release()
+
+        t = threading.Thread(target=_release_soon, daemon=True)
+        t.start()
+        try:
+            contender = RunLock(self.run_dir, lock_kind="short", command="submit", busy_timeout_ms=2000)
+            with contender:
+                self.assertTrue(contender._acquired)
+        finally:
+            t.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

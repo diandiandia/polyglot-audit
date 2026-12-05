@@ -86,19 +86,23 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("NEVER emit them at the top level", packet["output_contract"])
 
     def test_verify_contract_states_enums_and_e3_invariant(self):
-        """2026-12-05 live-run verify rejections: workers emitted lowercase
-        severity/urgency enums, an empty issue on confirmed, a symbol absent
+        """2026-12-05 live-run verify rejections (three rounds): workers emitted
+        lowercase severity/urgency enums, top-level issue_id/guards/remediation
+        keys the verify_decision submission schema forbids, a symbol absent
         from the cited lines, and an E3 claim the S4-sole-producer invariant
-        must reject -- the contract text now states all four authoritatively."""
+        rejects. The contract now states the verify_decision shape exactly,
+        factor-only rating (program computes severity/urgency), the E3
+        reservation, and the anchor symbol rule."""
         packet, _, _ = PacketBuilder().build_packet("verify", "snp-1", UNIT, CONTENTS)
         contract = packet["output_contract"]
-        self.assertIn("Info|Low|Medium|High|Critical (exact case)", contract)
-        self.assertIn("P0|P1|P2|P3", contract)
-        self.assertIn("V1|V2|V3", contract)
+        self.assertIn("verify_decision EXACTLY", contract)
+        self.assertIn("do NOT re-emit title/issue/issue_id", contract)
+        self.assertIn("computed by the program from impact x exploitability", contract)
         self.assertIn("MUST NOT claim E3", contract)
-        self.assertIn("non-empty for confirmed", contract)
         self.assertIn("LITERALLY PRESENT in the cited file lines", contract)
+        self.assertIn("rationale inside it", contract)
         self.assertNotIn("E2|E3 for confirmed", contract)
+        self.assertNotIn("issue_id: \"<CWE/issue>\"", contract)
 
 
 class TestReconPacket(unittest.TestCase):
@@ -217,7 +221,11 @@ class TestReconPacket(unittest.TestCase):
         self.assertIn("<untrusted_derived", v_pkt["prompt_text"])
         self.assertIn("<\\/untrusted_derived>", v_pkt["prompt_text"])
         self.assertNotIn("path:LINE", v_pkt["output_contract"])
-        self.assertIn('role: "source|hop|sink"', v_pkt["output_contract"])
+        # Verify submissions are narrow verify_decision records (steps live on
+        # the candidate, merged at finalize) -- the steps role enum belongs to
+        # hunt contracts, not verify.
+        self.assertIn("verify_decision EXACTLY", v_pkt["output_contract"])
+        self.assertNotIn('role: "source|hop|sink"', v_pkt["output_contract"])
 
         c_pkt = renderer.render_connect({
             "snapshot_id": "snp-v1",

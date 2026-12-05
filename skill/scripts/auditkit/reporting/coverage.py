@@ -184,7 +184,10 @@ def coverage(
         path = str(f.get("path") or "")
         lc = int(f.get("line_count", 0) or 0)
         component = str(f.get("component") or f.get("component_id") or "")
-        in_scope = scoped_set is None or path in scoped_set or bool(f.get("in_plan_scope", True))
+        if scoped_set is not None:
+            in_scope = path in scoped_set
+        else:
+            in_scope = bool(f.get("in_plan_scope", True))
 
         snapshot_total += lc
         if in_scope:

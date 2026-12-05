@@ -117,6 +117,18 @@ class TestLedgerV21(unittest.TestCase):
         self.assertNotEqual(db_claim["token_sha256"], raw_token)
         self.assertEqual(len(db_claim["token_sha256"]), 64)
 
+    def test_driver_mode_claim_does_not_write_claim_json(self):
+        """STR21-115 / SWR21-012: driver mode keeps claims ephemeral in memory (no claim.json on disk)."""
+        tid = self.queue.enqueue(self.run_id, "hunt:u-drv", "hunt", _hunt_spec("u-drv"))
+        offer = self.queue.claim(tid, mode="driver", run_dir=self.temp_dir)
+        self.assertNotIn("claim_path", offer)
+        self.assertEqual(offer["expires_at"], "driver-no-lease")
+        self.assertFalse((self.temp_dir / "tasks" / tid / "attempts" / offer["attempt_id"] / "claim.json").exists())
+        cnt = self.conn.execute(
+            "SELECT count(*) FROM claims WHERE attempt_id = ?", (offer["attempt_id"],)
+        ).fetchone()[0]
+        self.assertEqual(cnt, 0)
+
     def test_submit_idempotency_content_conflict_dry_run_and_validation_rejected(self):
         tid = self.queue.enqueue(self.run_id, "hunt:u-1", "hunt", _hunt_spec("u-1"))
         offer = self.queue.claim(tid, mode="in_session", run_dir=self.temp_dir)

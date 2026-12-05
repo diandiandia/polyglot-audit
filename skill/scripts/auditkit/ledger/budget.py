@@ -92,6 +92,18 @@ class BudgetLedger:
                     {"operation": "init", "bucket_id": dim, "delta": lim, "new_limit": lim},
                     in_tx=True,
                 )
+            if enable_s4:
+                self.events.append_event(
+                    run_id,
+                    "budget_adjusted",
+                    {
+                        "operation": "authorize_s4",
+                        "bucket_id": BUCKET_3_ESCALATE,
+                        "delta": 0,
+                        "s4_limit": int(bucket_3_escalate),
+                    },
+                    in_tx=True,
+                )
             if not in_tx:
                 self.conn.execute("COMMIT;")
         except Exception:

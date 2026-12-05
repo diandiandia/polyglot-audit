@@ -314,7 +314,7 @@ flowchart TB
   7. `finding`（四裁决发现、**规范 `E1/E2/E3` 定义与严格单调转移规则**、`fingerprint` 结构及 `$defs`: `Rating`/`Provenance`/`ProveRecord`）
   8. `dossier_export`（导出契约及 `$defs`: `chain-export.json`/`portable.json`）
   校验器加载时显式放行仅作注解的 `x-*` 键，向宿主 CLI 下发 `--json-schema`/`--output-schema` 前确定性剥离所有 `x-*` 键，**黄金测试断言剥离前后对同一组实例的校验结论一致**。
-- **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **15 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败（三份注册表与校验代码已落地：`contracts/registry.py`、`contracts/dag_guard.py`，CI 见 `tests/contracts/test_v21_registry_and_dag.py`）。调整上限时只改注册表与决议，不留“死预算”：
+- **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **16 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败（三份注册表与校验代码已落地：`contracts/registry.py`、`contracts/dag_guard.py`，CI 见 `tests/contracts/test_v21_registry_and_dag.py`）。调整上限时只改注册表与决议，不留“死预算”：
   > **16 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`attempt_released`（2026-12-05 新增：租约释放/回收同事务落事件，重放映射回 `pending`，杜绝幽灵 `claimed`）、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
 
 ---
@@ -380,7 +380,7 @@ flowchart LR
 | **2**（有限越界） | Medium (`P1`) | Medium (`P2`) | Low (`P3`) | Low (`P3`) |
 | **1**（轻微信息暴露） | Low (`P2`) | Low (`P2`) | Low (`P3`) | Info (`P3`) |
 
-4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4` 在 Run 未处于 `paused`/`corrupt` 等中断态时开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
+4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4`（或 `prepare --enable-s4` / `RunConfig.enable_s4` 预授权）在 Run 未处于 `paused`/`corrupt` 等中断态时开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
 
 ---
 
@@ -413,7 +413,7 @@ stateDiagram-v2
     adjudicating --> finalizing: "增量复核完成"
 ```
 
-> 图中除 `[*] → preparing` 入口外的 20 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。
+> 图中除 `[*] → preparing` 入口外的 20 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。
 
 #### 二、 数据读写流向与原子持久化不变量
 1. **单事务提交与幂等冲突红线**：
@@ -424,7 +424,7 @@ stateDiagram-v2
 ```text
 <run-dir>/
   run.json                         # [层 A] prepare 冻结的不可变初始化快照（snapshot_id、保真度矩阵、双分母、策略、能力；实时状态与 revision 见 events.db）
-  events.db                        # [层 A] SQLite WAL（15 类 append-only 事件 + 视图）
+  events.db                        # [层 A] SQLite WAL（16 类 append-only 事件 + 视图）
   lock & control/                  # [层 A] long/short 互斥锁 + pause/--top-up 收件箱
   snapshot/                        # [层 A] COW 或非特权只读硬链接隔离源码冻结副本
   inventory/ & plan/ & recon/      # [层 A] 清点统计、三桶计划、目标类型与守卫基线
@@ -437,7 +437,7 @@ stateDiagram-v2
 4. **版本兼容与禁止隐式迁移**：`run.json` 固化记录 `schema_version`、`skill_version` 与 `knowledge_version`；读取不受支持的旧格式或未来版本 Run 时直接报错拒绝，**严禁对活跃或未完成 Run 执行静默自动迁移**。
 
 #### 三、 三桶隔离预算与动态背压
-1. **配额隔离**：由于多数宿主暂不能强制可靠单次 token 硬件限额与细粒度子调用上限（仅作事后审计维度软预算），系统将唯一可跨宿主硬执行的 `tasks` 维度划为互不挪用的三桶（辅以可观测 token 软告警）：桶 1（计划配额，含可配置的 `continuation` 折算倍率，单单元有拆批封顶；**默认桶 1 配额按 `dispatch_units + S1 recon 预估续查数 + 安全余量` 计算，避免 `recon` 拆批导致整库扫描半途停机**）、桶 2（Verify 专享保留底座——**Hunt 绝对禁占**）、桶 3（高危第二意见 + 可选 S4 机动池；默认配额 `max(4, ⌈0.2 × 派发单元数⌉)`，可由 `budgets.bucket_3_escalate` 覆盖；每条发现至多 1 个第二意见任务，由幂等键与 `max_second_opinion_per_candidate` 共同强制；S4 默认关闭，仅 `run --enable-s4` 开启〔账本记 `authorize_s4`〕后对选定高危 `confirmed/E2` 发现执行，在桶 3 总额内另受账本强制的 S4 子额度 `s4_consumed ≤ s4_limit` 约束）；**当 Hunt 触及桶 1 限额时，调度器不得全局停机，必须自动转入消费桶 2 保留底座，直至验证队清空或保留耗尽**；`--adjudicate` 由操作者另行授权增量额度（默认等于待复核条目数，不回扣已结清的三桶预算）。
+1. **配额隔离**：由于多数宿主暂不能强制可靠单次 token 硬件限额与细粒度子调用上限（仅作事后审计维度软预算），系统将唯一可跨宿主硬执行的 `tasks` 维度划为互不挪用的三桶（辅以可观测 token 软告警）：桶 1（计划配额，含可配置的 `continuation` 折算倍率，单单元有拆批封顶；**默认桶 1 配额按 `dispatch_units + S1 recon 预估续查数 + 安全余量` 计算，避免 `recon` 拆批导致整库扫描半途停机**）、桶 2（Verify 专享保留底座——**Hunt 绝对禁占**）、桶 3（高危第二意见 + 可选 S4 机动池；默认配额 `max(4, ⌈0.2 × 派发单元数⌉)`，可由 `budgets.bucket_3_escalate` 覆盖；每条发现至多 1 个第二意见任务，由幂等键与 `max_second_opinion_per_candidate` 共同强制；S4 默认关闭，仅 `run --enable-s4` 或 `prepare --enable-s4` / `RunConfig.enable_s4` 显式授权〔账本记 `authorize_s4`〕后对选定高危 `confirmed/E2` 发现执行，在桶 3 总额内另受账本强制的 S4 子额度 `s4_consumed ≤ s4_limit` 约束）；**当 Hunt 触及桶 1 限额时，调度器不得全局停机，必须自动转入消费桶 2 保留底座，直至验证队清空或保留耗尽**；`--adjudicate` 由操作者另行授权增量额度（默认等于待复核条目数，不回扣已结清的三桶预算）。
 2. **加额与防反哺红线**：通过 `resume --top-up bucket=N` 对桶 1 加额时按当前校准候选密度同步等比保留桶 2 Verify 配额；**严禁将桶 2 闲置残余回流给桶 1（Hunt）**（防止清尾 Hunt 产出无额度验证的假说），终局残余仅允许留存或显式让渡给桶 3（操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3` 原子让渡：仅当无桶 1/桶 2 待办、在领或失败任务时允许，记一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕；无任何命令自动让渡，残余默认留存）。
 3. **动态候选率背压**：首批任务完成立即校准候选密度；当高密度威胁桶 2 时主动触发背压节流（记 `budget_adjusted` 并暂停/放缓低优先级 Hunt 派发），优先兑现高危 Verify 闭环；当排队 Verify 积压回落至安全水位以下时自动执行 `refresh_backpressure` 解除 Hunt 节流，避免队列饿死。
 

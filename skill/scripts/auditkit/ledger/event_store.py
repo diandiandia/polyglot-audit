@@ -1,4 +1,4 @@
-"""Single-source append-only EventStore with 15-event allowlist, 11-state FSM guard, and salvaging replay.
+"""Single-source append-only EventStore with 16-event allowlist, 11-state FSM guard, and salvaging replay.
 
 Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §7, §8 and SWR21-010, SWR21-013:
 - Rejects any unregistered event type or missing required payload via `registry/events.json` (`RegistryUnregisteredError`).
@@ -400,7 +400,11 @@ class EventStore:
             "gate_results": {},
             "artifacts": [],
             "tasks": {},
+            "attempts": {},
             "budgets": {},
+            "budgets_meta": {},
+            "budget_settled": {},
+            "budget_reserved": {},
         }
 
         expected_rev = 1
@@ -427,26 +431,87 @@ class EventStore:
                     state["salvaged_from_corrupt"] = True
             elif ev_type == "budget_adjusted":
                 b_id = str(p["bucket_id"])
+                delta = int(p["delta"])
                 cur = state["budgets"].get(b_id, 0)
-                state["budgets"][b_id] = cur + int(p["delta"])
+                state["budgets"][b_id] = cur + delta
+                meta = state["budgets_meta"].setdefault(b_id, {})
+                op = str(p.get("operation") or "")
+                if op == "authorize_s4":
+                    meta["enable_s4"] = True
+                    meta["s4_limit"] = int(p.get("s4_limit") or state["budgets"].get(b_id, 0))
+                elif op in ("top_up", "cede_b2_to_b3") and b_id == "bucket_3_escalate" and meta.get("enable_s4"):
+                    meta["s4_limit"] = int(meta.get("s4_limit") or 0) + delta
+                elif op == "calibrate_backpressure":
+                    if "rate" in p:
+                        meta["calibrated_candidate_rate"] = p.get("rate")
+                    if "throttle_hunt" in p:
+                        meta["throttle_hunt"] = bool(p.get("throttle_hunt"))
+                elif op == "release_backpressure":
+                    meta["throttle_hunt"] = False
             elif ev_type == "task_enqueued":
                 tid = str(p["task_id"])
                 state["tasks"][tid] = {"state": "pending", **p}
             elif ev_type == "attempt_claimed":
                 tid = str(p["task_id"])
+                aid = str(p.get("attempt_id") or "")
+                bucket_id = str(p.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
+                amt = int(p.get("reserve_amount", 1) or 1)
+                for prev_aid, prev_att in state["attempts"].items():
+                    if prev_att.get("task_id") == tid and prev_att.get("status") in ("claimed", "running"):
+                        prev_att["status"] = "superseded"
+                        pb = str(prev_att.get("bucket_id") or bucket_id)
+                        pamt = int(prev_att.get("amount", 1) or 1)
+                        state["budget_reserved"][pb] = max(0, state["budget_reserved"].get(pb, 0) - pamt)
+                if aid:
+                    state["attempts"][aid] = {
+                        "task_id": tid,
+                        "generation": p.get("generation"),
+                        "mode": p.get("mode", "driver"),
+                        "status": "claimed",
+                        "bucket_id": bucket_id,
+                        "amount": amt,
+                    }
+                    state["budget_reserved"][bucket_id] = state["budget_reserved"].get(bucket_id, 0) + amt
                 if tid in state["tasks"]:
                     state["tasks"][tid]["state"] = "claimed"
                     state["tasks"][tid]["generation"] = p.get("generation")
             elif ev_type == "attempt_submitted":
                 tid = str(p["task_id"])
+                aid = str(p.get("attempt_id") or "")
+                att = state["attempts"].get(aid)
+                if att and att.get("status") != "submitted":
+                    att["status"] = "submitted"
+                    b_id = str(att.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
+                    amt = int(att.get("amount", 1) or 1)
+                    state["budget_reserved"][b_id] = max(0, state["budget_reserved"].get(b_id, 0) - amt)
+                    state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + 1
                 if tid in state["tasks"]:
                     state["tasks"][tid]["state"] = "done"
             elif ev_type == "attempt_failed":
                 tid = str(p["task_id"])
+                aid = str(p.get("attempt_id") or "")
+                att = state["attempts"].get(aid)
+                is_conflict = str(p.get("error_code") or "") == "CONTENT_CONFLICT"
+                if att and att.get("status") != "submitted" and not is_conflict:
+                    att["status"] = "failed"
+                    b_id = str(att.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
+                    amt = int(att.get("amount", 1) or 1)
+                    state["budget_reserved"][b_id] = max(0, state["budget_reserved"].get(b_id, 0) - amt)
+                    if p.get("quarantined"):
+                        state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + 1
                 if tid in state["tasks"] and state["tasks"][tid].get("state") != "done":
-                    state["tasks"][tid]["state"] = "failed"
+                    state["tasks"][tid]["state"] = "quarantined" if p.get("quarantined") else (
+                        "failed" if p.get("retryable", True) else "quarantined"
+                    )
             elif ev_type == "attempt_released":
                 tid = str(p["task_id"])
+                aid = str(p.get("attempt_id") or "")
+                att = state["attempts"].get(aid)
+                if att and att.get("status") != "submitted":
+                    att["status"] = "expired"
+                    b_id = str(att.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
+                    amt = int(att.get("amount", 1) or 1)
+                    state["budget_reserved"][b_id] = max(0, state["budget_reserved"].get(b_id, 0) - amt)
                 if tid in state["tasks"] and state["tasks"][tid].get("state") not in ("done", "quarantined"):
                     state["tasks"][tid]["state"] = "pending"
             elif ev_type == "recon_guard_recorded":
@@ -531,6 +596,45 @@ class EventStore:
                     "UPDATE tasks SET state = ? WHERE run_id = ? AND task_id = ?",
                     (tstate.get("state", "pending"), run_id, tid),
                 )
+            for aid, astate in replayed.get("attempts", {}).items():
+                self.conn.execute(
+                    "UPDATE attempts SET status = ? WHERE attempt_id = ?",
+                    (astate.get("status", "claimed"), aid),
+                )
+            for b_id, lim in replayed.get("budgets", {}).items():
+                settled_val = int(replayed.get("budget_settled", {}).get(b_id, 0))
+                reserved_val = int(replayed.get("budget_reserved", {}).get(b_id, 0))
+                replayed_meta = replayed.get("budgets_meta", {}).get(b_id) or {}
+                existing_b = self.conn.execute(
+                    "SELECT metadata_json FROM budget_dimensions WHERE run_id = ? AND dimension = ?",
+                    (run_id, b_id),
+                ).fetchone()
+                if existing_b is not None:
+                    try:
+                        merged_meta = json.loads(existing_b["metadata_json"] or "{}")
+                    except ValueError:
+                        merged_meta = {}
+                    if not isinstance(merged_meta, dict):
+                        merged_meta = {}
+                    merged_meta.update(replayed_meta)
+                    self.conn.execute(
+                        """
+                        UPDATE budget_dimensions
+                        SET limit_val = ?, settled = ?, reserved = ?, metadata_json = ?
+                        WHERE run_id = ? AND dimension = ?
+                        """,
+                        (int(lim), settled_val, reserved_val, json.dumps(merged_meta), run_id, b_id),
+                    )
+                else:
+                    self.conn.execute(
+                        """
+                        INSERT INTO budget_dimensions (run_id, dimension, mode, limit_val, settled, reserved, unit, metadata_json)
+                        VALUES (?, ?, 'enforced', ?, ?, ?, 'tasks', ?)
+                        """,
+                        (run_id, b_id, int(lim), settled_val, reserved_val, json.dumps(replayed_meta)),
+                    )
+            if (replayed.get("budgets_meta", {}).get("bucket_3_escalate") or {}).get("enable_s4"):
+                self.conn.execute("UPDATE runs SET enable_s4 = 1 WHERE run_id = ?", (run_id,))
 
             self.conn.execute("UPDATE runs SET salvaged_from_corrupt = 1 WHERE run_id = ?", (run_id,))
             self.transition_state(

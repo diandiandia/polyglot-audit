@@ -521,9 +521,21 @@ class AuditService:
         """Read-only methodology & catalog Q&A (`SWR21-017`); never writes to `<run-dir>`."""
         return GuideService(self.knowledge_dir).answer_query(question, language=language)
 
-    def doctor(self, probe_cli: bool = False) -> List[Dict[str, Any]]:
+    def doctor(self, probe_cli: bool = False, *, host: Optional[str] = None) -> List[Dict[str, Any]]:
         """Non-destructive diagnostic capability probe (`SWR21-014`)."""
-        return Doctor().probe(probe_cli=probe_cli)
+        caps = Doctor().probe(probe_cli=probe_cli)
+        if host is None:
+            return caps
+        host_adapter_map = {
+            "claude": "claude_cli",
+            "codex": "codex_cli",
+            "session": "in_session",
+        }
+        target_adapter = host_adapter_map.get(str(host))
+        if not target_adapter:
+            return caps
+        keep = {"python_core", "syntax_frontends", target_adapter}
+        return [c for c in caps if c.get("adapter") in keep]
 
     def _build_capability_map_and_probes(self, probe_cli: bool = False) -> tuple:
         raw_caps = Doctor().probe(probe_cli=probe_cli)
@@ -4813,11 +4825,6 @@ class AuditService:
         blocked_seen = False
         calibration_done = False
         planned_verify_per_hunt = 2.0
-        try:
-            with open(run_path / "config.json", "r", encoding="utf-8") as _cfg_f:
-                planned_verify_per_hunt = float(json.load(_cfg_f).get("verify_budget_multiplier", 2.0) or 2.0)
-        except (OSError, ValueError):
-            pass
 
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=max(1, ctrl.maximum), thread_name_prefix="dispatch"

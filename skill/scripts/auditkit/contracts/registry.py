@@ -2,7 +2,7 @@
 
 Implements SWR21-003 and SOFTWARE_DESIGN_V2_1.md §3.3 / §6:
 - Enforces the 8 authoritative JSON Schemas under `skill/schemas/`.
-- Enforces the locked 15 standard domain events (redline <= 16), 11 run states,
+- Enforces the locked 16 standard domain events (redline <= 16), 11 run states,
   and 20 valid state transitions under `skill/registry/events.json`.
 - Enforces registered security-profiled syntax probes (`universal-ctags`,
   `javac`, `go_list`) and their 4 invariants under `skill/registry/probes.json`.
@@ -138,12 +138,13 @@ def assert_registered_event(
     payload: Optional[Dict[str, Any]] = None,
     registry_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Verify `event_type` is one of the 15 registered domain events (and optional payload keys)."""
+    """Verify `event_type` is one of the registered domain events (and optional payload keys)."""
     reg = load_event_registry(registry_dir)
     entry = reg["events"].get(event_type)
     if entry is None:
+        max_events = int(reg.get("max_events", 16))
         raise RegistryUnregisteredError(
-            f"Unregistered event type '{event_type}' (registered: {len(reg['events'])}/15)",
+            f"Unregistered event type '{event_type}' (registered: {len(reg['events'])}/{max_events})",
             details={"event_type": event_type},
         )
     if payload is not None:
@@ -237,7 +238,7 @@ def verify_registry_integrity(
     events_map = event_reg["events"]
     if tuple(events_map.keys()) != EXPECTED_STANDARD_EVENTS and set(events_map.keys()) != set(EXPECTED_STANDARD_EVENTS):
         raise RegistryUnregisteredError(
-            f"events.json must define exact 15 standard events, got {sorted(events_map.keys())}"
+            f"events.json must define exact {len(EXPECTED_STANDARD_EVENTS)} standard events, got {sorted(events_map.keys())}"
         )
     states = event_reg.get("allowed_states") or []
     transitions = event_reg.get("state_transitions") or []

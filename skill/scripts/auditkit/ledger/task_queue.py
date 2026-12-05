@@ -337,7 +337,14 @@ class TaskQueue:
             self.events.append_event(
                 run_id,
                 "attempt_claimed",
-                {"task_id": task_id, "attempt_id": att_id, "generation": next_gen, "mode": mode},
+                {
+                    "task_id": task_id,
+                    "attempt_id": att_id,
+                    "generation": next_gen,
+                    "mode": mode,
+                    "bucket_id": bucket_id,
+                    "reserve_amount": reserve_amount,
+                },
                 in_tx=True,
             )
             if not in_tx:

@@ -46,8 +46,8 @@
 | 命令 | 关键输入 | 行为 | 成功输出 | 失败语义（非零退出） |
 |---|---|---|---|---|
 | `guide` | 问题文本 | 知识库检索 + 方法作答 | 答案（human/json） | 模糊请求 → 澄清问题（非错误） |
-| `doctor` | — | 只读探测 Python/解析前端/宿主 CLI/隔离与用量，输出能力矩阵（不建/不写 `<run-dir>`） | `enforced`/`mitigated`/`unknown` 矩阵 | 探针异常 → 该维 `unknown`，不误标 `enforced` |
-| `prepare` | `RunConfig`、`--snapshot-from`、`--link-prior-run`、`--framework-pack DIR`（可重复，追加到 `RunConfig.framework_packs`） | 安全确认核验 → 三根校验 → 快照冻结/复用 → S0 索引 → 双分母计划 + 三桶预算 → 评 G0 | `run.json`、`inventory/`、`plan/`、run 态 `ready` | `safety_acceptance.user_approved` 未确认 → `SafetyApprovalRequiredError`；路径逃逸/非本地 FS/快照漂移/磁盘不足 → `prepare_failed` |
+| `doctor` | `--host`（可选）、`--probe` | 只读探测 Python/解析前端/宿主 CLI/隔离与用量，输出能力矩阵（不建/不写 `<run-dir>`；指定 `--host` 时保留 `python_core`、`syntax_frontends` 及所选适配器） | `enforced`/`mitigated`/`unknown` 矩阵 | 探针异常 → 该维 `unknown`，不误标 `enforced` |
+| `prepare` | `RunConfig`、`--snapshot-from`、`--link-prior-run`、`--enable-s4`、`--framework-pack DIR`（可重复，追加到 `RunConfig.framework_packs`） | 安全确认核验 → 三根校验 → 快照冻结/复用 → S0 索引 → 双分母计划 + 三桶预算（传 `--enable-s4` 或 `RunConfig.enable_s4` 时同步记 `authorize_s4`）→ 评 G0 | `run.json`、`inventory/`、`plan/`、run 态 `ready` | `safety_acceptance.user_approved` 未确认 → `SafetyApprovalRequiredError`；路径逃逸/非本地 FS/快照漂移/磁盘不足 → `prepare_failed` |
 | `run` | run、`--enable-s4` | 取 `long` 锁 → AIMD 调度循环 → 消费 `control/` 收件箱 | 派发与提交持续落账 | 遇活跃 `long` 锁 → 立即拒启（报 holder PID） |
 | `next` | run、batch N | 短锁事务：领取前自动回收过期 `in_session` 租约，预留 attempt、递增 generation、写 `claim.json` | `claims`（`task_id`/`attempt_id`/包路径，无 token）+ `remaining_pending`/`in_flight`/`budget_exhausted_buckets`/`stop_reason`/`guidance` | **按桶独立判定**：某类任务的桶耗尽 → 仅该类空批次并回传 `stop_reason="budget_exhausted"`（Hunt 桶 1 触顶不影响桶 2 Verify 照常领取）；队列全空 → `stop_reason="queue_drained"` |
 | `submit` | `--attempt`、结果文件、`--dry-run`、`--status failed`（附 `--reason`〔实现细化：≤500 字符；`--no-retry` 显式声明不可重试〕，仅对 `in_flight` attempt 生效） | 成功路径：传输剥离 → 短锁事务内核验 `kind == task_kind`、attempt/摘要与语义 → 原子落账（`recon` 与 `hunt` 共享候选提取/入队；`--dry-run` 仅验不落账）；失败上报路径：同一事务记 `attempt_failed`——可重试失败任务置 `failed` 重排回队列可再领取，不可重试失败隔离并记诚实覆盖缺口 | 回执（幂等键 = `attempt_id`） | `STALE_ATTEMPT` / `CONTENT_CONFLICT` / `VALIDATION_REJECTED`（含 `task_kind_mismatch`，写 `validation.json`，可修后重交）；已提交 attempt 拒绝失败上报 |
@@ -222,7 +222,7 @@ erDiagram
 ```python
 class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值为 JSON 信封的 value（dict/list）
     def guide(self, question: str, language: str | None = None) -> dict: ...
-    def doctor(self, probe_cli: bool = False) -> list[dict]: ...           # 按适配器分组的能力矩阵
+    def doctor(self, probe_cli: bool = False, *, host: str | None = None) -> list[dict]: ...  # 按适配器分组的能力矩阵
     def prepare(self, target_dir: str, run_dir: str, config: dict, *,
                 snapshot_from: str | None = None, link_prior_run: str | None = None) -> dict: ...
     def run(self, run_dir: str | Path, *, run_id: str | None = None, host: str = "session",
@@ -259,7 +259,7 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
                                 run_dir: str | Path | None = None) -> dict: ...   # MCP read_artifact
 ```
 
-机制要点：`prepare()` 首先以 `hosts.capabilities` 的 `verify_safety_policy` 核验 `config.safety_acceptance`——保守默认能力卡中写/执行/网络任一维非 `enforced` 即要求 `user_approved`，否则抛 `SafetyApprovalRequiredError`（退出码 5）；`run()` 在 `host` 为 `claude`/`codex` 时经 `hosts.driver_protocol.build_driver_adapter` 构造带只读必选参数的生产适配器（`driver_adapter`/`execute_fn` 仅为测试与嵌入注入缝，不是 CLI 参数），持有 `long` 锁并内嵌调度循环（领锁 → 派发 → 事件驱动收件箱 → 背压/回落解除 → 收敛；`--enable-s4` 在进入 S4 前检查当前状态，若因暂停/熔断/损坏处于 `paused`/`corrupt` 等非活跃态则显式跳过 S4）；派发序综合信号密度、路径角色与攻击面（`remote > local > internal`）合成，且 **Verify 任务优先级始终高于 Hunt**（上游 §3.3 一/3）；`pause(..., reclaim=True)` 在用户请求或熔断后支持立即失效/释放处于 `in_session` 在领状态的孤儿租约（`in_flight` 回退排队等待重派）；`RunConfig.verify_max_files`（位于 `config.json` 顶层）等运行配置经 `service.py` 透传至 Verify 变体搜索与跨文件阅读上限；`AuditService.next_batch` 在领批前调用 `TaskQueue.reclaim_expired_attempts` 自动回收过期 `in_session` 租约以免阻塞全仓续跑，CLI `next` 同步返回 `remaining_pending`/`budget_exhausted_buckets`/`stop_reason` 区分完成与欠额；`prepare` 默认 `bucket_1_hunt` 配额估算计入 `recon` 续查任务数与安全余量；`TaskQueue.submit` 严格核验 `worker_result.kind == task_kind`（不匹配记 `task_kind_mismatch` 拒收），且 `recon` 与 `hunt` 共享候选提取/去重/Verify 入队管线（`_ingest_candidate_records`）；`inventory/rules.py` 支持路径感知的 `**` 零或多层匹配；`packets.py` 在 `_WORKER_ENVELOPE_CONTRACT` 顶层显式规定 `cards_cited`、在 Verify/Second-Opinion 包下发自述 Finding 骨架与预计算指纹元信息；各命令的状态前置条件在 Service 方法内核验，`G0`～`G4` 由 `contracts.gates` 评估。`report_attempt_failure`（`submit --status failed`）在 `short` 锁事务内对 `in_flight` attempt 记 `attempt_failed` 并按 `retryable` 重排回队列或隔离留痕。失败语义：状态冲突抛 `contracts.errors.StateError`（退出码 3），由入口统一转译为人类可读信息。
+机制要点：`prepare()` 首先以 `hosts.capabilities` 的 `verify_safety_policy` 核验 `config.safety_acceptance`——保守默认能力卡中写/执行/网络任一维非 `enforced` 即要求 `user_approved`（`allow_unverified_*` 为契约兼容分维同意字段），否则抛 `SafetyApprovalRequiredError`（退出码 5）；`run()` 在 `host` 为 `claude`/`codex` 时经 `hosts.driver_protocol.build_driver_adapter` 构造带只读必选参数的生产适配器（`driver_adapter`/`execute_fn` 仅为测试与嵌入注入缝，不是 CLI 参数），持有 `long` 锁并内嵌调度循环（领锁 → 派发 → 事件驱动收件箱 → 背压/回落解除 → 收敛；`--enable-s4` 在进入 S4 前检查当前状态，若因暂停/熔断/损坏处于 `paused`/`corrupt` 等非活跃态则显式跳过 S4）；派发序综合信号密度、路径角色与攻击面（`remote > local > internal`）合成，且 **Verify 任务优先级始终高于 Hunt**（上游 §3.3 一/3）；`pause(..., reclaim=True)` 在用户请求或熔断后支持立即失效/释放处于 `in_session` 在领状态的孤儿租约（`in_flight` 回退排队等待重派）；`RunConfig.verify_max_files`（位于 `config.json` 顶层）等运行配置经 `service.py` 透传至 Verify 变体搜索与跨文件阅读上限；`AuditService.next_batch` 在领批前调用 `TaskQueue.reclaim_expired_attempts` 自动回收过期 `in_session` 租约以免阻塞全仓续跑，CLI `next` 同步返回 `remaining_pending`/`budget_exhausted_buckets`/`stop_reason` 区分完成与欠额；`prepare` 默认 `bucket_1_hunt` 配额估算计入 `recon` 续查任务数与安全余量；`TaskQueue.submit` 严格核验 `worker_result.kind == task_kind`（不匹配记 `task_kind_mismatch` 拒收），且 `recon` 与 `hunt` 共享候选提取/去重/Verify 入队管线（`_ingest_candidate_records`）；`inventory/rules.py` 支持路径感知的 `**` 零或多层匹配；`packets.py` 在 `_WORKER_ENVELOPE_CONTRACT` 顶层显式规定 `cards_cited`、在 Verify/Second-Opinion 包下发自述 Finding 骨架与预计算指纹元信息；各命令的状态前置条件在 Service 方法内核验，`G0`～`G4` 由 `contracts.gates` 评估。`report_attempt_failure`（`submit --status failed`）在 `short` 锁事务内对 `in_flight` attempt 记 `attempt_failed` 并按 `retryable` 重排回队列或隔离留痕。失败语义：状态冲突抛 `contracts.errors.StateError`（退出码 3），由入口统一转译为人类可读信息。
 
 ### 4.2 `contracts/` — 契约、校验与门禁（CON）
 
@@ -314,10 +314,10 @@ def plan_run(manifest, probe_caps: dict | None, knowledge,
 class Ledger:                                  # SQLite WAL 单连接持有者（上下文管理器）
 class EventStore:
     def append_event(self, run_id, event_type, payload, actor="service",
-                     payload_version="2.1", *, in_tx=False) -> int: ...   # 仅 15 个注册类型
+                     payload_version="2.1", *, in_tx=False) -> int: ...   # 仅 16 个注册类型
     def transition_state(self, run_id, to_state, reason, *, actor="service",
                          extra=None, in_tx=False) -> int: ...            # 仅 events.json 的 20 条合法边
-    def replay_events(self, run_id) -> dict: ...                         # 状态视图由事件归约派生（--salvage）
+    def replay_events(self, run_id) -> dict: ...                         # 状态/预算/任务/尝试视图由事件归约派生（--salvage）
 class TaskQueue:
     def enqueue(self, run_id, task_key, kind, spec, priority=10.0, *,
                 bucket_id=None, validate_spec=True, in_tx=False) -> str: ...
@@ -345,7 +345,7 @@ class RunLock: flock(LOCK_EX|LOCK_NB) + holder PID/启动时间/类型(long|shor
 class ControlInbox: deposit(kind: "pause"|"top-up"|"cede", payload) / consume_once()                       # locks.py
 ```
 
-机制要点：**唯一 DB 连接持有者是 `ledger` 包（`dag_guard` 强制跨包零 `sqlite3`），每次写入均为 `BEGIN IMMEDIATE` 包络事务**；`submit` 事务内一并完成 done + 覆盖区间 + 工件引用 + 下游入队；`short` 锁遇同级冲突按 `busy_timeout` 有界退避；收件箱由 driver 在派发 tick 内事务消费；**三桶预算红线（上游 §3.4 三）**：桶 3 = 高危第二意见 + 可选 S4 机动池，未配置 `budgets.bucket_3_escalate` 时默认 `max(4, ⌈0.2×units⌉)`；第二意见由幂等键与 `max_second_opinion_per_candidate`（默认 1，设 0 即不派发、记 `second_opinion_pending` 缺口并令 `G2` 判 `incomplete`）共同限定每个 finding 至多 1 个；S4 仅在 `run --enable-s4` 时经 `authorize_s4` 授权（记 `budget_adjusted`，`operation=authorize_s4`）后派发，每个 Prove 任务先 `reserve_s4` 再 `settle_s4`，在桶 3 总额内强制 `s4_consumed ≤ s4_limit`（`s4_limit` 随桶 3 加额/让渡同步增长）；`top_up` 桶 1 时按当前校准候选密度等比保留桶 2 且**不解除 `paused`**；严禁桶 2 闲置残余回流桶 1（Hunt），终局残余仅可留存或经 `resume --cede-verify N` → `cede_bucket2_to_bucket3` 显式让渡桶 3（要求无桶 1/桶 2 待办、在领或失败任务，否则 `StateError`；原子发一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕使重放与实时余额一致；遇长锁走收件箱 `cede`，driver 拒绝时记 `budget_adjusted`（`operation=cede_rejected`，额度不变）；调度循环从不自动调用）；`--adjudicate` 经 `allocate_adjudicate_pool` 使用操作者专项增量额度、不回扣三桶；首批完成即经 `calibrate_backpressure` 校准候选率并对低优 Hunt 背压降速，待排队 Verify 积压回落至安全水位以内由 `refresh_backpressure` 原子解除 `throttle_hunt`；`usage.py` 负责 attempt 级遥测计数写入与只读汇聚（缺失记 `null` 不虚填）。失败上报：`report_attempt_failure` 对 `in_flight` attempt 在同一事务记 `attempt_failed`（可重试重排 / 不可重试隔离），已提交 attempt 拒绝。失败语义：`LockHeldError(holder_pid)`、`StaleAttemptError`、`BudgetExhaustedError(bucket)`、`LedgerCorruptError`（→ `salvaging` 或终局 `corrupt`）。
+机制要点：**唯一 DB 连接持有者是 `ledger` 包（`dag_guard` 强制跨包零 `sqlite3`），每次写入均为 `BEGIN IMMEDIATE` 包络事务**；`submit` 事务内一并完成 done + 覆盖区间 + 工件引用 + 下游入队；`short` 锁遇同级冲突按 `busy_timeout` 有界退避；收件箱由 driver 在派发 tick 内事务消费；`EventStore.salvage_run` 重放事件重建 `guards`/`half_chains`/`connections`/`analysis_gaps`/`gate_results`/`findings`/`tasks`/`attempts` 与 `budget_dimensions`（含 `limit_val`/`settled`/`reserved`/`s4_limit`/`throttle_hunt`）；**三桶预算红线（上游 §3.4 三）**：桶 3 = 高危第二意见 + 可选 S4 机动池，未配置 `budgets.bucket_3_escalate` 时默认 `max(4, ⌈0.2×units⌉)`；第二意见由幂等键与 `max_second_opinion_per_candidate`（默认 1，设 0 即不派发、记 `second_opinion_pending` 缺口并令 `G2` 判 `incomplete`）共同限定每个 finding 至多 1 个；S4 仅在 `run --enable-s4` 或 `prepare --enable-s4`/`RunConfig.enable_s4` 经 `authorize_s4` 授权（记 `budget_adjusted`，`operation=authorize_s4`）后派发，每个 Prove 任务先 `reserve_s4` 再 `settle_s4`，在桶 3 总额内强制 `s4_consumed ≤ s4_limit`（`s4_limit` 随桶 3 加额/让渡同步增长）；`top_up` 桶 1 时按当前校准候选密度等比保留桶 2 且**不解除 `paused`**；严禁桶 2 闲置残余回流桶 1（Hunt），终局残余仅可留存或经 `resume --cede-verify N` → `cede_bucket2_to_bucket3` 显式让渡桶 3（要求无桶 1/桶 2 待办、在领或失败任务，否则 `StateError`；原子发一对 `budget_adjusted`〔桶 2 −N、桶 3 +N〕使重放与实时余额一致；遇长锁走收件箱 `cede`，driver 拒绝时记 `budget_adjusted`（`operation=cede_rejected`，额度不变）；调度循环从不自动调用）；`--adjudicate` 经 `allocate_adjudicate_pool` 使用操作者专项增量额度、不回扣三桶；首批完成即经 `calibrate_backpressure` 校准候选率并对低优 Hunt 背压降速，待排队 Verify 积压回落至安全水位以内由 `refresh_backpressure` 原子解除 `throttle_hunt`；`usage.py` 负责 attempt 级遥测计数写入与只读汇聚（缺失记 `null` 不虚填）。失败上报：`report_attempt_failure` 对 `in_flight` attempt 在同一事务记 `attempt_failed`（可重试重排 / 不可重试隔离），已提交 attempt 拒绝。失败语义：`LockHeldError(holder_pid)`、`StaleAttemptError`、`BudgetExhaustedError(bucket)`、`LedgerCorruptError`（→ `salvaging` 或终局 `corrupt`）。
 
 ### 4.6 `hosts/` — 探测与双引擎适配（HST）
 
@@ -517,7 +517,7 @@ sequenceDiagram
 | 错误（错误码） | 退出码 | 层 | 语义 | 可恢复性 |
 |---|---|---|---|---|
 | `StaleAttemptError`（`STALE_ATTEMPT`） | 3 | ledger | 迟到旧代次、已失效 attempt、in-session 租约到期或 `claim_token` 摘要不符 | 否（必须走新 attempt） |
-| `ContentConflictError`（`CONTENT_CONFLICT`） | 3 | ledger | `submit` 同 attempt 提交与已落账回执不同摘要，或 `enqueue` 同 `task_key` 传入不同 payload | 否（保留原结果/原任务定义与回执，以既定 `attempt_failed` 载荷或 `validation.json` 记冲突告警，**绝不新增第 16 个事件枚举**） |
+| `ContentConflictError`（`CONTENT_CONFLICT`） | 3 | ledger | `submit` 同 attempt 提交与已落账回执不同摘要，或 `enqueue` 同 `task_key` 传入不同 payload | 否（保留原结果/原任务定义与回执，以既定 `attempt_failed` 载荷或 `validation.json` 记冲突告警，**绝不新增第 17 个事件枚举**） |
 | `StateError` | 3 | app/ledger | 命令与当前 Run 状态不符（如对非终态 `--adjudicate`、非法迁移边） | 否（按状态机先迁到合法前态） |
 | `LockHeldError` | 3 | ledger | 写命令遇活跃长锁 | 否（等待或投递收件箱） |
 | `BudgetExhaustedError` | 3 | ledger | 指定桶耗尽 | 触发桶 2 消费/背压/`--top-up` |
@@ -542,7 +542,7 @@ sequenceDiagram
 
 1. **SQLite WAL 配置与核心逻辑表键约束**〔实现细化：以下 `PRAGMA` 与 `claims` 独立索引表为实现层细化〕：
    - 连接参数：`journal_mode=WAL`、`synchronous=FULL`、`foreign_keys=ON`、`busy_timeout` 与短锁退避对齐。
-   - 核心表及主键/唯一键（`ledger/db.py`）：`events(seq PK AUTOINCREMENT, event_id UNIQUE, run_id, revision, event_type, occurred_at, actor, payload_version, payload_sha256, payload_json, UNIQUE(run_id, revision))`（只追加 15 类型）；`tasks(task_id PK, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json, UNIQUE(run_id, task_key))`；`attempts(attempt_id PK, task_id, generation, mode, status, token_digest, expires_at, result_digest, …, UNIQUE(task_id, generation))`；`claims(attempt_id PK, run_id, task_id, token_sha256, generation, expires_at)`（仅存摘要与时限，绝不存明文 token，独立于 `0600` 权限 `claim.json`）；`artifacts(artifact_id PK, run_id, kind, layer, relative_path, size_bytes, report_generation_id, generation, …, UNIQUE(run_id, relative_path, report_generation_id))`；其余投影表 `runs`、`budget_dimensions`、`reservations`、`usage_records`、`coverage_intervals`、`units`、`findings`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`（控制收件箱是 `control/` 目录文件，不入库）。字段级契约一律以 8 份权威 Schema 为准；物理目录按层 A/B1/B2 隔离（`SYSTEM_DESIGN_V2_1.md` §3.4）。
+   - 核心表及主键/唯一键（`ledger/db.py`）：`events(seq PK AUTOINCREMENT, event_id UNIQUE, run_id, revision, event_type, occurred_at, actor, payload_version, payload_sha256, payload_json, UNIQUE(run_id, revision))`（只追加 16 类型）；`tasks(task_id PK, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json, UNIQUE(run_id, task_key))`；`attempts(attempt_id PK, task_id, generation, mode, status, token_digest, expires_at, result_digest, …, UNIQUE(task_id, generation))`；`claims(attempt_id PK, run_id, task_id, token_sha256, generation, expires_at)`（仅存摘要与时限，绝不存明文 token，独立于 `0600` 权限 `claim.json`）；`artifacts(artifact_id PK, run_id, kind, layer, relative_path, size_bytes, report_generation_id, generation, …, UNIQUE(run_id, relative_path, report_generation_id))`；其余投影表 `runs`、`budget_dimensions`、`reservations`、`usage_records`、`coverage_intervals`、`units`、`findings`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`（控制收件箱是 `control/` 目录文件，不入库）。字段级契约一律以 8 份权威 Schema 为准；物理目录按层 A/B1/B2 隔离（`SYSTEM_DESIGN_V2_1.md` §3.4）。
 2. **可观测日志与安全监测埋点**：
    - 运行诊断轨迹：`tasks/<id>/validation.json`（保留被拒原始 JSON 与校验故障明细）、`tasks/<id>/usage.json`（仅记录实测/信封遥测，缺则 `null`）、`report/AUDIT-TRAIL.md`（Run 到 Finding 全链路溯源）；
    - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。
@@ -564,7 +564,7 @@ v1 代码（`auditkit` 九包 + 22 份 schema）的迁移处置基线——**历
 | `contracts/`（5 模块）+ 22 schema | 保留壳，重建内容 | 22→8 合并为顶层 Schema + `$defs`；新增 `strip_x_keys` 与 registry 校验（SDR21-001/002/003） |
 | `snapshot/`（3 模块） | 改造 | 共享挂载（COW/硬链接/euid）、根哈希复核、双分母 |
 | `inventory/`（7 模块） | 改造 | 三档 `SyntaxIndexProvider` 接口化、条件平台矩阵、`T3/sub-20k` 合包落 `unit.schema` |
-| `ledger/`（6 模块） | 大改 | 15 事件收敛、三级锁 + `control/`、attempt/generation/`claim.json`、桶 2 消费与 `--top-up`、`salvaging` |
+| `ledger/`（6 模块） | 大改 | 16 事件收敛、三级锁 + `control/`、attempt/generation/`claim.json`、桶 2 消费与 `--top-up`、`salvaging` |
 | `hosts/`（10 模块） | 改造 | probes.json 档案化、适配器剥离 x-*、AIMD/双流熔断对齐、MCP `read_artifact` 收紧 |
 | `analysis/`（8 模块） | 改造 + 新增 `prover.py` | 甜点区包渲染、`<untrusted_derived>`、批量连接簇、等级封闭转移、`--adjudicate` 与 S4 `ProveRunner` |
 | `knowledge/`（2 模块） | 保留扩展 | 生命周期、`apis.json` 正向登记与六检/三查 |
