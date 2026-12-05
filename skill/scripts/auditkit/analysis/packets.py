@@ -207,7 +207,7 @@ def derive_output_contract(
     role: str,
     worker_result_schema: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Derive machine-readable `output_contract` aligned with `worker_result.schema.json`."""
+    """Derive machine-readable `output_contract` aligned with `task_spec.schema.json` `$defs/output_contract`."""
     schema = worker_result_schema
     if schema is None:
         try:
@@ -216,18 +216,24 @@ def derive_output_contract(
             schema = {}
     top_req = list(schema.get("required") or ["schema_version", "task_id", "attempt_id", "kind", "coverage", "records", "overflow"])
     step_props = (((schema.get("$defs") or {}).get("step") or {}).get("properties") or {})
-    role_enum = list((step_props.get("role") or {}).get("enum") or ["source", "hop", "sink"])
-    return {
+    step_req = list((((schema.get("$defs") or {}).get("step") or {}).get("required") or ["path", "line", "role", "note"]))
+    step_prop_names = list(step_props.keys()) if isinstance(step_props, dict) and step_props else ["path", "line", "symbol", "role", "note", "lang"]
+    task_kind = "recon" if role == "recon" else ("hunt" if role in ("triage", "connect") else role)
+    out: Dict[str, Any] = {
         "schema_id": str(schema.get("$id") or "worker_result.schema.json"),
         "schema_version": "2.1",
-        "task_kind": "recon" if role == "recon" else role,
+        "task_kind": task_kind,
         "required_top_level": top_req,
         "step_schema": {
-            "required": ["path", "line", "role", "note"],
-            "role_enum": role_enum,
+            "required": step_req,
+            "properties": step_prop_names,
         },
-        "forbidden_roles": ["propagate"],
+        "instructions": "step.role must be one of source|hop|sink; forbidden_roles: propagate",
     }
+    if role == "verify":
+        out["allowed_verdicts"] = list(CLOSED_VERDICT_LEVEL_MATRIX.keys())
+        out["allowed_evidence_levels"] = ["E1", "E2", "E3"]
+    return out
 
 
 def _as_text(value: Any) -> str:
@@ -507,7 +513,7 @@ class PacketBuilder:
 
         kind = task_kind or role
         omitted_counts: Dict[str, int] = {"ranges": 0, "chars": 0, "derived_items": 0}
-        contract_spec = derive_output_contract(role)
+        contract_spec = derive_output_contract(kind if kind in ("recon", "hunt", "verify", "prove") else role)
 
         def _bounded(label: str, body: str) -> str:
             """Per-segment budget cap (SDR21-026a): honest truncation, counted omission."""

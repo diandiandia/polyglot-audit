@@ -473,6 +473,18 @@ def write_validation_log(
     }
     if extra:
         log_obj.update(extra)
+    try:
+        wr_schema = load_schema("worker_result")
+        vlog_subschema = (wr_schema.get("$defs") or {}).get("validation_log")
+        if isinstance(vlog_subschema, dict):
+            vlog_violations = validate(log_obj, vlog_subschema)
+            if vlog_violations:
+                raise ValidationRejected(
+                    f"validation_log payload violates worker_result.$defs.validation_log: {vlog_violations[0]}",
+                    violations=vlog_violations,
+                )
+    except SchemaLoadError:
+        pass
     validation_path.write_text(json.dumps(log_obj, indent=2, ensure_ascii=False), encoding="utf-8")
     return validation_path
 

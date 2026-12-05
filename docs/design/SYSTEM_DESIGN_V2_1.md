@@ -275,7 +275,7 @@ flowchart TB
 
 | 能力 | Claude Code 参数 | Codex 参数 |
 |---|---|---|
-| 无头执行与用量输出 | `--print` + `--output-format json` / `stream-json`（采集结果 `usage`/费用/窗口/子 agent 统计） | `codex exec --json`，`-o` 取结果（采集 `turn.completed` `usage`） |
+| 无头执行与用量输出 | `--print` + `--output-format json` / `stream-json`（采集结果 `usage` 统计） | `codex exec --json`，`-o` 取结果（采集 `turn.completed` `usage`） |
 | 结构化输出 | `--json-schema`（下发前剥离 `x-*` 注解键） | `--output-schema`（同左） |
 | 只读与目录隔离（必选） | `--tools "Read,Grep,Glob"`、`--permission-mode dontAsk`、`--setting-sources user`、独立任务 `cwd`，按需 `--add-dir` | `--sandbox read-only`、`-C` 指向任务目录（目标以绝对路径读取） |
 | 修复与限额（按需） | `--resume <session>`、`--max-budget-usd`、`--model`/`--effort` | `codex exec resume`、driver 超时 + token 统计兜底、`-m`/`-c` |
@@ -338,7 +338,7 @@ flowchart LR
 1. **快照解耦复用与双分母**：
    - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，`scope.include`/`exclude` 支持路径感知的 `**` 零或多层目录匹配以免遗漏顶层入口文件，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；同步采集可选 `source_control` 版本控制只读元信息（非 Git 仓如实记录而不阻断）；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
    - **scope 通配语义（2026-12-05 P3 定义，消除未定义行为）**：① 模式与路径归一化**仅剥离字面量 `./` 前缀**（可重复），点文件名逐字保留——`.env` 永远匹配 `.env`，绝不被字符集剥成 `env`（`lstrip("./")` 类字符集剥离已判定为缺陷并禁止）；② `*` 为**单路径段**通配（fnmatch 语义，不跨 `/`，但可命中以点开头的段名）；③ `**` 为**跨层**通配：`dir/**/` 形式命中 `dir/` 下**零或多层**子目录（故 `dir/**/*.ext` 同时命中顶层 `dir/a.ext` 与嵌套 `dir/sub/b.ext`），裸 `**` 命中任意路径；④ 模式无 `/` 时附加**basename 回退匹配**（`Makefile` 命中任意目录下同名文件）；⑤ 匹配在正斜杠规范路径上进行（反斜杠先归一为 `/`）。
-   - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
+   - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用，并在按 `scope`（`include`/`exclude`/`languages`）规划切片时过滤复用快照文件清单（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
    - **双分母**：报表同步列明 `snapshot_total`（全快照总量）与 `plan_scoped_total`（本 Run 计划范围分母）。**量纲裁决**：同名的两套计量各有固定量纲——`run.json`/`plan` 的 `denominators`、`run_prepared` 事件与 `G0` 以文件数计（`planned_units_original` 等另以单元数计）；`coverage.py` 与 `REPORT.md`/`COVERAGE.md` 的覆盖率以行数计，首屏显式标注 `(lines)`；`G1` 以原始计划单元对账。事件载荷字段不改名，以免破坏重放。
 2. **三档语法与调用邻域索引**：
    - `ast_exact`：Python 直接调用标准库内置 `ast` 提取精确函数/类边界与调用点；
@@ -369,9 +369,9 @@ flowchart LR
    - **独立性与软上限**：强制要求 `verify_attempt_id != hunt_attempt_id` 独立上下文闸门，严禁旁路直写 Findings，并对 Verifier 越界阅读深度与高危变体搜索设**由 `RunConfig` 透传的可配置单任务文件数（`verify_max_files`）/阅读跳数软上限，触顶时明确截断并留痕为 `needs_validation` 或分析缺口**。
    - **高危第二意见**：**`High`/`Critical` 的 `confirmed` 发现各派生 1 个第二意见 Verify 任务**（幂等键 `verify:second-opinion:<finding_id>` 保证每条发现至多 1 次，占用桶 3；`budgets.max_second_opinion_per_candidate` 默认 1，设 0 即关闭，此时记 `second_opinion_pending` 缺口且 `G2` 判 `incomplete`）；策略由 `RunConfig.second_opinion_mode` 选择：默认 `heterogeneous`（指示宿主改派异构模型），单模型环境应配置 `reverse_challenge`（先假定已被保护再找绕过铁证）。`in-session` 模式下系统无法检测宿主是否真的换了模型，`heterogeneous` 只是路由指示；`driver` 模式只有单一适配器即同一模型，`heterogeneous` 第二意见除记 `second_opinion_same_driver_model` 缺口显式披露外，提示渲染器自动附加同模型反向挑战引导以抑制同源确认偏误；第二意见与原裁决一致记 `corroborated`，冲突则降级为 `needs_validation` 并保留双方意见（`conflict_demoted`）。
    - **裁决 × 证据等级封闭转移矩阵（`finding.schema.json` 强制校验）**：
-     - 合法终局组合：`confirmed → {E2, E3}`；`needs_validation → {E1}`（必附封闭枚举 `blockers` 与 `validation_plan`）；`rejected → {E1, E2}`（**强制要求可核验反证锚点**；`E2` 须反证过强锚点判据，永不 `E3`）；`unverified → {E1}`（队列未能执行，**绝不伪装成安全**）。
-     - **严格单调转移**：初始一律 `E1`；满足强锚点（路径+行+符号词元真实存在）与逐跳证据才升 `E2`；仅经 OS 沙箱 S4 动态复现记录（`prove/<id>.json`）才升 `E3`；因因子理由缺失降级时经唯一收口统一回落 `E1`（不存在 `E3` 直降路径），校验器拦截一切非法跨级或组合（如 `rejected+E3`、无 S4 宣称 `E3`）。
-   - **`I × X` 定级映射与 `E1` 增量补全**：严格按已证实影响 `I(1..4)` × 可利用性 `X(1..4)` 计算严重度与紧迫度（`P0`: Critical 或 High+X=4；`P1`: 其余 High 或 Medium+X=4；`P2`: 其余 Medium 或 Low+X≥3；`P3`: 其余 Low/Info；`needs_validation` 仅算验证优先级 `V1..V3`）；支持受约束调整严重度 ±1 档并记录操作者与理由后重算最终紧迫度；`finalize --adjudicate` 允许补充外部阻断事实在不碰快照与 Hunt 下把 `E1` 复核升级。
+     - 合法终局组合：`confirmed → {E2, E3}`（须含强锚点且 `steps >= 2` 才可升 `E2`）；`needs_validation → {E1}`（必附封闭枚举 `blockers` 与 `validation_plan`）；`rejected → {E1, E2}`（**强制要求可核验反证锚点**；`E2` 须反证过强锚点判据，永不 `E3`）；`unverified → {E1}`（队列未能执行，**绝不伪装成安全**）。
+     - **严格单调转移**：初始一律 `E1`；满足强锚点（路径+行+符号词元真实存在）与逐跳证据（至少两跳或对应支撑锚点）才升 `E2`；仅经 OS 沙箱 S4 动态复现记录（`prove/<id>.json`）才升 `E3`；因因子理由缺失降级时经唯一收口统一回落 `E1`（不存在 `E3` 直降路径），校验器拦截一切非法跨级或组合（如 `rejected+E3`、无 S4 宣称 `E3`）。
+   - **`I × X` 定级映射与 `E1` 增量补全**：严格按已证实影响 `I(1..4)` × 可利用性 `X(1..4)` 计算严重度与紧迫度（`P0`: Critical 或 High+X=4；`P1`: 其余 High 或 Medium+X=4；`P2`: 其余 Medium 或 Low+X≥3；`P3`: 其余 Low/Info；`needs_validation` 与 `unverified` 等非终局/待验证项仅算验证优先级 `V1..V3`）；支持受约束调整严重度 ±1 档并记录操作者与理由后重算最终紧迫度；`finalize --adjudicate` 允许补充外部阻断事实在不碰快照与 Hunt 下把 `E1` 复核升级。
 
 | 影响 `I` \ 可利用性 `X` | **4**（未认证远程默认配置） | **3**（低权认证/常见非默认） | **2**（邻接/交互/竞态/高权） | **1**（仅本地或特权） |
 |---|---|---|---|---|
@@ -380,7 +380,7 @@ flowchart LR
 | **2**（有限越界） | Medium (`P1`) | Medium (`P2`) | Low (`P3`) | Low (`P3`) |
 | **1**（轻微信息暴露） | Low (`P2`) | Low (`P2`) | Low (`P3`) | Info (`P3`) |
 
-4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4`（或 `prepare --enable-s4` / `RunConfig.enable_s4` 预授权）在 Run 未处于 `paused`/`corrupt` 等中断态时开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；执行前必须同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
+4. **可选 `S4` 动态复现（`E3` 唯一生产者）**：默认关闭，仅经 `run --enable-s4`（或 `prepare --enable-s4` / `RunConfig.enable_s4` 预授权）在 Run 未处于 `paused`/`corrupt` 等中断态时开启并从桶 3 支取额度，对选定高危 `confirmed` 项做最小化复现；CLI 未显式授权（fail-closed）或执行前未同时满足四项 OS 沙箱条件（**无外部网络、目标只读、仅可写指定临时目录、CPU/内存/时长硬上限**，缺任一条件即拒绝执行并维持静态等级）。由系统自身拉起目标命令时，先经同一沙箱包装前缀（`wrapper`）、环境、工作目录与 rlimit 拉起自探针子进程，**在 OS 层实测**四项条件（网卡仅 `lo`、目标根不可写、临时目录可写、生效 rlimit 不高于申请值），并将探针证据记录到 `prove/<id>.json`（`os_probe`）；实测与声明不符或探针无法运行即拒绝；嵌入方注入的执行器由嵌入方自证。成功后落盘 `prove/<id>.json` 并在 `provenance` 绑定 `Prove` 任务。
 
 ---
 

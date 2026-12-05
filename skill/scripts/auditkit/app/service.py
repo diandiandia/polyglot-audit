@@ -156,6 +156,7 @@ from auditkit.contracts.gates import GateEngine
 from auditkit.contracts.schema_validator import (
     SchemaValidator,
     load_schema,
+    strip_x_keys,
 )
 from auditkit.contracts.semantic_validator import (
     SemanticValidator,
@@ -3171,15 +3172,33 @@ class AuditService:
             "SELECT snapshot_id FROM runs WHERE run_id = ?", (run_id,)
         ).fetchone()
         run_snapshot_id = (run_row["snapshot_id"] if run_row else "") or ""
+        cfg_max_files: Optional[int] = None
+        cfg_max_hops: Optional[int] = None
+        try:
+            db_list_row = conn.execute("PRAGMA database_list").fetchone()
+            db_file = db_list_row["file"] if db_list_row and hasattr(db_list_row, "keys") else (db_list_row[2] if db_list_row else "")
+            if db_file:
+                cfg_p = Path(db_file).parent / "config.json"
+                if cfg_p.is_file():
+                    cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    if isinstance(cfg_obj.get("verify_max_files"), int) and cfg_obj["verify_max_files"] >= 1:
+                        cfg_max_files = cfg_obj["verify_max_files"]
+                    if isinstance(cfg_obj.get("verify_max_hops"), int) and cfg_obj["verify_max_hops"] >= 1:
+                        cfg_max_hops = cfg_obj["verify_max_hops"]
+        except (OSError, ValueError, TypeError):
+            pass
         enqueued: List[Dict[str, Any]] = []
         for cand in candidates:
             cand_id = cand.get("candidate_id", "")
             if not cand_id:
                 continue
             try:
-                spec = self._validated_task_spec(
-                    verifier.build_verify_task(cand, snapshot_id=run_snapshot_id)
-                )
+                raw_vspec = verifier.build_verify_task(cand, snapshot_id=run_snapshot_id)
+                if cfg_max_files is not None:
+                    raw_vspec["max_files"] = cfg_max_files
+                if cfg_max_hops is not None:
+                    raw_vspec["max_hops"] = cfg_max_hops
+                spec = self._validated_task_spec(raw_vspec)
             except AuditError as e:
                 self._record_gap(
                     store,
@@ -3506,16 +3525,58 @@ class AuditService:
         stamped: List[Dict[str, Any]] = []
         snapshot_data: Optional[Dict[str, Any]] = None
         v_max_files: int = VARIANT_SEARCH_MAX_FILES
+        v_max_hops: Optional[int] = None
         try:
             cfg_p = run_path / "config.json"
             if cfg_p.is_file():
-                cfg_v = json.loads(cfg_p.read_text(encoding="utf-8")).get("verify_max_files")
+                cfg_data = json.loads(cfg_p.read_text(encoding="utf-8"))
+                cfg_v = cfg_data.get("verify_max_files")
                 if isinstance(cfg_v, int) and cfg_v >= 1:
                     v_max_files = cfg_v
+                cfg_h = cfg_data.get("verify_max_hops")
+                if isinstance(cfg_h, int) and cfg_h >= 1:
+                    v_max_hops = cfg_h
         except (OSError, ValueError):
             pass
         for f in findings:
             f["run_id"] = run_id
+            if (
+                v_max_hops is not None
+                and f.get("verdict") == "confirmed"
+                and isinstance(f.get("steps"), list)
+                and len(f["steps"]) > v_max_hops
+            ):
+                orig_steps = len(f["steps"])
+                prev_level = str(f.get("evidence_level") or "E2")
+                f["steps"] = list(f["steps"][:v_max_hops])
+                f["verdict"] = "needs_validation"
+                f["evidence_level"] = "E1"
+                r0 = f.get("rating") if isinstance(f.get("rating"), dict) else {}
+                f["rating"] = Verifier._pending_rating(
+                    int(r0.get("impact") or 3),
+                    int(r0.get("exploitability") or 3),
+                )
+                f.setdefault("evidence_history", []).append({
+                    "from_level": prev_level if prev_level in ("E1", "E2", "E3") else "E2",
+                    "to_level": "E1",
+                    "attempt_id": str(claim.get("attempt_id") or "program"),
+                    "reason": f"demoted: trace steps ({orig_steps}) exceeded verify_max_hops ({v_max_hops})",
+                })
+                blockers = f.setdefault("blockers", [])
+                if "soft_cap_truncated" not in blockers:
+                    blockers.append("soft_cap_truncated")
+                f["validation_plan"] = (
+                    f"Trace truncated at soft cap {v_max_hops} hops (had {orig_steps}); extend path inspection"
+                )
+                self._record_gap(
+                    store,
+                    run_id,
+                    "soft_cap_truncated",
+                    f"Trace step count {orig_steps} exceeded verify_max_hops {v_max_hops}",
+                    dimension="max_hops",
+                    finding_id=str(f.get("finding_id") or ""),
+                    in_tx=in_tx,
+                )
             if f.get("verdict") == "confirmed":
                 # SR-008/SR-011 (H′ demotion semantics on the service store
                 # path): a confirmed finding requires rating factor reasons.
@@ -4272,14 +4333,17 @@ class AuditService:
                 "unreachable source conditions, or non-exploitable sink parameters before confirming."
             )
         contract_hint = (
-            "\n\nReturn ONLY a JSON object satisfying worker_result.schema.json with "
+            "\n\nReturn ONLY a JSON object satisfying worker_result.schema.json (top-level additionalProperties=false; "
+            "do NOT place snapshot_id or unit_id at the top level) with "
             "\"schema_version\": \"2.1\", "
             f"\"task_id\": \"{claim['task_id']}\", "
             f"\"attempt_id\": \"{claim['attempt_id']}\", "
+            f"\"kind\": \"{packet.get('task_kind', 'hunt')}\", "
+            "\"coverage\": [{\"schema_version\": \"2.1\", "
             f"\"snapshot_id\": \"{packet.get('snapshot_id', '')}\", "
             f"\"unit_id\": \"{packet.get('unit_id', '')}\", "
-            f"\"kind\": \"{packet.get('task_kind', 'hunt')}\", "
-            "\"coverage\": [...], \"records\": [...], \"overflow\": [...]."
+            "\"dimension\": \"context_supplied\", \"ranges\": [...]}], "
+            "\"records\": [...], \"overflow\": [...]."
         )
         return f"{prompt_text}{driver_so_note}{contract_hint}"
 
@@ -4369,7 +4433,16 @@ class AuditService:
 
         if driver_adapter is None and execute_fn is None:
             binary = self._resolve_host_binary(host)
-            driver_adapter = build_driver_adapter(host, binary, timeout_seconds=task_timeout)
+            worker_schema = strip_x_keys(load_schema("worker_result", self.schemas_dir))
+            snap_dir = run_path / "snapshot"
+            driver_adapter = build_driver_adapter(
+                host,
+                binary,
+                timeout_seconds=task_timeout,
+                add_dir=str(snap_dir.resolve()) if snap_dir.is_dir() else None,
+                output_schema=worker_schema,
+                use_json_events=True,
+            )
 
         with RunLock(run_path, lock_kind="long", command="run"):
             with contextlib.closing(self._open_run_db(run_path)) as conn:
@@ -5801,13 +5874,53 @@ class AuditService:
 
                 # --- Real gate inputs (SD §3.4 / §5.3) -------------------------------
                 # G1: plan/report original unit inventory vs DB COMPLETED non-cont hunt
-                # tasks, plus any unresolved overflow / skipped_ranges / unexamined gaps.
+                # tasks, plus any unresolved overflow / skipped_ranges / unexamined gaps
+                # and context_supplied interval reconciliation when context intervals exist.
                 plan_units = plan_dict.get("hunt_units", len(plan_dict.get("units", [])))
-                db_hunt_tasks = conn.execute(
-                    "SELECT count(*) AS cnt FROM tasks "
-                    "WHERE run_id = ? AND kind = 'hunt' AND state = 'done' AND task_key NOT LIKE 'cont:%'",
+                plan_dispatch_units = [
+                    u
+                    for u in (plan_dict.get("units") or [])
+                    if isinstance(u, dict) and u.get("disposition", "deep_audit") != "inventory_only"
+                ]
+                completed_unit_ids = {
+                    str(r["task_key"])[len("hunt:") :]
+                    for r in conn.execute(
+                        "SELECT task_key FROM tasks "
+                        "WHERE run_id = ? AND kind = 'hunt' AND state = 'done' AND task_key LIKE 'hunt:%'",
+                        (run_id,),
+                    ).fetchall()
+                }
+                db_hunt_tasks = len(completed_unit_ids)
+                ctx_intervals_by_path: Dict[str, List[Tuple[int, int]]] = {}
+                for crow in conn.execute(
+                    "SELECT path, start_line, end_line FROM coverage_intervals "
+                    "WHERE run_id = ? AND dimension = 'context_supplied'",
                     (run_id,),
-                ).fetchone()["cnt"]
+                ).fetchall():
+                    ctx_intervals_by_path.setdefault(str(crow["path"]), []).append(
+                        (int(crow["start_line"]), int(crow["end_line"]))
+                    )
+                unmet_context_units: List[str] = []
+                if ctx_intervals_by_path and plan_dispatch_units:
+                    from auditkit.reporting.coverage import subtract_intervals
+
+                    for pu in plan_dispatch_units:
+                        uid = str(pu.get("unit_id") or "")
+                        if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
+                            continue
+                        for rng in (pu.get("ranges") or []):
+                            if not isinstance(rng, dict):
+                                continue
+                            rpath = str(rng.get("path") or "")
+                            rs = int(rng.get("line_start") or 0)
+                            re_ = int(rng.get("line_end") or 0)
+                            if rpath and rs >= 1 and re_ >= rs:
+                                missing_segs = subtract_intervals(
+                                    [(rs, re_)], ctx_intervals_by_path.get(rpath, [])
+                                )
+                                if missing_segs:
+                                    unmet_context_units.append(uid)
+                                    break
                 overflow_records = [
                     e["payload"]
                     for e in events
@@ -5832,18 +5945,20 @@ class AuditService:
                     and e["payload"].get("gap_kind") == "unexamined_categories"
                     and not e["payload"].get("resolved")
                 ]
-                g1_res = GateEngine().evaluate(
-                    run_id,
-                    "G1",
-                    {
-                        "total_units": plan_units,
-                        "completed_units": db_hunt_tasks,
-                        "overflow_records": overflow_records,
-                        "unresolved_skipped_ranges": unresolved_skipped,
-                        "unexamined_categories": unresolved_unexamined,
-                        "revision": current_rev,
-                    },
-                )
+                g1_ctx: Dict[str, Any] = {
+                    "overflow_records": overflow_records,
+                    "unresolved_skipped_ranges": unresolved_skipped,
+                    "unexamined_categories": unresolved_unexamined,
+                    "unmet_context_units": unmet_context_units,
+                    "revision": current_rev,
+                }
+                if plan_dispatch_units:
+                    g1_ctx["plan_units"] = plan_dispatch_units
+                    g1_ctx["completed_unit_ids"] = completed_unit_ids
+                else:
+                    g1_ctx["total_units"] = plan_units
+                    g1_ctx["completed_units"] = db_hunt_tasks
+                g1_res = GateEngine().evaluate(run_id, "G1", g1_ctx)
 
                 # Plan-coverage invariant: planned hunt work with no attempt record at
                 # all was never dispatched; recon/verify tasks that never reached done

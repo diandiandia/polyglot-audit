@@ -361,12 +361,16 @@ class TestContractsV21(unittest.TestCase):
         }
         plan = {"units": [{"unit_id": "u1"}], "coverage_strategy": "tiered"}
 
-        g0 = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "revision": 1})
+        g0 = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "three_roots_verified": True, "revision": 1})
         self.assertEqual(g0.status, "pass")
+
+        # G0 fails closed when three_roots_verified is omitted or False
+        g0_omitted = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "revision": 1})
+        self.assertEqual(g0_omitted.status, "fail")
 
         # G0 fails when exclusions lack rule
         bad_manifest = dict(manifest, excluded=[{"path": ".git", "reason": "vcs dir"}])
-        g0_bad = engine.evaluate("run-1", "G0", {"manifest": bad_manifest, "plan": plan, "revision": 1})
+        g0_bad = engine.evaluate("run-1", "G0", {"manifest": bad_manifest, "plan": plan, "three_roots_verified": True, "revision": 1})
         self.assertEqual(g0_bad.status, "fail")
 
         # G1 filters out continuation children from original unit denominator
@@ -466,7 +470,7 @@ class TestContractsV21(unittest.TestCase):
         )
         self.assertEqual(g3_blocked.status, "fail")
 
-        # G4 checks mandatory portable.json & export_locked
+        # G4 checks mandatory portable.json & export_locked (fail-closed if omitted)
         g4_bad = engine.evaluate(
             "run-1",
             "G4",
@@ -475,10 +479,23 @@ class TestContractsV21(unittest.TestCase):
                 "export_sanitized_b1": True,
                 "export_sanitized_b2": True,
                 "portable_present": False,
+                "skill_review_present": True,
                 "revision": 3,
             },
         )
         self.assertEqual(g4_bad.status, "fail")
+
+        g4_omitted = engine.evaluate(
+            "run-1",
+            "G4",
+            {
+                "revision_consistent": True,
+                "export_sanitized_b1": True,
+                "export_sanitized_b2": True,
+                "revision": 3,
+            },
+        )
+        self.assertEqual(g4_omitted.status, "fail")
 
         with self.assertRaises(InvalidInputError):
             GateVerdict("G3", "not_applicable", [], 1, reason=None)

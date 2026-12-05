@@ -182,6 +182,9 @@
         "step",
         "fingerprint",
         "rating",
+        "remediation",
+        "variant_search",
+        "second_opinion",
         "provenance",
         "prove_record",
         "evidence_transition"

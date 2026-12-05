@@ -51,7 +51,8 @@
       "enum": [
         "claude",
         "codex",
-        "in_session"
+        "in_session",
+        "session"
       ]
     },
     "context_window_tokens": {

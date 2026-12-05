@@ -651,6 +651,52 @@ class UnitPlanner:
         }
 
 
+def _filter_files_by_scope(files: List[Dict[str, Any]], scope: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Apply RunConfig `scope` (`include`/`exclude`/`languages`) on top of a frozen snapshot manifest.
+
+    Enables `prepare --snapshot-from <prior-run>` partition runs to reuse a full-repo
+    snapshot while narrowing `plan_scoped_total` and unit creation to the configured scope.
+    """
+    if not isinstance(scope, dict) or not scope:
+        return list(files)
+    from auditkit.inventory.rules import ExclusionRules, _glob_matches
+
+    raw_includes = scope.get("include")
+    includes = [str(p) for p in raw_includes] if isinstance(raw_includes, list) else []
+    include_active = bool(includes) and includes != ExclusionRules.UNIVERSAL_INCLUDE
+
+    raw_excludes = scope.get("exclude")
+    excludes = [str(p) for p in raw_excludes] if isinstance(raw_excludes, list) else []
+
+    raw_langs = scope.get("languages")
+    allowed_langs = (
+        {str(lang).strip().lower() for lang in raw_langs if str(lang).strip()}
+        if isinstance(raw_langs, list) and raw_langs
+        else set()
+    )
+
+    if not include_active and not excludes and not allowed_langs:
+        return list(files)
+
+    filtered: List[Dict[str, Any]] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        relpath = str(entry.get("path") or "")
+        if not relpath:
+            continue
+        if excludes and any(_glob_matches(relpath, pat) for pat in excludes):
+            continue
+        if include_active and not any(_glob_matches(relpath, pat) for pat in includes):
+            continue
+        if allowed_langs:
+            lang_val = str(entry.get("language") or "unknown").strip().lower()
+            if lang_val not in allowed_langs:
+                continue
+        filtered.append(entry)
+    return filtered
+
+
 def plan_run(
     manifest: Any,
     probe_caps: Optional[Dict[str, Any]],
@@ -666,11 +712,13 @@ def plan_run(
     """Build full S0 plan: platform matrix, 3-tier syntax index, CallGraph, units, and denominators."""
     manifest_dict = manifest.to_dict() if hasattr(manifest, "to_dict") else dict(manifest)
     snapshot_id = str(manifest_dict["snapshot_id"])
-    files = list(manifest_dict.get("files") or [])
+    all_manifest_files = list(manifest_dict.get("files") or [])
+    files = _filter_files_by_scope(all_manifest_files, scope)
     non_binary = [f for f in files if not f.get("is_binary") and f.get("encoding") != "binary"]
+    scoped_manifest_dict = dict(manifest_dict, files=files)
 
     # 1. Conditional platform matrix (TS->JS, C++->C on signals, Kotlin/Scala->JVM or platform_unknown)
-    platform_matrix = LanguageResolver().resolve(manifest_dict, snapshot_root=snapshot_root)
+    platform_matrix = LanguageResolver().resolve(scoped_manifest_dict, snapshot_root=snapshot_root)
 
     # 2. Three-tier syntax index + CallGraph + S0 framework anchors
     syntax_idx: Dict[str, Dict[str, Any]] = {}
@@ -680,7 +728,7 @@ def plan_run(
 
     if snapshot_root:
         syn_res = build_syntax_index(
-            manifest_dict,
+            scoped_manifest_dict,
             snapshot_root,
             probe_caps=probe_caps,
             tool_executor=tool_executor,
@@ -689,7 +737,7 @@ def plan_run(
         syntax_idx = syn_res["file_index"]
         call_graph_dict = syn_res["call_graph"].to_dict()
         parse_fidelity_matrix = syn_res["parse_fidelity_matrix"]
-        framework_anchors = extract_framework_anchors(manifest_dict, snapshot_root)
+        framework_anchors = extract_framework_anchors(scoped_manifest_dict, snapshot_root)
 
     # 3. Signal scan (binary files skipped strictly)
     knowledge_root = getattr(knowledge, "knowledge_root", knowledge) if knowledge is not None else None
@@ -739,7 +787,7 @@ def plan_run(
     )
 
     denoms = manifest_dict.get("denominators") or {}
-    snapshot_total = int(denoms.get("snapshot_total", len(files)))
+    snapshot_total = int(denoms.get("snapshot_total", len(all_manifest_files)))
     plan_scoped_total = len(non_binary)
     # SDR21-001: planned units are produced contract payloads -- every unit
     # MUST pass the authoritative unit schema before the plan is published

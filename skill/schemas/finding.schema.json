@@ -137,7 +137,7 @@
       "$ref": "#/$defs/rating"
     },
     "remediation": {
-      "type": "object"
+      "$ref": "#/$defs/remediation"
     },
     "variants": {
       "type": "array",
@@ -168,6 +168,9 @@
         "reason": {
           "type": "string"
         },
+        "rationale": {
+          "type": "string"
+        },
         "anchors": {
           "type": "array",
           "items": {
@@ -186,10 +189,10 @@
       "type": "string"
     },
     "variant_search": {
-      "type": "object"
+      "$ref": "#/$defs/variant_search"
     },
     "second_opinion": {
-      "type": "object"
+      "$ref": "#/$defs/second_opinion"
     },
     "prove_record": {
       "$ref": "#/$defs/prove_record"
@@ -614,6 +617,130 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "reproduced_at": {
+          "type": "string"
+        },
+        "os_probe": {
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "measured",
+                "executor_attested"
+              ]
+            },
+            "wrapper": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checks": {
+              "type": "object"
+            },
+            "measured": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "remediation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "where": {
+          "type": "string"
+        },
+        "change": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "regression_test": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "variant_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "searched_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "unsearched_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "second_opinion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.1"
+        },
+        "resolution": {
+          "enum": [
+            "corroborated",
+            "conflict_demoted",
+            "reverse_challenge_reviewed"
+          ]
+        },
+        "strategy": {
+          "enum": [
+            "heterogeneous",
+            "reverse_challenge"
+          ]
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "verified",
+            "done"
+          ]
+        },
+        "primary": {
+          "type": "object"
+        },
+        "secondary": {
+          "type": "object"
+        },
+        "perspective": {
+          "type": "string"
+        },
+        "counter_hypothesis": {
           "type": "string"
         }
       }

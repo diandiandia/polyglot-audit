@@ -1886,6 +1886,73 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-117",
+      "source_swr": [
+        "SWR21-015",
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "driver 生产适配器透传 stripped schema/--add-dir/Codex --json；derive_output_contract 严格通过 task_spec Schema 且 _build_worker_prompt 禁顶层 snapshot_id/unit_id",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-118",
+      "source_swr": [
+        "SWR21-001",
+        "SWR21-012",
+        "SWR21-021"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "run_config.host_adapter 放行 session；finding/worker_result 补全嵌套块；write_validation_log 强制校验 $defs/validation_log 拒未注册键",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/contracts/test_contracts.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-119",
+      "source_swr": [
+        "SWR21-005"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "GateEngine 安全关键前提 fail-closed 默认 False（three_roots_verified/portable_present/skill_review_present）、G1 校验 unmet_context_units 与全量 check_architecture_dag",
+      "evidence": [
+        "tests/contracts/test_contracts.py",
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/contracts/test_v21_registry_and_dag.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-120",
+      "source_swr": [
+        "SWR21-009",
+        "SWR21-020"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "plan_run 按 scope 过滤 --snapshot-from 复用文件并正确缩窄 plan_scoped_total 通过 G0；verify_max_hops 从 RunConfig 透传并在触顶时降级 E1",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

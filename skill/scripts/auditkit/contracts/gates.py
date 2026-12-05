@@ -134,12 +134,12 @@ class GateEngine:
         checks: List[GateCheck] = []
         manifest = ctx.get("manifest")
         plan = ctx.get("plan")
-        three_roots_ok = ctx.get("three_roots_verified", True)
+        three_roots_ok = bool(ctx.get("three_roots_verified", False))
 
         if three_roots_ok:
             checks.append(GateCheck("G0-0", "Three-Root Isolation", "pass", "Run dir isolated from target and skill", run_id))
         else:
-            checks.append(GateCheck("G0-0", "Three-Root Isolation", "fail", "Run dir violates three-root separation"))
+            checks.append(GateCheck("G0-0", "Three-Root Isolation", "fail", "Run dir violates or omitted three-root separation check"))
 
         if not isinstance(manifest, dict):
             checks.append(GateCheck("G0-1", "Snapshot Manifest", "fail", "Missing snapshot manifest"))
@@ -197,7 +197,7 @@ class GateEngine:
         files = manifest.get("files") or []
         denoms = manifest.get("denominators") or {}
         snap_total = denoms.get("snapshot_total", len(files))
-        scoped_total = denoms.get("plan_scoped_total", ctx.get("plan_scoped_files", len(files)))
+        scoped_total = ctx.get("plan_scoped_files", denoms.get("plan_scoped_total", len(files)))
         if files and isinstance(plan, dict) and "units" in plan and scoped_total <= snap_total:
             checks.append(
                 GateCheck(
@@ -276,12 +276,13 @@ class GateEngine:
         skipped = ctx.get("unresolved_skipped_ranges") or ctx.get("skipped_ranges") or []
         unexamined = ctx.get("unexamined_categories") or []
         overflows = ctx.get("overflow_records") or []
+        unmet_context_units = ctx.get("unmet_context_units") or []
         has_packet_overflow = bool(ctx.get("packet_overflow")) or any(
             isinstance(o, dict) and (o.get("estimated_count", 0) > 0 or o.get("dimension") == "packet_overflow")
             for o in overflows
         )
 
-        if skipped or unexamined or has_packet_overflow:
+        if skipped or unexamined or has_packet_overflow or unmet_context_units:
             checks.append(
                 GateCheck(
                     "G1-2",
@@ -289,7 +290,8 @@ class GateEngine:
                     "fail",
                     (
                         f"Undigested analysis gaps block complete: "
-                        f"skipped_ranges={len(skipped)}, unexamined={len(unexamined)}, packet_overflow={has_packet_overflow}"
+                        f"skipped_ranges={len(skipped)}, unexamined={len(unexamined)}, "
+                        f"packet_overflow={has_packet_overflow}, unmet_context_units={len(unmet_context_units)}"
                     ),
                 )
             )
@@ -458,8 +460,8 @@ class GateEngine:
         revision_consistent = bool(ctx.get("revision_consistent", False))
         export_sanitized_b1 = bool(ctx.get("export_sanitized_b1", ctx.get("export_sanitized", False)))
         export_sanitized_b2 = bool(ctx.get("export_sanitized_b2", ctx.get("export_sanitized", False)))
-        portable_present = bool(ctx.get("portable_present", True))
-        skill_review_present = bool(ctx.get("skill_review_present", True))
+        portable_present = bool(ctx.get("portable_present", False))
+        skill_review_present = bool(ctx.get("skill_review_present", False))
 
         if revision_consistent:
             checks.append(GateCheck("G4-1", "Revision & Artifacts Consistency", "pass", f"Revision {revision} reconciled"))
@@ -518,6 +520,7 @@ class GateEvaluator(GateEngine):
                 "manifest": manifest,
                 "plan": plan,
                 "revision": revision,
+                "three_roots_verified": True,
                 "coverage_strategy": (plan or {}).get("coverage_strategy", "exhaustive") if isinstance(plan, dict) else None,
             },
         )
@@ -587,6 +590,8 @@ class GateEvaluator(GateEngine):
             {
                 "revision_consistent": revision_consistent,
                 "export_sanitized": export_sanitized,
+                "portable_present": True,
+                "skill_review_present": True,
                 "revision": revision,
             },
         )

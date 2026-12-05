@@ -284,7 +284,13 @@ class ReportGenerator:
         if gate_context is not None and engine is not None:
             # SDR21-005: G3/G4 facts come from the caller's context and a real
             # Layer B1 scan of the staged payloads — never hardcoded `True`.
-            revision_consistent = bool(gate_context.get("revision_consistent", True))
+            rev_match = int(gate_context.get("db_revision", gate_context.get("revision", 0))) == int(
+                gate_context.get("revision", 0)
+            )
+            gen_match = gate_context.get("db_generation_id", gen_marker) == gate_context.get(
+                "generation_id", gen_marker
+            )
+            revision_consistent = bool(gate_context.get("revision_consistent", rev_match and gen_match))
             g3_ctx = dict(gate_context)
             g3_ctx.update({
                 "salvaged_from_corrupt": salvaged,
@@ -293,13 +299,14 @@ class ReportGenerator:
                 "revision_consistent": revision_consistent,
             })
             g3 = engine.evaluate(self.run_id, "G3", g3_ctx)
+            staged_rels = {rel for _, rel, _, _ in payloads}
             g4_ctx = dict(gate_context)
             g4_ctx.update({
                 "revision_consistent": revision_consistent,
                 "export_sanitized_b1": self._layer_b1_clean(payloads),
                 "export_sanitized_b2": b2_clean,
-                "portable_present": True,
-                "skill_review_present": True,
+                "portable_present": "skill-review/portable.json" in staged_rels,
+                "skill_review_present": "skill-review/SKILL-REVIEW.md" in staged_rels,
                 "portable_doc": portable_b2,
             })
             g4 = engine.evaluate(self.run_id, "G4", g4_ctx)

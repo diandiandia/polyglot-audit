@@ -804,6 +804,33 @@
         },
         "reproduced_at": {
           "type": "string"
+        },
+        "os_probe": {
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "measured",
+                "executor_attested"
+              ]
+            },
+            "wrapper": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checks": {
+              "type": "object"
+            },
+            "measured": {
+              "type": "object"
+            }
+          }
         }
       }
     },
@@ -1039,6 +1066,24 @@
         "recorded_at": {
           "type": "string",
           "minLength": 1
+        },
+        "rejection_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repair_rounds_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_repair_rounds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requeued": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
         }
       }
     }

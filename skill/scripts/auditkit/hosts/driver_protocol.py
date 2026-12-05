@@ -36,16 +36,34 @@ class DriverAdapter(Protocol):
         ...
 
 
-def build_driver_adapter(host: str, binary: str, *, timeout_seconds: Optional[int] = None) -> DriverAdapter:
+def build_driver_adapter(
+    host: str,
+    binary: str,
+    *,
+    timeout_seconds: Optional[int] = None,
+    add_dir: Optional[str] = None,
+    output_schema: Optional[Dict[str, Any]] = None,
+    use_json_events: bool = True,
+) -> DriverAdapter:
     """Construct the production adapter for `host` with its mandatory read-only parameters.
 
-    Claude: `--tools Read,Grep,Glob` + explicit `--permission-mode dontAsk` (adapter defaults).
-    Codex: `--sandbox read-only` + `-C <isolated task cwd>` (adapter defaults).
+    Claude: `--tools Read,Grep,Glob` + explicit `--permission-mode dontAsk` (adapter defaults),
+    optional `--add-dir` for the frozen snapshot, and stripped `--json-schema`.
+    Codex: `--sandbox read-only` + `-C <isolated task cwd>` (adapter defaults),
+    `--json` for usage telemetry, and stripped `--output-schema`.
     """
     if host == "claude":
-        adapter: DriverAdapter = ClaudeDriverAdapter(claude_binary=binary)
+        adapter: DriverAdapter = ClaudeDriverAdapter(
+            claude_binary=binary,
+            add_dir=add_dir,
+            json_schema=output_schema,
+        )
     elif host == "codex":
-        adapter = CodexDriverAdapter(codex_binary=binary)
+        adapter = CodexDriverAdapter(
+            codex_binary=binary,
+            output_schema=output_schema,
+            use_json_events=use_json_events,
+        )
     else:
         raise ValueError(f"Unsupported driver host '{host}' (expected one of {DRIVER_HOSTS})")
     if timeout_seconds:

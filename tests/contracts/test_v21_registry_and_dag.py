@@ -111,11 +111,9 @@ class TestRegistryAndDagGuard(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_m0_upgraded_packages_have_zero_dag_or_sqlite_violations(self):
-        # Contracts, snapshot, inventory, ledger, analysis must already be clean after M0!
-        violations = check_architecture_dag(
-            packages={"contracts", "snapshot", "inventory", "ledger", "analysis"}
-        )
+    def test_all_packages_and_entrypoint_have_zero_dag_or_sqlite_violations(self):
+        # Full-repo architectural invariant: every package in auditkit + audit.py must pass DAG & SQLite checks.
+        violations = check_architecture_dag()
         self.assertEqual(violations, [], f"Unexpected violations: {[str(v) for v in violations]}")
 
 

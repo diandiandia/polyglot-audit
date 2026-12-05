@@ -703,6 +703,287 @@ class TestV21FixesRegression(unittest.TestCase):
             {"python_core", "claude_cli", "syntax_frontends"},
         )
 
+    def test_build_worker_prompt_forbids_top_level_snapshot_and_unit_id(self):
+        target = self.tmp / "src_prompt"
+        run_dir = self.tmp / "run_prompt"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        self.app.run(run_dir, run_id=prep["run_id"], host="session")
+        offers = self.app.next(prep["run_id"], run_dir, batch_size=1)
+        prompt = self.app._build_worker_prompt(offers[0], run_dir, driver_mode=True)
+        self.assertIn("do NOT place snapshot_id or unit_id at the top level", prompt)
+        self.assertNotIn('"snapshot_id": "' + prep["snapshot_id"] + '", "unit_id":', prompt.split('"coverage":')[0])
+
+    def test_derive_output_contract_conforms_to_task_spec_schema(self):
+        from auditkit.analysis.packets import derive_output_contract
+        from auditkit.contracts.schema_validator import SchemaValidator
+
+        ts_schema = load_schema("task_spec")
+        oc_schema = {
+            "$schema": ts_schema["$schema"],
+            "$defs": ts_schema["$defs"],
+            "$ref": "#/$defs/output_contract",
+        }
+        validator = SchemaValidator(oc_schema)
+        for role in ("recon", "hunt", "verify", "prove", "triage", "connect"):
+            contract = derive_output_contract(role)
+            self.assertEqual(validator.validate(contract), [], f"role={role} failed output_contract schema")
+
+    def test_driver_production_adapters_receive_stripped_schema_and_flags(self):
+        from auditkit.hosts.driver_protocol import build_driver_adapter
+
+        target = self.tmp / "src_drv"
+        run_dir = self.tmp / "run_drv"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+
+        captured = {}
+
+        def _capture_loop(_self, run_id, run_path, exec_fn, *, adapter=None, **_kw):
+            captured["adapter"] = adapter
+            return {}
+
+        for host in ("claude", "codex"):
+            with mock.patch.object(AuditAppService, "_resolve_host_binary", return_value=f"/opt/fake/{host}"), \
+                    mock.patch.object(AuditAppService, "run_dispatch_loop", _capture_loop):
+                self.app.run(run_dir, run_id=prep["run_id"], host=host)
+            ad = captured["adapter"]
+            if host == "claude":
+                argv = ad.build_command()
+                self.assertIn("--add-dir", argv)
+                self.assertIn("--json-schema", argv)
+                schema_arg = json.loads(argv[argv.index("--json-schema") + 1])
+                self.assertNotIn("x-untrusted-derived", json.dumps(schema_arg))
+            else:
+                self.assertTrue(ad.use_json_events)
+                self.assertIsNotNone(ad.output_schema)
+                self.assertNotIn("x-untrusted-derived", json.dumps(ad.output_schema))
+                argv = ad.build_command(cwd_abs=str(self.tmp / "cwd"), schema_file="/tmp/s.json")
+                self.assertIn("--json", argv)
+                self.assertIn("--output-schema", argv)
+        self.assertIsNotNone(build_driver_adapter("claude", "/bin/true"))
+
+    def test_snapshot_from_partition_applies_scope_filter_and_passes_g0(self):
+        target = self.tmp / "src_part"
+        (target / "comp_a").mkdir(parents=True)
+        (target / "comp_b").mkdir(parents=True)
+        (target / "comp_a" / "a.py").write_text(VULN_PY, encoding="utf-8")
+        (target / "comp_b" / "b.py").write_text(VULN_PY, encoding="utf-8")
+
+        run_full = self.tmp / "run_full"
+        cfg_full = _make_config(target, run_full)
+        cfg_full["scope"] = {"include": ["*"], "exclude": []}
+        prep_full = self.app.prepare(str(target), str(run_full), cfg_full)
+        self.assertEqual(prep_full["denominators"]["snapshot_total"]["files"], 2)
+        self.assertEqual(prep_full["denominators"]["plan_scoped_total"]["files"], 2)
+
+        run_part_a = self.tmp / "run_part_a"
+        cfg_part_a = _make_config(target, run_part_a)
+        cfg_part_a["scope"] = {"include": ["comp_a/**"], "exclude": []}
+        prep_a = self.app.prepare(
+            str(target), str(run_part_a), cfg_part_a, snapshot_from=str(run_full)
+        )
+        self.assertEqual(prep_a["denominators"]["snapshot_total"]["files"], 2)
+        self.assertEqual(prep_a["denominators"]["plan_scoped_total"]["files"], 1)
+        plan_a = json.loads((run_part_a / "plan" / "plan.json").read_text(encoding="utf-8"))
+        paths_a = {r["path"] for u in plan_a["units"] for r in u.get("ranges", [])}
+        self.assertEqual(paths_a, {"comp_a/a.py"})
+
+    def test_verify_max_hops_config_passthrough_and_soft_cap_demotion(self):
+        from auditkit.contracts.semantic_validator import compute_finding_fingerprint
+        from auditkit.snapshot.manifest import SnapshotManifest
+
+        target = self.tmp / "src_hops"
+        run_dir = self.tmp / "run_hops"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        cfg = _make_config(target, run_dir)
+        cfg["verify_max_hops"] = 2
+        prep = self.app.prepare(str(target), str(run_dir), cfg)
+        run_id = prep["run_id"]
+        self.app.run(run_dir, run_id=run_id, host="session")
+
+        # Claim recon and submit a candidate so verify_spec gets max_hops=2
+        offers = self.app.next(run_id, run_dir, batch_size=5)
+        recon_c = [c for c in offers if c["kind"] == "recon"][0]
+        manifest = SnapshotManifest.load_json(str(run_dir / "snapshot" / "manifest.json"))
+        f_sha = manifest.files[0]["sha256"]
+        self.app.submit(
+            run_id,
+            recon_c["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": recon_c["task_id"],
+                "attempt_id": recon_c["attempt_id"],
+                "kind": "recon",
+                "coverage": [],
+                "records": [
+                    {
+                        "candidate_id": "cand-h1",
+                        "issue": "deserialization",
+                        "source": {"path": "app.py", "line": 3, "symbol": "load_user_blob", "kind": "http_param", "control": "user"},
+                        "sink": {"path": "app.py", "line": 4, "symbol": "loads", "kind": "pickle", "effect": "rce"},
+                        "steps": [
+                            {"path": "app.py", "line": 3, "role": "source", "note": "s"},
+                            {"path": "app.py", "line": 4, "role": "sink", "note": "k"},
+                        ],
+                        "guard_analysis": "none",
+                        "impact_claim": "rce",
+                        "open_questions": [],
+                        "provenance": {"hunt_tasks": [recon_c["task_id"]]},
+                    }
+                ],
+                "overflow": [],
+            },
+            run_dir=run_dir,
+        )
+        verify_offers = self.app.next(run_id, run_dir, batch_size=5)
+        vc = [c for c in verify_offers if c["kind"] == "verify"][0]
+        with get_db_connection(run_dir / "events.db") as conn:
+            spec_row = conn.execute("SELECT spec_json FROM tasks WHERE task_id = ?", (vc["task_id"],)).fetchone()
+        self.assertEqual(json.loads(spec_row["spec_json"]).get("max_hops"), 2)
+
+        # Submit confirmed finding with 4 steps (> verify_max_hops=2) -> demoted to needs_validation E1
+        fp = compute_finding_fingerprint("deserialization", "app.py", "loads", "http_param")
+        self.app.submit(
+            run_id,
+            vc["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": vc["task_id"],
+                "attempt_id": vc["attempt_id"],
+                "kind": "verify",
+                "coverage": [],
+                "records": [
+                    {
+                        "schema_version": "2.1",
+                        "finding_id": "F-HOP1",
+                        "candidate_refs": ["cand-h1"],
+                        "fingerprint": {
+                            "algo": "sha256",
+                            "digest": fp,
+                            "issue_id": "deserialization",
+                            "normalized_sink_path": "app.py",
+                            "normalized_sink_symbol": "loads",
+                            "source_kind": "http_param",
+                        },
+                        "verdict": "confirmed",
+                        "evidence_level": "E2",
+                        "title": "Pickle RCE",
+                        "issue": "deserialization",
+                        "languages": ["Python"],
+                        "source": {"path": "app.py", "line": 3, "symbol": "load_user_blob", "kind": "http_param"},
+                        "sink": {"path": "app.py", "line": 4, "symbol": "loads", "kind": "pickle"},
+                        "steps": [
+                            {"path": "app.py", "line": 3, "role": "source", "note": "1"},
+                            {"path": "app.py", "line": 3, "role": "hop", "note": "2"},
+                            {"path": "app.py", "line": 4, "role": "hop", "note": "3"},
+                            {"path": "app.py", "line": 4, "role": "sink", "note": "4"},
+                        ],
+                        "anchors": [{"snapshot_id": prep["snapshot_id"], "path": "app.py", "line_start": 3, "line_end": 4, "file_sha256": f_sha, "symbol": "loads"}],
+                        "remediation": {"change": "use json", "regression_test": "test"},
+                        "rating": {
+                            "schema_version": "2.1",
+                            "impact": 4,
+                            "exploitability": 4,
+                            "factor_reasons": {"impact_why": "rce", "exploitability_why": "direct"},
+                            "calculated_severity": "Critical",
+                            "calculated_urgency": "P0",
+                            "final_severity": "Critical",
+                            "final_urgency": "P0",
+                        },
+                        "provenance": {"hunt_tasks": [recon_c["task_id"]], "verify_tasks": [vc["task_id"]], "verify_attempt_id": vc["attempt_id"]},
+                    }
+                ],
+                "overflow": [],
+            },
+            run_dir=run_dir,
+        )
+        with get_db_connection(run_dir / "events.db") as conn:
+            f_row = conn.execute("SELECT verdict, evidence_level FROM findings WHERE finding_id = 'F-HOP1'").fetchone()
+            gap_row = conn.execute("SELECT event_type, payload_json FROM events WHERE run_id = ? AND event_type = 'analysis_gap_recorded'", (run_id,)).fetchall()
+        self.assertEqual((f_row["verdict"], f_row["evidence_level"]), ("needs_validation", "E1"))
+        self.assertTrue(any("soft_cap_truncated" in r["payload_json"] for r in gap_row))
+
+    def test_write_validation_log_rejects_unregistered_extra_fields(self):
+        from auditkit.contracts.errors import ValidationRejected
+        from auditkit.contracts.schema_validator import write_validation_log
+
+        p = self.tmp / "val.json"
+        write_validation_log(
+            p,
+            task_id="t1",
+            attempt_id="a1",
+            raw_payload={"bad": True},
+            violations=[],
+            extra={"rejection_count": 1, "repair_rounds_used": 0, "max_repair_rounds": 2, "requeued": False, "dry_run": False},
+        )
+        self.assertTrue(p.is_file())
+        with self.assertRaises(ValidationRejected):
+            write_validation_log(
+                self.tmp / "val_bad.json",
+                task_id="t1",
+                attempt_id="a1",
+                raw_payload={},
+                violations=[],
+                extra={"rogue_field": 123},
+            )
+
+    def test_g1_blocks_complete_when_context_supplied_intervals_miss_planned_unit(self):
+        target = self.tmp / "src_g1ctx"
+        run_dir = self.tmp / "run_g1ctx"
+        target.mkdir()
+        (target / "a.py").write_text(VULN_PY, encoding="utf-8")
+        (target / "b.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        run_id = prep["run_id"]
+        self.app.run(run_dir, run_id=run_id, host="session")
+
+        while True:
+            offers = self.app.next(run_id, run_dir, batch_size=5)
+            if not offers:
+                break
+            for c in offers:
+                cov = []
+                if c["kind"] == "hunt":
+                    # Report context_supplied ONLY for a.py, omitting b.py lines
+                    cov = [{
+                        "schema_version": "2.1",
+                        "snapshot_id": prep["snapshot_id"],
+                        "unit_id": "u1",
+                        "dimension": "context_supplied",
+                        "ranges": [{"path": "a.py", "line_start": 1, "line_end": 4}],
+                    }]
+                self.app.submit(
+                    run_id,
+                    c["attempt_id"],
+                    {
+                        "schema_version": "2.1",
+                        "task_id": c["task_id"],
+                        "attempt_id": c["attempt_id"],
+                        "kind": c["kind"],
+                        "coverage": cov,
+                        "records": [],
+                        "overflow": [],
+                    },
+                    run_dir=run_dir,
+                )
+
+        # Simulate a unit whose b.py range never actually got supplied in context_supplied
+        # (e.g. packet lost/partial without recording an explicit gap event): G1 must block complete.
+        with get_db_connection(run_dir / "events.db") as conn:
+            conn.execute(
+                "DELETE FROM coverage_intervals WHERE run_id = ? AND dimension = 'context_supplied' AND path = 'b.py'",
+                (run_id,),
+            )
+            conn.commit()
+
+        fin = self.app.finalize(run_id, run_dir, findings=[])
+        self.assertEqual(fin["final_state"], "incomplete")
+        self.assertEqual(fin["gates"]["G1"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()
