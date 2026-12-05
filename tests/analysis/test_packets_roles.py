@@ -96,7 +96,9 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         contract = packet["output_contract"]
         self.assertIn("finding.schema.json", contract)
         self.assertIn("issue_id: \"<CWE/issue id -- lives HERE inside fingerprint, never at top level>\"", contract)
-        self.assertIn("computed by the program from impact x exploitability; NEVER emit them", contract)
+        self.assertIn("the validator cross-checks them at submit", contract)
+        self.assertIn("Severity matrix (impact I x exploitability X)", contract)
+        self.assertIn("needs_validation replaces them with validation_priority", contract)
         self.assertIn("MUST NOT claim E3", contract)
         self.assertIn("LITERALLY PRESENT in the cited file lines", contract)
         self.assertIn('>= 2; first role="source", last role="sink"', contract)
