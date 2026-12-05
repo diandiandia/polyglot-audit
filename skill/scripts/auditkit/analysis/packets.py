@@ -54,11 +54,11 @@ def _derive_contract_literals() -> Dict[str, Any]:
         c_enum = (((defs.get("connection") or {}).get("properties") or {}).get("status") or {}).get("enum")
         if isinstance(c_enum, list):
             connection_statuses = tuple(str(x) for x in c_enum)
-        for def_name, req_list in (
-            ("candidate", "candidate_req"),
-            ("frontier", "frontier_req"),
-            ("sink_probe", "sink_probe_req"),
-            ("overflow_item", "overflow_req"),
+        for def_name in (
+            "candidate",
+            "frontier",
+            "sink_probe",
+            "overflow_item",
         ):
             req = (defs.get(def_name) or {}).get("required")
             if isinstance(req, list) and req:
@@ -103,6 +103,7 @@ _WORKER_ENVELOPE_CONTRACT = (
     "cards_cited: [\"<card_id from Primary/Base Language Index, or other:<tag>>\"], "
     f"records: [...], overflow: [{{dimension: \"<str>\", estimated_count: <int>, reason: \"<str>\"}}]}}. "
     "overflow items MUST be objects with exactly those three keys -- never plain strings. "
+    "coverage ranges MUST reference files INSIDE the frozen snapshot only -- never the snapshot manifest itself, dossier files, or any path outside the snapshot tree (files absent from the manifest are rejected). "
     "snapshot_id and unit_id belong ONLY inside each coverage entry -- NEVER emit them at the top level of worker_result; no top-level keys beyond the required/card-cited/telemetry set are allowed (additionalProperties=false). "
     "Top-level cards_cited is used for skill self-review telemetry; cite any applicable language card IDs inspected."
 )

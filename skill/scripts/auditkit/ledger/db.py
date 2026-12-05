@@ -12,14 +12,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, Optional, TypeVar
+from typing import Any, Dict, Optional
 
+from auditkit import __version__ as SKILL_VERSION
 from auditkit.contracts.errors import LedgerCorruptError, VersionMismatchError
 
-T = TypeVar("T")
-
 SUPPORTED_SCHEMA_VERSIONS = {"2.1"}
-SKILL_VERSION = "2.1.12"
 SUPPORTED_KNOWLEDGE_VERSION_MAJOR = "2"
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 
