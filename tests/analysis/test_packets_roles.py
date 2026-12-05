@@ -99,6 +99,7 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("the validator cross-checks at submit", contract)
         self.assertIn("Severity matrix (impact I x exploitability X)", contract)
         self.assertIn("NO factor_reasons and NO urgency fields in this branch", contract)
+        self.assertIn("the semantic validator cross-checks severity on EVERY verdict", contract)
         self.assertIn("hunt_tasks is REQUIRED by the provenance schema", contract)
         self.assertIn("MUST NOT claim E3", contract)
         self.assertIn("LITERALLY PRESENT in the cited file lines", contract)

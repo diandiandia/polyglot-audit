@@ -137,7 +137,7 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         "remediation: {change, summary, regression_test}, "
         "rating -- TWO exhaustive oneOf branches, pick by verdict (exact case; the validator cross-checks at submit): "
         "confirmed => {schema_version: \"2.1\", impact: 1..4, exploitability: 1..4, factor_reasons: {impact_why, exploitability_why}, calculated_severity: \"<matrix>\", calculated_urgency: \"<matrix>\", final_severity: \"<== calculated_severity (no undocumented adjustment)>\", final_urgency: \"<== calculated_urgency>\"} (ALL seven fields required); "
-        "needs_validation => {schema_version: \"2.1\", impact: 1..4, exploitability: 1..4, validation_priority: \"<V1|V2|V3>\"} (NO factor_reasons and NO urgency fields in this branch). "
+        "needs_validation => {schema_version: \"2.1\", impact: 1..4, exploitability: 1..4, validation_priority: \"<V1|V2|V3>\", calculated_severity: \"<matrix>\", final_severity: \"<== calculated_severity>\"} (the semantic validator cross-checks severity on EVERY verdict -- omitting it is rejected; NO factor_reasons and NO urgency fields in this branch). "
         "Severity matrix (impact I x exploitability X): I4: X4=Critical, X2-3=High, X1=Medium | I3: X3-4=High, X2=Medium, X1=Low | I2: X3-4=Medium, X1-2=Low | I1: X2-4=Low, X1=Info. "
         "Urgency: Critical, or High with X4 => P0; High, or Medium with X4 => P1; Medium, or Low with X>=3 => P2; else P3. Validation priority: Critical/High=V1, Medium=V2, else V3. "
         "anchors: [{snapshot_id, path, line_start, line_end, file_sha256, symbol: \"<identifier token LITERALLY PRESENT in the cited file lines -- the validator reads those lines>\"}] (confirmed needs a strong anchor), "
