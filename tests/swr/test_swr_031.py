@@ -1,7 +1,7 @@
 """SR-031 / SWR-031 / DSR-081 验收测试：运行教训文档归档。
 
 Requirements: SR-031（每次可结束运行产出运行教训文档；防污染红线）
-             SWR-031 / DSR-081（模板资产 docs/LESSONS-TEMPLATE.md；归档于
+             SWR-031 / DSR-081（模板资产 skill/references/lessons-template.md；归档于
              <run-dir>/report/lessons.md，允许人工续写）
 """
 

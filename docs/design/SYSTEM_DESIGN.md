@@ -569,7 +569,7 @@ verifier 可以上调或下调至多一档并写明理由（例如默认配置�
 | `COVERAGE.md` 与 `coverage.csv` | 按组件、语言、深度汇总的覆盖；未审读的高风险单元清单；逐文件明细在 CSV 里 |
 | `AUDIT-TRAIL.md` | 审计轨迹（§10.3） |
 | `COST.md` | 消耗报告（§6.8） |
-| `lessons.md` | 运行教训卷宗（SR-031/DSR-081：按 docs/LESSONS-TEMPLATE.md 模板归档，运行产物、非 skill 资产） |
+| `lessons.md` | 运行教训卷宗（SR-031/DSR-081：按 skill/references/lessons-template.md 模板归档，运行产物、非 skill 资产） |
 
 > 历史注记：本节曾把 `SKILL-REVIEW.md` 列入 report/ 七件套，与 §10.1 的 `skill-review/` 独立目录自相矛盾；已按实现决议（自审归 skill-review/）修订，第七件套为 lessons.md。[DA-07]
 
