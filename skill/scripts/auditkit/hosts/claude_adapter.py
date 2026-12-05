@@ -139,6 +139,12 @@ class ClaudeDriverAdapter:
             cmd.extend(["--resume", str(res_id)])
         eff_schema = strip_x_keys(json_schema) if json_schema is not None else self.json_schema
         if eff_schema is not None:
+            # CLI strict-mode parsers reject JSON-Schema meta keys ($schema/
+            # $id/$comment) as unknown keywords/refs -- strip them from the
+            # transport copy (2026-12-05 live run: `no schema with key or ref
+            # "https://json-schema.org/draft/2020-12/schema"` x3 dispatches).
+            if isinstance(eff_schema, dict):
+                eff_schema = {k: v for k, v in eff_schema.items() if k not in ("$schema", "$id", "$comment")}
             cmd.extend(["--json-schema", json.dumps(eff_schema, separators=(",", ":"), ensure_ascii=False)])
         return cmd
 
