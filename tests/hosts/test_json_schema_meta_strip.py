@@ -19,7 +19,7 @@ class TestJsonSchemaMetaStrip(unittest.TestCase):
     def test_build_command_strips_meta_keys(self):
         schema = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.internal/worker_result.schema.json",
+            "$id": "https://example.com/worker_result.schema.json",
             "$comment": "authoritative contract",
             "type": "object",
             "required": ["kind"],
