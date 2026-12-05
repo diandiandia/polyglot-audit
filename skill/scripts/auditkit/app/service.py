@@ -113,7 +113,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from auditkit.analysis.connector import HypothesisConnector
 from auditkit.analysis.dedup import (

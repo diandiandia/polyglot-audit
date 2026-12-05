@@ -1953,6 +1953,21 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-121",
+      "source_swr": [
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "scope 的 * 与 ? 仅匹配单路径段；src/*.py 不排除 src/sub/deep.py，src/**/*.py 同时匹配顶层与嵌套文件",
+      "evidence": [
+        "tests/inventory/test_dotfile_prefix_matching.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

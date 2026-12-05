@@ -48,6 +48,21 @@ class TestDotfilePrefixMatching(unittest.TestCase):
         excluded, _ = rules.evaluate("app/config/secrets.yaml")
         self.assertFalse(excluded)
 
+    def test_single_star_and_question_mark_do_not_cross_path_segments(self):
+        self.assertTrue(_glob_matches("src/main.py", "src/*.py"))
+        self.assertFalse(_glob_matches("src/nested/main.py", "src/*.py"))
+        self.assertTrue(_glob_matches("src/a.py", "src/?.py"))
+        self.assertFalse(_glob_matches("src/ab.py", "src/?.py"))
+
+    def test_recursive_star_matches_zero_or_more_directories(self):
+        self.assertTrue(_glob_matches("src/main.py", "src/**/*.py"))
+        self.assertTrue(_glob_matches("src/nested/main.py", "src/**/*.py"))
+
+    def test_exclude_scope_does_not_exclude_nested_files_by_accident(self):
+        rules = ExclusionRules(user_excludes=["tests/*.py"], include_tests=True)
+        excluded, _ = rules.evaluate("tests/unit/deep_test.py")
+        self.assertFalse(excluded)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
+from auditkit import __version__ as SKILL_VERSION
 from auditkit.contracts.errors import (
     AuditError,
     InvalidInputError,
@@ -57,9 +58,9 @@ def read_skill_version() -> str:
     try:
         version_file = Path(__file__).resolve().parents[3] / "VERSION"
         text = version_file.read_text(encoding="utf-8").strip()
-        return text or "2.1.0"
+        return text or SKILL_VERSION
     except OSError:
-        return "2.1.0"
+        return SKILL_VERSION
 
 
 def _object_schema(properties: Dict[str, Any], required: list) -> Dict[str, Any]:

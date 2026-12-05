@@ -27,7 +27,7 @@ from auditkit.contracts.registry import (
     get_allowed_state_transitions,
 )
 from auditkit.contracts.schema_validator import canonical_json_sha256
-from auditkit.ledger.db import SUPPORTED_SCHEMA_VERSIONS
+from auditkit.ledger.db import SKILL_VERSION, SUPPORTED_SCHEMA_VERSIONS
 
 
 def utc_now_iso() -> str:
@@ -48,7 +48,7 @@ class EventStore:
         snapshot_id: str,
         *,
         schema_version: str = "2.1",
-        skill_version: str = "2.1.0",
+        skill_version: str = SKILL_VERSION,
         knowledge_version: str = "2.1.0",
         coverage_strategy: str = "exhaustive",
         enable_s4: bool = False,
@@ -456,7 +456,7 @@ class EventStore:
                 aid = str(p.get("attempt_id") or "")
                 bucket_id = str(p.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
                 amt = int(p.get("reserve_amount", 1) or 1)
-                for prev_aid, prev_att in state["attempts"].items():
+                for prev_att in state["attempts"].values():
                     if prev_att.get("task_id") == tid and prev_att.get("status") in ("claimed", "running"):
                         prev_att["status"] = "superseded"
                         pb = str(prev_att.get("bucket_id") or bucket_id)

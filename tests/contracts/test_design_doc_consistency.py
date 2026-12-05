@@ -92,6 +92,35 @@ def _real_params(func) -> list:
     return out
 
 
+def _documented_params(owner: str | None, name: str, blocks: list) -> list:
+    for block in blocks:
+        sections = []
+        if owner is None:
+            sections.append(block)
+        else:
+            class_matches = list(re.finditer(r"^class\s+([^:\n]+):", block, flags=re.M))
+            for i, match in enumerate(class_matches):
+                owners = [item.strip() for item in match.group(1).split("/")]
+                if owner in owners:
+                    end = class_matches[i + 1].start() if i + 1 < len(class_matches) else len(block)
+                    sections.append(block[match.end():end])
+
+        for section in sections:
+            match = re.search(rf"\bdef\s+{re.escape(name)}\s*\(", section)
+            if not match:
+                continue
+            start = section.index("(", match.start())
+            depth = 0
+            for end in range(start, len(section)):
+                if section[end] == "(":
+                    depth += 1
+                elif section[end] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return _split_params(section[start + 1:end])
+    raise AssertionError(f"SWD signature {owner + '.' if owner else ''}{name} not found")
+
+
 class TestDesignDocConsistency(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -184,6 +213,38 @@ class TestDesignDocConsistency(unittest.TestCase):
                 [p for p in _split_params(raw) if p != "self"], _real_params(real),
                 f"SWD §4.1 AuditService.{name} signature drifted",
             )
+
+    def test_swd_selected_module_signatures_match(self):
+        body = _swd_section(self.swd, "## 4. 模块概要设计", "## 5. 关键机制时序")
+        blocks = _python_blocks(body)
+        signatures = [
+            ("TaskQueue", "submit"),
+            ("ClaudeDriverAdapter", "execute_worker"),
+            ("CodexDriverAdapter", "execute_worker"),
+            ("Connector", "stitch"),
+            ("Dedup", "fingerprint"),
+            ("SecretMasker", "sanitize_layer_b2"),
+            ("Generator", "stage_for_finalize"),
+            (None, "load_schema"),
+            (None, "coverage"),
+        ]
+        for owner, name in signatures:
+            documented = self.subTest(owner=owner, name=name)
+            params = _documented_params(owner, name, blocks)
+            objects = self.index.get(name, [])
+            if owner is not None:
+                classes = [obj for obj in self.index.get(owner, []) if inspect.isclass(obj)]
+                self.assertTrue(classes, f"{owner} class not found in auditkit")
+                real = next((getattr(cls, name, None) for cls in classes if hasattr(cls, name)), None)
+            else:
+                real = next((obj for obj in objects if inspect.isfunction(obj)), None)
+            self.assertIsNotNone(real, f"{owner + '.' if owner else ''}{name} not found in auditkit")
+            with documented:
+                self.assertEqual(
+                    [param for param in params if param != "self"],
+                    _real_params(real),
+                    f"SWD {owner}.{name} signature drifted",
+                )
 
     def test_swr_sdr_backrefs_equal_json_primary(self):
         mappings = json.loads(TRACE_JSON.read_text(encoding="utf-8"))["mappings"]

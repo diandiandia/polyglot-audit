@@ -39,34 +39,56 @@ def _strip_dot_slash_prefix(value: str) -> str:
 
 
 def _glob_matches(relpath: str, pattern: str) -> bool:
-    """Match ``relpath`` against ``pattern`` with path-aware ``**`` (0 or more dirs).
+    """Match a normalized relative path using segment-aware ``*`` and recursive ``**``.
 
     Python's stdlib ``fnmatch("dir/a.rs", "dir/**/*.rs")`` requires a literal slash
     between ``dir`` and ``a.rs`` after ``**``, silently skipping top-level files.
     """
     norm_path = _strip_dot_slash_prefix(relpath.replace("\\", "/"))
     norm_pat = _strip_dot_slash_prefix(pattern.replace("\\", "/"))
-    if "**" in norm_pat:
-        tokens = re.split(r"(\*\*/|\*\*)", norm_pat)
+
+    def translate(path_pattern: str) -> str:
         parts = ["^"]
-        for tok in tokens:
-            if tok == "**/":
-                parts.append("(?:.+/)?")
-            elif tok == "**":
+        i = 0
+        while i < len(path_pattern):
+            if path_pattern.startswith("**/", i):
+                parts.append("(?:.*/)?")
+                i += 3
+            elif path_pattern.startswith("**", i):
                 parts.append(".*")
-            elif tok:
-                # Convert remaining single-level fnmatch wildcards without letting
-                # empty prefix fail: fnmatch.translate wraps in (?s:...)\Z or \z.
-                seg_re = fnmatch.translate(tok)
-                if seg_re.startswith("(?s:") and (seg_re.endswith(r")\Z") or seg_re.endswith(r")\z")):
-                    seg_re = seg_re[4:-3]
+                i += 2
+            elif path_pattern[i] == "*":
+                parts.append("[^/]*")
+                i += 1
+            elif path_pattern[i] == "?":
+                parts.append("[^/]")
+                i += 1
+            elif path_pattern[i] == "[":
+                end = i + 1
+                if end < len(path_pattern) and path_pattern[end] == "!":
+                    end += 1
+                if end < len(path_pattern) and path_pattern[end] == "]":
+                    end += 1
+                while end < len(path_pattern) and path_pattern[end] != "]":
+                    end += 1
+                if end < len(path_pattern):
+                    translated = fnmatch.translate(path_pattern[i : end + 1])
+                    parts.append("(?!/)" + translated[4:-3])
+                    i = end + 1
                 else:
-                    seg_re = re.sub(r"\\(?:Z|z)$", "", seg_re)
-                parts.append(seg_re)
-        parts.append("$")
-        if re.match("".join(parts), norm_path, flags=re.DOTALL):
-            return True
-    return fnmatch.fnmatch(norm_path, norm_pat) or fnmatch.fnmatch(os.path.basename(norm_path), norm_pat)
+                    parts.append(r"\[")
+                    i += 1
+            else:
+                parts.append(re.escape(path_pattern[i]))
+                i += 1
+        parts.append(r"\Z")
+        return "".join(parts)
+
+    if re.match(translate(norm_pat), norm_path, flags=re.DOTALL):
+        return True
+    return "/" not in norm_pat and re.match(
+        translate(norm_pat), os.path.basename(norm_path), flags=re.DOTALL
+    ) is not None
 
 DEFAULT_EXCLUDED_DIRS = {
     ".git",

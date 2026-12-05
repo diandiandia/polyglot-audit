@@ -82,11 +82,9 @@ class TestIncludeScopeRules(unittest.TestCase):
 
         self.assertEqual(rules.evaluate("src/core/engine.py"), (False, ""))
         self.assertEqual(rules.evaluate("docs/design.md"), (False, ""))
-        # fnmatch (unlike glob) lets "*" cross directory separators, so both
-        # patterns match at any depth — the pre-existing matching behavior,
-        # unchanged. What the positive filter adds: everything outside the
-        # matched subtrees is excluded with the scope reason.
-        self.assertEqual(rules.evaluate("docs/deep/nested.md"), (False, ""))
+        # Single-segment wildcards do not cross path separators. The recursive
+        # `src/**` pattern includes nested paths, while `docs/*.md` does not.
+        self.assertEqual(rules.evaluate("docs/deep/nested.md"), (True, SCOPE_REASON))
         excluded, reason = rules.evaluate("app/util.py")
         self.assertTrue(excluded)
         self.assertEqual(reason, SCOPE_REASON)

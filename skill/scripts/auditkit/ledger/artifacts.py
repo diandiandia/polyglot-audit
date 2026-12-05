@@ -30,6 +30,18 @@ def _validate_relpath(relpath: str) -> str:
     return "/".join(parts)
 
 
+def _infer_artifact_layer(relpath: str) -> str:
+    if relpath == "skill-review/portable.json":
+        return "B2"
+    first = relpath.split("/", 1)[0]
+    if relpath == "run.json" or first in {
+        "snapshot", "inventory", "plan", "recon", "tasks",
+        "candidates", "findings", "prove",
+    }:
+        return "A"
+    return "B1"
+
+
 class ArtifactManager:
     """Manages Layer A/B1/B2 artifacts under `<run-dir>` with fsync atomic rename."""
 
@@ -47,12 +59,13 @@ class ArtifactManager:
         *,
         generation: Optional[str] = None,
         report_generation_id: int = 0,
-        layer: str = "B1",
+        layer: Optional[str] = None,
         in_tx: bool = False,
         emit_event: bool = True,
     ) -> Dict[str, Any]:
         """Atomically write artifact file via fsync + rename and record idempotent DB metadata."""
         rel = _validate_relpath(relative_path)
+        artifact_layer = _infer_artifact_layer(rel) if layer is None else layer
         dest_path = (self.run_dir / rel).resolve()
         try:
             dest_path.relative_to(self.run_dir)
@@ -101,7 +114,7 @@ class ArtifactManager:
                     sha256, size_bytes, report_generation_id, generation
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (artifact_id, run_id, kind, layer, rel, sha256_hex, size_bytes, gen_int, gen_str),
+                (artifact_id, run_id, kind, artifact_layer, rel, sha256_hex, size_bytes, gen_int, gen_str),
             )
             if emit_event:
                 self.events.append_event(
@@ -111,7 +124,7 @@ class ArtifactManager:
                         "artifact_id": artifact_id,
                         "relative_path": rel,
                         "report_generation_id": gen_int,
-                        "layer": layer,
+                        "layer": artifact_layer,
                         "sha256": sha256_hex,
                     },
                     in_tx=True,

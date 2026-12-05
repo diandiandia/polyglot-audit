@@ -306,6 +306,23 @@ class TestLedgerV21(unittest.TestCase):
         with self.assertRaises(LedgerCorruptError):
             mgr.verify_artifacts(self.run_id)
 
+    def test_artifact_layer_is_inferred_from_layered_path(self):
+        mgr = ArtifactManager(self.temp_dir, self.conn)
+        paths = {
+            "plan/plan.json": "A",
+            "tasks/task-1/packet.json": "A",
+            "findings/finding-1/record.json": "A",
+            "report/REPORT.md": "B1",
+            "skill-review/portable.json": "B2",
+        }
+        for path in paths:
+            mgr.publish_artifact(self.run_id, "test", path, b"{}")
+        rows = self.conn.execute(
+            "SELECT relative_path, layer FROM artifacts WHERE run_id = ?",
+            (self.run_id,),
+        ).fetchall()
+        self.assertEqual({row["relative_path"]: row["layer"] for row in rows}, paths)
+
     def test_nullable_usage_validation_and_attempt_mismatch(self):
         u_ok = parse_usage(
             {
