@@ -86,6 +86,24 @@ class TestEventReplayProjection(unittest.TestCase):
         ]
         self.assertEqual(len(replay["analysis_gaps"]), len(gap_events))
 
+    def test_released_claim_replays_as_pending_not_ghost_claimed(self):
+        """STR21-110: claim -> release (lease reclaim / pause --reclaim) must emit
+        `attempt_released` so replay (and `resume --salvage`) projects the task
+        back to `pending`. Without the event the task replayed as `claimed` with
+        its only attempt `expired` -- a ghost in-flight task (2026-12-05 live run)."""
+        tid = self.queue.enqueue(self.run_id, "hunt:u-rls", "hunt", _hunt_spec("u-rls"))
+        offer = self.queue.next_batch(self.run_id, 1, mode="in_session", run_dir=self.temp_dir)[0]
+        self.queue.release_claim(offer["attempt_id"], reason="lease_expired")
+
+        trow = self.conn.execute("SELECT state FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+        self.assertEqual(trow["state"], "pending")
+
+        replay = self.store.replay_events(self.run_id)
+        self.assertEqual(replay["tasks"].get(tid, {}).get("state"), "pending")
+
+        types = [e["event_type"] for e in self.store.get_events(self.run_id)]
+        self.assertIn("attempt_released", types)
+
     def test_replay_detects_event_sequence_gap_as_corruption(self):
         # Physically delete one middle event -> revision sequence breaks;
         # replay must fail closed instead of silently projecting a lie.

@@ -21,7 +21,7 @@ class TestRegistryAndDagGuard(unittest.TestCase):
     def test_registry_integrity_passes_exact_v21_limits(self):
         stats = verify_registry_integrity(check_code_events=False)
         self.assertEqual(stats["schema_count"], 8)
-        self.assertEqual(stats["event_count"], 15)
+        self.assertEqual(stats["event_count"], 16)
         self.assertLessEqual(stats["event_count"], 16)
         self.assertEqual(stats["state_count"], 11)
         self.assertEqual(stats["transition_count"], 20)

@@ -41,6 +41,7 @@ EXPECTED_STANDARD_EVENTS: Tuple[str, ...] = (
     "attempt_claimed",
     "attempt_submitted",
     "attempt_failed",
+    "attempt_released",
     "recon_guard_recorded",
     "analysis_gap_recorded",
     "half_chain_recorded",

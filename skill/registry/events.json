@@ -1,332 +1,346 @@
 {
-  "registry_version": "2.1.0",
-  "max_events": 16,
-  "allowed_states": [
-    "preparing",
-    "prepare_failed",
-    "ready",
-    "active",
-    "paused",
-    "finalizing",
-    "complete",
-    "incomplete",
-    "corrupt",
-    "salvaging",
-    "adjudicating"
-  ],
-  "state_transitions": [
-    {
-      "from": "preparing",
-      "to": "ready"
-    },
-    {
-      "from": "preparing",
-      "to": "prepare_failed"
-    },
-    {
-      "from": "ready",
-      "to": "active"
-    },
-    {
-      "from": "ready",
-      "to": "finalizing"
-    },
-    {
-      "from": "active",
-      "to": "paused"
-    },
-    {
-      "from": "active",
-      "to": "finalizing"
-    },
-    {
-      "from": "active",
-      "to": "corrupt"
-    },
-    {
-      "from": "paused",
-      "to": "active"
-    },
-    {
-      "from": "paused",
-      "to": "paused"
-    },
-    {
-      "from": "paused",
-      "to": "finalizing"
-    },
-    {
-      "from": "finalizing",
-      "to": "complete"
-    },
-    {
-      "from": "finalizing",
-      "to": "incomplete"
-    },
-    {
-      "from": "finalizing",
-      "to": "corrupt"
-    },
-    {
-      "from": "corrupt",
-      "to": "salvaging"
-    },
-    {
-      "from": "salvaging",
-      "to": "incomplete"
-    },
-    {
-      "from": "salvaging",
-      "to": "corrupt"
-    },
-    {
-      "from": "complete",
-      "to": "adjudicating"
-    },
-    {
-      "from": "incomplete",
-      "to": "adjudicating"
-    },
-    {
-      "from": "adjudicating",
-      "to": "finalizing"
-    },
-    {
-      "from": "paused",
-      "to": "corrupt"
-    }
-  ],
-  "events": {
-    "run_prepared": {
-      "required_payload": [
-        "snapshot_id",
-        "coverage_strategy",
-        "denominators"
-      ],
-      "triggers": [
-        "app.service.prepare"
-      ],
-      "projections": [
-        "runs",
-        "units"
-      ]
-    },
-    "run_state_changed": {
-      "required_payload": [
-        "from_state",
-        "to_state",
-        "reason"
-      ],
-      "triggers": [
-        "app.service.*",
-        "ledger.event_store",
-        "hosts.retry"
-      ],
-      "projections": [
-        "runs"
-      ]
-    },
-    "budget_adjusted": {
-      "required_payload": [
-        "operation",
-        "bucket_id",
-        "delta"
-      ],
-      "triggers": [
-        "ledger.budget.init",
-        "ledger.budget.top_up",
-        "ledger.budget.cede",
-        "ledger.budget.calibrate"
-      ],
-      "projections": [
-        "budgets",
-        "runs"
-      ]
-    },
-    "task_enqueued": {
-      "required_payload": [
-        "task_id",
-        "task_key",
-        "task_kind",
-        "bucket_id"
-      ],
-      "triggers": [
-        "ledger.task_queue.enqueue",
-        "ledger.task_queue.submit"
-      ],
-      "projections": [
-        "tasks"
-      ]
-    },
-    "attempt_claimed": {
-      "required_payload": [
-        "task_id",
-        "attempt_id",
-        "generation",
-        "mode"
-      ],
-      "triggers": [
-        "ledger.task_queue.claim"
-      ],
-      "projections": [
-        "tasks",
-        "attempts",
-        "claims"
-      ]
-    },
-    "attempt_submitted": {
-      "required_payload": [
-        "task_id",
-        "attempt_id",
-        "generation",
-        "payload_sha256",
-        "kind"
-      ],
-      "triggers": [
-        "ledger.task_queue.submit"
-      ],
-      "projections": [
-        "tasks",
-        "attempts",
-        "coverage_intervals"
-      ]
-    },
-    "attempt_failed": {
-      "required_payload": [
-        "task_id",
-        "attempt_id",
-        "error_code",
-        "reason"
-      ],
-      "triggers": [
-        "ledger.task_queue.submit",
-        "hosts.retry",
-        "app.service"
-      ],
-      "projections": [
-        "tasks",
-        "attempts"
-      ]
-    },
-    "recon_guard_recorded": {
-      "required_payload": [
-        "guard_id",
-        "status",
-        "mechanism"
-      ],
-      "triggers": [
-        "app.service._on_result_accepted",
-        "analysis.guards"
-      ],
-      "projections": [
-        "guards"
-      ]
-    },
-    "analysis_gap_recorded": {
-      "required_payload": [
-        "gap_kind",
-        "reason"
-      ],
-      "triggers": [
-        "analysis.packets",
-        "analysis.hunter",
-        "analysis.triage",
-        "analysis.verifier"
-      ],
-      "projections": [
-        "analysis_gaps"
-      ]
-    },
-    "half_chain_recorded": {
-      "required_payload": [
-        "half_chain_kind",
-        "record_id"
-      ],
-      "triggers": [
-        "analysis.hunter",
-        "app.service"
-      ],
-      "projections": [
-        "half_chains"
-      ]
-    },
-    "chain_connected": {
-      "required_payload": [
-        "connection_id",
-        "frontier_id",
-        "probe_id",
-        "status"
-      ],
-      "triggers": [
-        "analysis.connector"
-      ],
-      "projections": [
-        "connections",
-        "candidates"
-      ]
-    },
-    "finding_adjudicated": {
-      "required_payload": [
-        "finding_id",
-        "verdict",
-        "evidence_level",
-        "fingerprint_digest"
-      ],
-      "triggers": [
-        "analysis.verifier",
-        "analysis.prover",
-        "app.service"
-      ],
-      "projections": [
-        "findings"
-      ]
-    },
-    "rating_adjusted": {
-      "required_payload": [
-        "finding_id",
-        "from_severity",
-        "to_severity",
-        "final_urgency",
-        "operator",
-        "reason"
-      ],
-      "triggers": [
-        "analysis.rating"
-      ],
-      "projections": [
-        "findings"
-      ]
-    },
-    "artifact_published": {
-      "required_payload": [
-        "artifact_id",
-        "relative_path",
-        "report_generation_id",
-        "layer",
-        "sha256"
-      ],
-      "triggers": [
-        "ledger.artifacts.publish",
-        "reporting.generator"
-      ],
-      "projections": [
-        "artifacts"
-      ]
-    },
-    "gate_evaluated": {
-      "required_payload": [
-        "gate_id",
-        "status",
-        "revision",
-        "reason"
-      ],
-      "triggers": [
-        "contracts.gates.GateEngine.evaluate"
-      ],
-      "projections": [
-        "gate_results",
-        "runs"
-      ]
-    }
+ "registry_version": "2.1.0",
+ "max_events": 16,
+ "allowed_states": [
+  "preparing",
+  "prepare_failed",
+  "ready",
+  "active",
+  "paused",
+  "finalizing",
+  "complete",
+  "incomplete",
+  "corrupt",
+  "salvaging",
+  "adjudicating"
+ ],
+ "state_transitions": [
+  {
+   "from": "preparing",
+   "to": "ready"
+  },
+  {
+   "from": "preparing",
+   "to": "prepare_failed"
+  },
+  {
+   "from": "ready",
+   "to": "active"
+  },
+  {
+   "from": "ready",
+   "to": "finalizing"
+  },
+  {
+   "from": "active",
+   "to": "paused"
+  },
+  {
+   "from": "active",
+   "to": "finalizing"
+  },
+  {
+   "from": "active",
+   "to": "corrupt"
+  },
+  {
+   "from": "paused",
+   "to": "active"
+  },
+  {
+   "from": "paused",
+   "to": "paused"
+  },
+  {
+   "from": "paused",
+   "to": "finalizing"
+  },
+  {
+   "from": "finalizing",
+   "to": "complete"
+  },
+  {
+   "from": "finalizing",
+   "to": "incomplete"
+  },
+  {
+   "from": "finalizing",
+   "to": "corrupt"
+  },
+  {
+   "from": "corrupt",
+   "to": "salvaging"
+  },
+  {
+   "from": "salvaging",
+   "to": "incomplete"
+  },
+  {
+   "from": "salvaging",
+   "to": "corrupt"
+  },
+  {
+   "from": "complete",
+   "to": "adjudicating"
+  },
+  {
+   "from": "incomplete",
+   "to": "adjudicating"
+  },
+  {
+   "from": "adjudicating",
+   "to": "finalizing"
+  },
+  {
+   "from": "paused",
+   "to": "corrupt"
   }
+ ],
+ "events": {
+  "run_prepared": {
+   "required_payload": [
+    "snapshot_id",
+    "coverage_strategy",
+    "denominators"
+   ],
+   "triggers": [
+    "app.service.prepare"
+   ],
+   "projections": [
+    "runs",
+    "units"
+   ]
+  },
+  "run_state_changed": {
+   "required_payload": [
+    "from_state",
+    "to_state",
+    "reason"
+   ],
+   "triggers": [
+    "app.service.*",
+    "ledger.event_store",
+    "hosts.retry"
+   ],
+   "projections": [
+    "runs"
+   ]
+  },
+  "budget_adjusted": {
+   "required_payload": [
+    "operation",
+    "bucket_id",
+    "delta"
+   ],
+   "triggers": [
+    "ledger.budget.init",
+    "ledger.budget.top_up",
+    "ledger.budget.cede",
+    "ledger.budget.calibrate"
+   ],
+   "projections": [
+    "budgets",
+    "runs"
+   ]
+  },
+  "task_enqueued": {
+   "required_payload": [
+    "task_id",
+    "task_key",
+    "task_kind",
+    "bucket_id"
+   ],
+   "triggers": [
+    "ledger.task_queue.enqueue",
+    "ledger.task_queue.submit"
+   ],
+   "projections": [
+    "tasks"
+   ]
+  },
+  "attempt_claimed": {
+   "required_payload": [
+    "task_id",
+    "attempt_id",
+    "generation",
+    "mode"
+   ],
+   "triggers": [
+    "ledger.task_queue.claim"
+   ],
+   "projections": [
+    "tasks",
+    "attempts",
+    "claims"
+   ]
+  },
+  "attempt_submitted": {
+   "required_payload": [
+    "task_id",
+    "attempt_id",
+    "generation",
+    "payload_sha256",
+    "kind"
+   ],
+   "triggers": [
+    "ledger.task_queue.submit"
+   ],
+   "projections": [
+    "tasks",
+    "attempts",
+    "coverage_intervals"
+   ]
+  },
+  "attempt_failed": {
+   "required_payload": [
+    "task_id",
+    "attempt_id",
+    "error_code",
+    "reason"
+   ],
+   "triggers": [
+    "ledger.task_queue.submit",
+    "hosts.retry",
+    "app.service"
+   ],
+   "projections": [
+    "tasks",
+    "attempts"
+   ]
+  },
+  "recon_guard_recorded": {
+   "required_payload": [
+    "guard_id",
+    "status",
+    "mechanism"
+   ],
+   "triggers": [
+    "app.service._on_result_accepted",
+    "analysis.guards"
+   ],
+   "projections": [
+    "guards"
+   ]
+  },
+  "analysis_gap_recorded": {
+   "required_payload": [
+    "gap_kind",
+    "reason"
+   ],
+   "triggers": [
+    "analysis.packets",
+    "analysis.hunter",
+    "analysis.triage",
+    "analysis.verifier"
+   ],
+   "projections": [
+    "analysis_gaps"
+   ]
+  },
+  "half_chain_recorded": {
+   "required_payload": [
+    "half_chain_kind",
+    "record_id"
+   ],
+   "triggers": [
+    "analysis.hunter",
+    "app.service"
+   ],
+   "projections": [
+    "half_chains"
+   ]
+  },
+  "chain_connected": {
+   "required_payload": [
+    "connection_id",
+    "frontier_id",
+    "probe_id",
+    "status"
+   ],
+   "triggers": [
+    "analysis.connector"
+   ],
+   "projections": [
+    "connections",
+    "candidates"
+   ]
+  },
+  "finding_adjudicated": {
+   "required_payload": [
+    "finding_id",
+    "verdict",
+    "evidence_level",
+    "fingerprint_digest"
+   ],
+   "triggers": [
+    "analysis.verifier",
+    "analysis.prover",
+    "app.service"
+   ],
+   "projections": [
+    "findings"
+   ]
+  },
+  "rating_adjusted": {
+   "required_payload": [
+    "finding_id",
+    "from_severity",
+    "to_severity",
+    "final_urgency",
+    "operator",
+    "reason"
+   ],
+   "triggers": [
+    "analysis.rating"
+   ],
+   "projections": [
+    "findings"
+   ]
+  },
+  "artifact_published": {
+   "required_payload": [
+    "artifact_id",
+    "relative_path",
+    "report_generation_id",
+    "layer",
+    "sha256"
+   ],
+   "triggers": [
+    "ledger.artifacts.publish",
+    "reporting.generator"
+   ],
+   "projections": [
+    "artifacts"
+   ]
+  },
+  "gate_evaluated": {
+   "required_payload": [
+    "gate_id",
+    "status",
+    "revision",
+    "reason"
+   ],
+   "triggers": [
+    "contracts.gates.GateEngine.evaluate"
+   ],
+   "projections": [
+    "gate_results",
+    "runs"
+   ]
+  },
+  "attempt_released": {
+   "required_payload": [
+    "task_id",
+    "attempt_id",
+    "reason"
+   ],
+   "triggers": [
+    "ledger.task_queue"
+   ],
+   "projections": [
+    "tasks",
+    "attempts"
+   ]
+  }
+ }
 }

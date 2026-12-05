@@ -19,7 +19,7 @@ from auditkit.contracts.errors import LedgerCorruptError, VersionMismatchError
 T = TypeVar("T")
 
 SUPPORTED_SCHEMA_VERSIONS = {"2.1"}
-SKILL_VERSION = "2.1.1"
+SKILL_VERSION = "2.1.2"
 SUPPORTED_KNOWLEDGE_VERSION_MAJOR = "2"
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 

@@ -232,9 +232,12 @@ class TestSWR018(unittest.TestCase):
             ).fetchone()
             self.assertEqual(task["state"], "pending")
 
-            # Recovery reconciles: projection stays consistent.
+            # Recovery reconciles: projection stays consistent. Since the
+            # attempt_released event (2026-12-05 fix) the released claim replays
+            # as `pending` -- a ghost `claimed` with only an `expired` attempt
+            # was the pre-fix defect.
             projection = EventStore(conn).replay_events(self.run_id)
-            self.assertEqual(projection["tasks"][task_id]["state"], "claimed")
+            self.assertEqual(projection["tasks"][task_id]["state"], "pending")
 
             # Phase 3: the task is re-dispatchable at a strictly higher generation.
             claims2 = queue2.next_batch(self.run_id, limit=1, mode="in_session", run_dir=self.run_dir)

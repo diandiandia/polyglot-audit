@@ -1027,8 +1027,13 @@ class TaskQueue:
                     pass
             raise
 
-    def release_claim(self, attempt_id: str, *, in_tx: bool = False) -> None:
-        """Release an unsubmitted claim cleanly back to `pending` (e.g. on pause)."""
+    def release_claim(self, attempt_id: str, *, reason: str = "released", in_tx: bool = False) -> None:
+        """Release an unsubmitted claim cleanly back to `pending` (e.g. on pause).
+
+        Emits `attempt_released` in the same transaction so event replay (and
+        `resume --salvage`) projects the task back to `pending` instead of
+        leaving a ghost `claimed` state whose only attempt is `expired`.
+        """
         if not in_tx:
             self.conn.execute("BEGIN IMMEDIATE;")
         try:
@@ -1047,6 +1052,12 @@ class TaskQueue:
             self.budget._apply_release(attempt_id, run_id=str(row["run_id"]))
             self.conn.execute("UPDATE attempts SET status = 'expired' WHERE attempt_id = ?", (attempt_id,))
             self.conn.execute("UPDATE tasks SET state = 'pending' WHERE task_id = ?", (str(row["task_id"]),))
+            self.events.append_event(
+                str(row["run_id"]),
+                "attempt_released",
+                {"task_id": str(row["task_id"]), "attempt_id": attempt_id, "reason": reason},
+                in_tx=True,
+            )
             if not in_tx:
                 self.conn.execute("COMMIT;")
         except Exception:

@@ -25,14 +25,27 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
+def _strip_dot_slash_prefix(value: str) -> str:
+    """Remove a literal leading ``./`` (repeated), preserving dotfile names.
+
+    ``str.lstrip("./")`` strips the character *set* ``{'.', '/'}``, so it mangles
+    dotfiles: ``".env".lstrip("./") == "env"``. Patterns like ``.env`` must stay
+    intact so root and nested dotfiles keep matching (and non-dot files named
+    ``env`` are never wrongly excluded).
+    """
+    while value.startswith("./"):
+        value = value[2:]
+    return value
+
+
 def _glob_matches(relpath: str, pattern: str) -> bool:
     """Match ``relpath`` against ``pattern`` with path-aware ``**`` (0 or more dirs).
 
     Python's stdlib ``fnmatch("dir/a.rs", "dir/**/*.rs")`` requires a literal slash
     between ``dir`` and ``a.rs`` after ``**``, silently skipping top-level files.
     """
-    norm_path = relpath.replace("\\", "/").lstrip("./")
-    norm_pat = pattern.replace("\\", "/").lstrip("./")
+    norm_path = _strip_dot_slash_prefix(relpath.replace("\\", "/"))
+    norm_pat = _strip_dot_slash_prefix(pattern.replace("\\", "/"))
     if "**" in norm_pat:
         tokens = re.split(r"(\*\*/|\*\*)", norm_pat)
         parts = ["^"]

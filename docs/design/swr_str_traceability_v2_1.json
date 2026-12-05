@@ -1760,6 +1760,36 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-109",
+      "source_swr": [
+        "SWR21-009"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "scope 模式匹配仅剥离字面量 './' 前缀：'.env' 类点文件模式逐字保留（嵌套点文件 config/.env 可被用户排除、名为 env 的普通文件不误伤、./uploads/** 归一化不变）",
+      "evidence": [
+        "tests/inventory/test_dotfile_prefix_matching.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-110",
+      "source_swr": [
+        "SWR21-010"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "claim 后租约释放（pause --reclaim / next 过期回收）必须落 attempt_released 事件：claim → release → 重放（resume --salvage）后任务投影为 pending，不产生唯一 attempt 为 expired 的幽灵 claimed",
+      "evidence": [
+        "tests/ledger/test_event_replay.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

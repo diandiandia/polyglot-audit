@@ -445,6 +445,10 @@ class EventStore:
                 tid = str(p["task_id"])
                 if tid in state["tasks"] and state["tasks"][tid].get("state") != "done":
                     state["tasks"][tid]["state"] = "failed"
+            elif ev_type == "attempt_released":
+                tid = str(p["task_id"])
+                if tid in state["tasks"] and state["tasks"][tid].get("state") not in ("done", "quarantined"):
+                    state["tasks"][tid]["state"] = "pending"
             elif ev_type == "recon_guard_recorded":
                 state["guards"][str(p["guard_id"])] = p
             elif ev_type == "half_chain_recorded":
