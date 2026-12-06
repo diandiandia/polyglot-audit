@@ -347,7 +347,7 @@ flowchart LR
 3. **显式覆盖策略与粒度控制**：
    - **`exhaustive`（全量模式）**：计划范围内 `T1~T4` 全部深度审读，不设提前停机，由预算承担失控刹车；
    - **`tiered`（分层模式）**：`T1/T2` 全量深读，`T3` 强信号邻域按同目录/语言**合批拼装为 ≥20k token 批量分诊单元**（可疑自动提至 `T2`），`T4` 仅清点并在覆盖分母单列未深审部分。
-   - **单元甜点区、合包与大文件切块**：单元目标 25k～40k token（默认 35k，硬上限 `min(宿主窗口×20%, 50k)`；`窗口×20% < 20k` 的小窗口宿主 fail-closed 拒审——20k 粒度下限优先于窗口比例，不向上抬升〔2026-11-30 裁决〕；未探明窗口时按 35k 默认并记 `unknown`）；超限大文件按符号边界切块，块间重叠约 40 行并附带符号大纲，识别不出符号时退回固定窗口并如实标注 `heuristic_regex` 保真度；派发序由可解释信号密度、敏感路径角色与攻击面分类（`remote > local > internal`）共同合成，且 **Verify 优先级始终高于 Hunt**；跨语言绑定两侧尽量合入同单元——S0 阶段 `BoundaryScanner` 逐文件扫描 FFI/跨语言绑定模式（`extern "C"`、Go `cgo`、.NET `P/Invoke`、Python `ctypes` 等）与子进程跨语言调用；声明侧与实现侧匹配且语言不同的文件经并查集聚成跨语言合并簇，两侧的 sub-20k 单元合包共审（同语言打包语义不变）；未匹配实现侧的边界以 `is_gap` 诚实留缺、不做猜测归并。`unit.kind` 枚举中的 `cross_boundary` 为显式边界单元保留值，当前计划器以跨语言合并簇实现绑定共审、不单独派发该 kind 单元。
+   - **单元甜点区、合包与大文件切块**：单元目标 25k～40k token（默认 35k，硬上限 `min(宿主窗口×20%, 50k)`；窗口已知时合并目标取 `min(硬上限, 40k 甜点上界)`——目标随窗口上限下压而非拒审，20k 下限与 `窗口×20% < 20k` 的 fail-closed 拒审不变；`窗口×20% < 20k` 的小窗口宿主 fail-closed 拒审——20k 粒度下限优先于窗口比例，不向上抬升〔2026-11-30 裁决〕；未探明窗口时按 35k 默认并记 `unknown`）；超限大文件按符号边界切块，块间重叠约 40 行并附带符号大纲，识别不出符号时退回固定窗口并如实标注 `heuristic_regex` 保真度；派发序由可解释信号密度、敏感路径角色与攻击面分类（`remote > local > internal`）共同合成，且 **Verify 优先级始终高于 Hunt**；跨语言绑定两侧尽量合入同单元——S0 阶段 `BoundaryScanner` 逐文件扫描 FFI/跨语言绑定模式（`extern "C"`、Go `cgo`、.NET `P/Invoke`、Python `ctypes` 等）与子进程跨语言调用；声明侧与实现侧匹配且语言不同的文件经并查集聚成跨语言合并簇，两侧的 sub-20k 单元合包共审（同语言打包语义不变）；未匹配实现侧的边界以 `is_gap` 诚实留缺、不做猜测归并。`unit.kind` 枚举中的 `cross_boundary` 为显式边界单元保留值，当前计划器以跨语言合并簇实现绑定共审、不单独派发该 kind 单元。
    - **≥20k 粒度下限的适用范围**：约束 Hunt 深审包（零碎文件就近合包）、`T3` 批量分诊包与批量连接簇三类“为摊薄固定开销而合并”的任务；**Recon、Verify、Prove 与 `continuation` 子批不受此下限约束**（其规模由待核查对象决定）。Hunt 合包与 `T3` 分诊包的尾部不足 20k 时先尝试并入前一包（合并后不超硬上限），否则对两包做二分重平衡（仅当两半都落在 `[20k, 硬上限]` 内才采纳）；仍无法达到 20k 的残余（如整个计划范围本身不足 20k 的小仓库）保留为独立单元，并在 `unit.risk_factors` 留痕“低于 20000-token 粒度下限”，不静默放行。连接簇的尾部孤立残余不单独派发，而是并入目标 Sink 的 Verify 包作邻域附件（见 §3.3 三/3）。
 
 #### 二、 平台条件化知识工程（15 语言 + 防过拟合门槛）
@@ -450,7 +450,7 @@ stateDiagram-v2
 - **五层覆盖语义（由单一纯函数去重计算区间并集）**：`inventoried`（分母，区分全快照与计划范围）→ `signal_scanned` → `context_supplied`（**条件可信核心覆盖**：按甜点区下发并扣除 `unexamined_categories`/`skipped_ranges`）→ `observed_read`（辅助宿主日志，缺即 `unknown`）→ `verified_anchor`（最高语义确认覆盖）。
 - **五道机械门禁（G0～G4）**：
   - **`G0`**：三根隔离、快照（含共享散列/索引）完备、每条排除存在显式规则与原因、计划覆盖模式（`exhaustive` 或显式 `tiered`）及 `plan_scoped_total` 与三桶预算自洽。
-  - **`G1`**：以 `plan_scoped_total` 为基数对账每个**原始计划单元**终态与覆盖（严格剔除 `cont:` 子批对单元分母的计数虚增）；未消化 `skipped_ranges` / `unexamined_categories` / 溢出一律阻断 `complete`。
+  - **`G1`**：以 `plan_scoped_total` 为基数对账每个**原始计划单元**终态与覆盖（严格剔除 `cont:` 子批对单元分母的计数虚增；原始计划单元指 `T1～T3` 深读/分诊单元，`tiered` 模式的 `T4` 仅清点并入覆盖分母单列、不入 `G1` 对账——否则按字面 tiered Run 必然阻断）；未消化 `skipped_ranges` / `unexamined_categories` / 溢出一律阻断 `complete`。
   - **`G2`**：Verify Task 级守恒（`total_verify_tasks == verified_done + quarantined + unverified_on_halt`，`complete` 强制要求 `unverified_on_halt == 0` 且在途活跃 `in_flight == 0`；提前停机 `incomplete` 时允许 `unverified_on_halt > 0` 并附明原因）；`confirmed` 均满足独立上下文、合法 `E2`/`E3`、`E2` 语义强锚点（文件/行存在且含声称符号词元）、确定性指纹及定级公式自洽；**高危发现按档位完成第二意见裁决**。
   - **`G3`**：`report/*` 与 `events.db` 同代同 revision 精确对账；`salvaging` 恢复必标 `salvaged_from_corrupt` 且禁止判 `complete`。
   - **`G4`**：`skill-review/` 完整产出且缺失指标按 `null` 注明原因；层 B1 交付校验无明文密钥字面值残留（允许合法保留目标路径与符号名）；层 B2 `portable.json` 始终完整落盘且通过零私有名、零自由文本与默认外传锁定校验。
@@ -518,7 +518,7 @@ stateDiagram-v2
 | 机制 | 当前实际行为 | 残余 / 未覆盖 |
 |---|---|---|
 | 运行前安全确认（§1.5/1、§3.1 二） | `prepare` 按保守默认能力卡判定，任一维非 `enforced` 即要求 `safety_acceptance.user_approved` | **设计裁决：探针不可豁免确认**。`doctor --probe` 的隔离反例探针是单向的——观测到越界时说明无法完全隔离（只能保守判为 `mitigated` 或 `unknown`，而非 `enforced`），无法区分沙箱拒绝与模型未遵从，永远产出不了 `enforced`，故读取探针结果也不可能豁免确认；豁免需对宿主执行上下文做正向实测（同 S4 沙箱包装自探针），列为后续扩展 |
-| 第二意见（§3.3 三/3） | `High`/`Critical` 的 `confirmed` 发现各 1 个第二意见任务，策略为 `heterogeneous`（默认）或 `reverse_challenge`，结论为 `corroborated` 或 `conflict_demoted` | `max_second_opinion_per_candidate`（默认 1，0 即关闭并记 `second_opinion_pending`、`G2` 判 `incomplete`）与幂等键共同强制“至多 1 次”；`driver` 模式下 `heterogeneous` 实为同模型，记 `second_opinion_same_driver_model` 缺口披露；**残余**：`in-session` 模式下系统无法检测宿主是否真换了模型 |
+| 第二意见（§3.3 三/3） | `High`/`Critical` 的 `confirmed` 发现各 1 个第二意见任务，策略为 `heterogeneous`（默认）或 `reverse_challenge`，结论为 `corroborated` / `conflict_demoted` / `reverse_challenge_reviewed`（裁决不变 + 反方论证留存） | `max_second_opinion_per_candidate`（默认 1，0 即关闭并记 `second_opinion_pending`、`G2` 判 `incomplete`）与幂等键共同强制“至多 1 次”；`driver` 模式下 `heterogeneous` 实为同模型，记 `second_opinion_same_driver_model` 缺口披露；**残余**：`in-session` 模式下系统无法检测宿主是否真换了模型；driver 亦未自动为第二意见任务逐任务指定异构 `--model`——逐任务换模型依赖宿主多模型可用性与计费行为，未经真实双模型环境验证（属 L5 残余），缓解依赖 `reverse_challenge` 与操作者选择异构宿主 |
 | S4 额度（§3.4 三/1） | 由 `--enable-s4` 开关门控（账本以 `budget_adjusted`（`operation=authorize_s4`）记录），Prove 任务计入桶 3，并经 `reserve_s4`/`settle_s4` 强制 `s4_consumed ≤ s4_limit` 子额度 | 无 |
 | 桶 2 → 桶 3 让渡（§3.4 三/2） | 操作者经 `resume --cede-verify N` 显式触发 `BudgetLedger.cede_bucket2_to_bucket3`，仅在无桶 1/桶 2 待办、在领或失败任务时允许，原子记一对 `budget_adjusted`（桶 2 −N、桶 3 +N） | 无自动让渡，终局残余默认留存（设计选择） |
 | S4 沙箱四条件（§3.3 三、§3.4 三/1） | 系统自身拉起目标命令时，经同一 `wrapper` 前缀拉起自探针子进程，在 OS 层实测网卡仅 `lo`、目标根不可写、临时目录可写、rlimit 不高于申请值，不符即拒绝且目标不执行；`prove/<id>.json` 记 `os_probe.mode=measured` | 嵌入方注入执行器路径为嵌入方自证（`os_probe.mode=executor_attested`）；实测正向路径需宿主支持用户/网络命名空间（如 `bwrap`）；CLI 不下发 S4 沙箱配置，CLI 下 S4 恒 fail-closed（`s4_sandbox_unavailable`） |
