@@ -2032,6 +2032,38 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-126",
+      "source_swr": [
+        "SWR21-012",
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "driver 孤儿回收三路径：driver run 重启、resume、pause --reclaim 均释放 mode=driver 的 claimed attempt（同事务 attempt_released + 任务回 pending + 预算回补），且不触碰 in_session 租约",
+      "evidence": [
+        "tests/fault_injection/test_crash_injection.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-127",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "salvage 中途崩溃滞留 salvaging 后 resume --salvage 经 salvaging→salvaging 幂等自环重入重放，仍标 salvaged_from_corrupt；salvage_run 对活跃态仍拒绝",
+      "evidence": [
+        "tests/ledger/test_event_replay.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

@@ -88,6 +88,10 @@
    "to": "corrupt"
   },
   {
+   "from": "salvaging",
+   "to": "salvaging"
+  },
+  {
    "from": "complete",
    "to": "adjudicating"
   },

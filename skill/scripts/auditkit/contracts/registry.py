@@ -3,7 +3,7 @@
 Implements SWR21-003 and SOFTWARE_DESIGN_V2_1.md §3.3 / §6:
 - Enforces the 8 authoritative JSON Schemas under `skill/schemas/`.
 - Enforces the locked 16 standard domain events (redline <= 16), 11 run states,
-  and 21 valid state transitions under `skill/registry/events.json`.
+  and 23 valid state transitions under `skill/registry/events.json`.
 - Enforces registered security-profiled syntax probes (`universal-ctags`,
   `javac`, `go_list`) and their 4 invariants under `skill/registry/probes.json`.
 - Rejects unregistered schemas, events, probes, or disallowed flags with
@@ -244,8 +244,8 @@ def verify_registry_integrity(
     transitions = event_reg.get("state_transitions") or []
     if len(states) != 11:
         raise RegistryUnregisteredError(f"Expected 11 run states, got {len(states)}")
-    if len(transitions) != 22:
-        raise RegistryUnregisteredError(f"Expected 22 state transitions, got {len(transitions)}")
+    if len(transitions) != 23:
+        raise RegistryUnregisteredError(f"Expected 23 state transitions, got {len(transitions)}")
 
     if check_code_events:
         scripts_dir = root / "scripts"

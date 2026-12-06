@@ -1122,6 +1122,31 @@ class TaskQueue:
                 reclaimed.append(str(r["attempt_id"]))
         return reclaimed
 
+    def reclaim_driver_orphans(self, run_id: str) -> List[str]:
+        """Release ALL `driver`-mode attempts still `claimed` (orphans of a dead driver process).
+
+        `driver` attempts carry no wall-clock lease (`driver-no-lease`), so a crashed
+        driver process strands them forever: neither `next_batch` nor lease expiry can
+        pick them up again. This is the documented recovery path (SD §3.2 orphan
+        reclaim): invoked on driver `run` (re)start, on `resume`, and by
+        `pause --reclaim`. Each release requeues the task to `pending` in the same
+        transaction as its `attempt_released` event and returns the reserved budget.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT a.attempt_id
+            FROM attempts a
+            JOIN tasks t ON t.task_id = a.task_id
+            WHERE t.run_id = ? AND a.status = 'claimed' AND a.mode = 'driver'
+            """,
+            (run_id,),
+        ).fetchall()
+        reclaimed: List[str] = []
+        for r in rows:
+            self.release_claim(str(r["attempt_id"]), reason="driver_orphan_reclaimed")
+            reclaimed.append(str(r["attempt_id"]))
+        return reclaimed
+
     def has_active_leases(self, run_id: str, mode: Optional[str] = None) -> bool:
         """Return True if any active claimed attempt exists (used to block hot-switch to driver)."""
         now = datetime.datetime.now(datetime.timezone.utc)

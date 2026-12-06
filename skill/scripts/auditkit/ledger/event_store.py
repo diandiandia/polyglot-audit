@@ -2,9 +2,9 @@
 
 Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §7, §8 and SWR21-010, SWR21-013:
 - Rejects any unregistered event type or missing required payload via `registry/events.json` (`RegistryUnregisteredError`).
-- Enforces the 11-state, 20-edge Run FSM (registry `state_transitions`) on every state transition (`StateError`).
+- Enforces the 11-state, 23-edge Run FSM (registry `state_transitions`) on every state transition (`StateError`).
 - Computes canonical SHA-256 `payload_sha256` for replay integrity checks (`LedgerCorruptError`).
-- Supports `salvage_run()` (`corrupt -> salvaging -> incomplete` or `corrupt`) rebuilding projections cleanly
+- Supports `salvage_run()` (`corrupt -> salvaging -> incomplete` or `corrupt`; an interrupted salvage re-enters via `salvaging -> salvaging`) rebuilding projections cleanly
   from append-only event pages and forcing `salvaged_from_corrupt = True`.
 """
 
@@ -310,7 +310,7 @@ class EventStore:
         extra: Optional[Dict[str, Any]] = None,
         in_tx: bool = False,
     ) -> int:
-        """Transition Run state atomically via `run_state_changed`, enforcing the 11-state / 20-edge FSM."""
+        """Transition Run state atomically via `run_state_changed`, enforcing the 11-state / 23-edge FSM."""
         row = self.conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise LedgerCorruptError(f"Run '{run_id}' does not exist")
@@ -547,9 +547,9 @@ class EventStore:
         row = self.conn.execute("SELECT state, revision FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise LedgerCorruptError(f"Run '{run_id}' does not exist")
-        if str(row["state"]) != "corrupt":
+        if str(row["state"]) not in ("corrupt", "salvaging"):
             raise StateError(
-                f"salvage_run requires state 'corrupt', found '{row['state']}'",
+                f"salvage_run requires state 'corrupt' (or 'salvaging' after an interrupted salvage), found '{row['state']}'",
                 details={"run_id": run_id, "state": row["state"]},
             )
 

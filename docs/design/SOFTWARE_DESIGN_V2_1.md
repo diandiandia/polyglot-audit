@@ -330,6 +330,7 @@ class TaskQueue:
                claim_json_path=None, validation_path=None, run_dir=None, dry_run=False,
                manifest=None, snapshot_root=None, downstream_specs=None, usage_data=None,
                derived_events=None, in_tx_callback=None, allowed_card_ids=None) -> dict: ...
+    def reclaim_driver_orphans(self, run_id) -> list: ...      # driver 孤儿回收：driver run 重启/resume/pause --reclaim 调用，逐个 release_claim（同事务 attempt_released + 任务回 pending + 预算回补）
     def _record_rejection(...)   # 每次拒收回滚后写 validation.json；同一 attempt 第 3 次拒收即可重试失败并重排（MAX_REPAIR_ROUNDS=2）
 class BudgetLedger:
     def reserve/settle/top_up(...); 桶 1/2/3 互不挪用；桶 2 动态消费规则内嵌

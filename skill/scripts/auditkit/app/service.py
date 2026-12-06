@@ -4560,6 +4560,11 @@ class AuditService:
                 elif row["state"] != "active":
                     raise StateError(f"Cannot drive run '{eff_run_id}' in state '{row['state']}'")
 
+            with contextlib.closing(self._open_run_db(run_path)) as conn:
+                # Orphan reclaim (SD §3.2): a previous driver may have died leaving
+                # `claimed` attempts with no lease; release them before re-dispatch.
+                reclaimed_orphans = TaskQueue(conn).reclaim_driver_orphans(eff_run_id)
+
             controller = ConcurrencyController(initial=concurrency)
             eff_exec = execute_fn or self._make_driver_execute_fn(run_path, driver_adapter)
             summary = self.run_dispatch_loop(
@@ -4599,6 +4604,7 @@ class AuditService:
                 "s4_results": s4_results,
                 "concurrency": controller.current,
                 "queued_tasks": queued,
+                "reclaimed_driver_orphans": len(reclaimed_orphans),
                 "dispatch": summary,
             }
 
@@ -5248,7 +5254,7 @@ class AuditService:
                 if reclaim and in_flight_rows:
                     tq = TaskQueue(conn)
                     for r in in_flight_rows:
-                        if str(r["mode"]) == "in_session":
+                        if str(r["mode"]) in ("in_session", "driver"):
                             tq.release_claim(str(r["attempt_id"]))
                             reclaimed_attempt_ids.append(str(r["attempt_id"]))
                     in_flight_attempt_ids = [
@@ -5358,8 +5364,10 @@ class AuditService:
                 state = str(run_row["state"])
 
                 if salvage:
-                    if state != "corrupt":
-                        raise StateError(f"--salvage requires state 'corrupt', got '{state}'")
+                    if state not in ("corrupt", "salvaging"):
+                        raise StateError(
+                            f"--salvage requires state 'corrupt' (or 'salvaging' after an interrupted salvage), got '{state}'"
+                        )
 
                     def _verify_snap() -> None:
                         snap_dir = run_path / "snapshot"
@@ -5401,6 +5409,7 @@ class AuditService:
                 reclaimed = TaskQueue(conn).reclaim_expired_attempts(eff_run_id)
 
                 revision = EventStore(conn).transition_state(eff_run_id, "active", reason="resumed")
+                driver_orphans = TaskQueue(conn).reclaim_driver_orphans(eff_run_id)
                 return {
                     "run_id": eff_run_id,
                     "state": "active",
@@ -5409,6 +5418,7 @@ class AuditService:
                     "snapshot_integrity": "verified",
                     "snapshot_root_hash": root_hash,
                     "reclaimed_attempts": len(reclaimed),
+                    "reclaimed_driver_orphans": len(driver_orphans),
                 }
 
     def _verify_snapshot_integrity(self, run_path: Path) -> str:

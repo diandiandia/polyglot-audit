@@ -252,7 +252,7 @@ flowchart TB
 | 架构特性 | `driver` 主引擎（标准推荐） | `in-session` 协同引擎（环境后备） |
 |---|---|---|
 | **控制与并发方式** | 主进程持有调度循环、子进程组句柄与超时控制（超时直接杀进程组） | 宿主会话批量拉取任务委派子 Agent；依赖宿主并发委派 |
-| **持久化与租约** | **无墙钟租约**，唯一写者集中入库，凭 `attempt_id` 与 SHA-256 摘要幂等提交 | **仅此模式启用短独占事务租约**（`attempt_id` + 单调 `generation` + 时限），防并发提交冲突与迟到覆盖 |
+| **持久化与租约** | **无墙钟租约**，唯一写者集中入库，凭 `attempt_id` 与 SHA-256 摘要幂等提交；**driver 孤儿回收**：进程死亡遗留的 `claimed` attempt 无时限可依，由 driver `run` 重启、`resume` 与 `pause --reclaim` 统一经 `release_claim`（同事务 `attempt_released` + 任务回 `pending` + 预算回补）回收重派 | **仅此模式启用短独占事务租约**（`attempt_id` + 单调 `generation` + 时限），防并发提交冲突与迟到覆盖 |
 | **切换策略** | 停机即可由 `in-session` 凭幂等账本续跑 | 存在活跃租约时不支持热切换；须先 `pause` 待租约收敛或过期再切回 `driver` |
 
 #### 二、 按 `attempt_id` 不可变隔离的 `claim_token` 机制
@@ -294,12 +294,12 @@ flowchart TB
 | `guide` | 基于知识库的安全问答（空/过短/无动作词的模糊请求先澄清） | 只读，不创建运行目录 |
 | `doctor` | 探测 Python、静态工具（`registry/probes.json`）、宿主 CLI 与隔离/用量能力 | 只读，不隐式降级 |
 | `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内；可选 `--enable-s4` 或 `RunConfig.enable_s4` 预授权 S4，并同步落 `authorize_s4` 事件） | 创建不可变 `run.json` |
-| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4），或 `--host session` 激活 `in-session` 协同循环指引（取 `short` 锁将 `ready`/`paused` 置 `active` 并提示持续 `next → submit` 直至 `queue_drained`） | `driver` 持 `long` 锁循环；`session` 持 `short` 锁置 `active` |
+| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4），或 `--host session` 激活 `in-session` 协同循环指引（取 `short` 锁将 `ready`/`paused` 置 `active` 并提示持续 `next → submit` 直至 `queue_drained`） | `driver` 持 `long` 锁循环（启动即回收上一 driver 遗留的孤儿 `claimed` attempt）；`session` 持 `short` 锁置 `active` |
 | `next` | `in-session` 批量领取任务（领取前自动回收已过期孤儿租约，**按桶独立判定**：Hunt 桶 1 触顶不影响桶 2 Verify 照常领取；写不可变 `attempts/<attempt_id>/claim.json`，stdout 不回显 token，并回传 `stop_reason`/`remaining_pending` 区分完成与欠额） | `short` 锁事务回收/领占并置 `in_flight` |
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（严格校验 `worker_result.kind == task.kind` 防止错位消耗，或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；`recon` 与 `hunt` 共享候选提取/Verify 入队；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
-| `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领孤儿租约） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
-| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放）；`--top-up bucket=N` 仅追加额度，`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态** | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
+| `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领租约与 driver 死亡遗留的孤儿 `claimed` attempt） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
+| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放，含中断滞留 `salvaging` 态的幂等续跑；恢复 `active` 时回收 driver 孤儿 attempt）；`--top-up bucket=N` 仅追加额度，`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态** | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
 | `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
 | `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`，支持 `--merge-runs` 跨多分区目录合并产出 `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md`） | 对卷宗只读，不取锁；**仅显式 `--out-dir` 时**写出 `FINAL-*` 两个文件，且 `--out-dir` 落在任一参与 run 的 `snapshot/` 或审计 `target` 内（含相等）一律 `InvalidInputError` 拒绝（2026-12-05 P3 修订：不再表述为无条件"纯只读"） |
 | `mcp` | 为 `in-session` 暴露固定四工具（`next`/`submit`/`status`/`read_artifact`）标准 JSON-RPC 服务 | 传输薄封装；`read_artifact` 严格按 `artifact_id` 查 `artifacts` 表读取已发布工件，**严禁按任意相对路径读取未发布文件或 `events.db`** |
@@ -315,7 +315,7 @@ flowchart TB
   8. `dossier_export`（导出契约及 `$defs`: `chain-export.json`/`portable.json`）
   校验器加载时显式放行仅作注解的 `x-*` 键，向宿主 CLI 下发 `--json-schema`/`--output-schema` 前确定性剥离所有 `x-*` 键，**黄金测试断言剥离前后对同一组实例的校验结论一致**。
 - **机器可读注册表（`registry/`，不占业务 Schema 名额）**：载荷内维护 `registry/schemas.json`（8 份 Schema 的生产者/消费者/校验入口）、`registry/events.json`（锁定下述 **16 个标准领域事件**，严守 `≤ 16` 红线；含字段、触发点与投影归属）与 `registry/probes.json`（外部探测工具强制安全参数档：`argv_profile`/`argv_deny`/`env_profile` 及四项不变量 `no_target_exec`、`no_network`、`readonly_plus_tmpdir`、`resource_caps`）；CI 对未登记事件、Schema 或未配安全档的探针直接报错失败（三份注册表与校验代码已落地：`contracts/registry.py`、`contracts/dag_guard.py`，CI 见 `tests/contracts/test_v21_registry_and_dag.py`）。调整上限时只改注册表与决议，不留“死预算”：
-  > **16 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`attempt_released`（2026-12-05 新增：租约释放/回收同事务落事件，重放映射回 `pending`，杜绝幽灵 `claimed`）、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
+  > **16 个标准领域事件**：`run_prepared`、`run_state_changed`（`ready`/`active`/`paused`/`adjudicating`/`salvaging`/`finalizing`/`complete`/`incomplete`/`corrupt`）、`budget_adjusted`（三桶初始化/`--top-up`/桶 2→桶 3 让渡/背压校准）、`task_enqueued`、`attempt_claimed`、`attempt_submitted`、`attempt_failed`、`attempt_released`（2026-12-05 新增：租约释放/回收同事务落事件，重放映射回 `pending`，杜绝幽灵 `claimed`；2026-12-06 扩展：driver 孤儿回收同走此事件）、`recon_guard_recorded`、`analysis_gap_recorded`、`half_chain_recorded`、`chain_connected`、`finding_adjudicated`（含指纹与 `E1/E2/E3` 转移）、`rating_adjusted`、`artifact_published`、`gate_evaluated`。
 
 ---
 
@@ -410,12 +410,13 @@ stateDiagram-v2
     corrupt --> salvaging: "resume --salvage (仅事件账本可完好读取时)"
     salvaging --> incomplete: "重放重建投影且散列复核通过 (必标 salvaged_from_corrupt)"
     salvaging --> corrupt: "核心只追加事件页损坏，不可恢复"
+    salvaging --> salvaging: "salvage 中途中断后 `resume --salvage` 幂等续跑"
     complete --> adjudicating: "finalize --adjudicate (仅 E1 补全)"
     incomplete --> adjudicating: "finalize --adjudicate (仅 E1 补全)"
     adjudicating --> finalizing: "增量复核完成"
 ```
 
-> 图中除 `[*] → preparing` 入口外的 22 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。**G3/G4 门禁失败**时暂存卷宗被丢弃、上一完好代保持不动，Run 搁置在 `finalizing`；修复卷宗内容（如 B1 层密钥字面量遮蔽缺陷）后重新执行 `finalize` 经 `finalizing → finalizing` 幂等重入（不推进 generation 编号），杜绝门禁失败把 Run 永久困死在无出边状态的死角。
+> 图中除 `[*] → preparing` 入口外的 23 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。salvage 进程若在重建中途崩溃，Run 停留 `salvaging`，再次 `resume --salvage` 经 `salvaging → salvaging` 幂等自环重新进入重放（重建逐表 `DELETE` 后重放，天然可重入）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。**G3/G4 门禁失败**时暂存卷宗被丢弃、上一完好代保持不动，Run 搁置在 `finalizing`；修复卷宗内容（如 B1 层密钥字面量遮蔽缺陷）后重新执行 `finalize` 经 `finalizing → finalizing` 幂等重入（不推进 generation 编号），杜绝门禁失败把 Run 永久困死在无出边状态的死角。
 
 #### 二、 数据读写流向与原子持久化不变量
 1. **单事务提交与幂等冲突红线**：
@@ -504,7 +505,7 @@ stateDiagram-v2
 所有宣称的能力必须通过以下五层验证后才可从 `unknown` 转正发布（严禁以文档叙述或纯 mock 替代真实宿主证据）：
 
 1. **确定性单测与契约交叉测试**：覆盖流式清点、三档索引行并集、sub-20k 合包、指纹计算、`I×X` 定级矩阵穷举、三桶竞争与黄金报告；**所有 Schema 必须有真实生产者与校验器全覆盖，消灭不运行校验的死契约**；CI 对未登记事件/Schema/探测安全档以及非法 `E1/E2/E3` 转移（如 `rejected+E3`、无 S4 写 `E3`）、旧 `generation` 提交与重复幂等键**一票否决**（`registry/` 清单闭环）。
-2. **故障注入与并发恢复测试**：覆写事务前后/重命名前后崩溃、超长行溢出、**畸形 JSON 输出**、限流静默退出、双 `run`/`resume` 排他拒启（及长锁存在时 `finalize` 拒启）、`control/` 收件箱单 tick 消费、特权/非特权共享快照侧写拦截与 `salvaging` 重建。
+2. **故障注入与并发恢复测试**：覆写事务前后/重命名前后崩溃、超长行溢出、**畸形 JSON 输出**、限流静默退出、双 `run`/`resume` 排他拒启（及长锁存在时 `finalize` 拒启）、`control/` 收件箱单 tick 消费、特权/非特权共享快照侧写拦截、`salvaging` 重建与 salvage 中途崩溃后的 `salvaging → salvaging` 续跑、**driver 进程死亡后的孤儿回收与重派**（`run` 重启/`resume`/`pause --reclaim` 三路径）。
 3. **安全对抗诱捕测试**：路径穿越、符号链接逃逸、`Prompt Injection` 与 `<untrusted_derived>` 二段注入、**探测工具诱导对抗夹具（恶意 `.ctags.d/*.ctags` 下行为与无配置基线一致；恶意 `META-INF/services` processor 不产生金丝雀文件；依赖未缓存离线 `go list` 干净降级且无网络拨号；探测前后目标树散列/`mtime` 不变且临时目录外写被拒）**，以及**已知秘密样本的层 B1/B2 脱敏防线验证**。
 4. **合成 150 格与隔离真实留出评测**：验证正例命中 ∧ 反例零误报 ∧ 无过拟合，并**按索引保真度（`ast_exact`/`tool_assisted`/`heuristic_regex`）分层发布真实检出率、误报率、待验证占比与实际消费成本**。
 5. **双 CLI 真实端到端矩阵**：实测已声明支持的 Claude Code / Codex 版本、`driver` 与 `in-session`、认证与用量遥测；任一关键能力未知则明示不支持或阻断对应承诺。

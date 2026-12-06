@@ -170,7 +170,7 @@ class TestExhaustiveRunStateMachine(unittest.TestCase):
         states = list(load_event_registry()["allowed_states"])
         legal = get_allowed_state_transitions()
         self.assertEqual(len(states), 11)
-        self.assertEqual(len(legal), 22)
+        self.assertEqual(len(legal), 23)
         checked_legal = checked_illegal = 0
         for idx_from, from_state in enumerate(states):
             for idx_to, to_state in enumerate(states):
@@ -194,8 +194,8 @@ class TestExhaustiveRunStateMachine(unittest.TestCase):
                 self.assertEqual((replay["state"], replay["revision"]), (row["state"], row["revision"]))
                 expected = to_state if (from_state, to_state) in legal else from_state
                 self.assertEqual(row["state"], expected)
-        self.assertEqual(checked_legal, 22)
-        self.assertEqual(checked_illegal, 121 - 22)
+        self.assertEqual(checked_legal, 23)
+        self.assertEqual(checked_illegal, 121 - 23)
 
 
 class TestSalvageRebuildsBudgetsAndAttempts(unittest.TestCase):
@@ -266,3 +266,44 @@ class TestSalvageRebuildsBudgetsAndAttempts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSalvageReentryFromInterruptedSalvaging(unittest.TestCase):
+    """An interrupted salvage (crash between `corrupt -> salvaging` and the
+    projection rebuild committing) must be retryable: `salvage_run` re-enters
+    via the idempotent `salvaging -> salvaging` edge instead of stranding the
+    run in a state neither `resume` nor `resume --salvage` accepts."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="v21-salvage-reentry-"))
+        self.db_path = self.temp_dir / "events.db"
+        init_database(self.db_path)
+        self.ledger = Ledger(self.db_path)
+        self.conn = self.ledger.conn
+        self.store = EventStore(self.conn)
+        self.run_id = "run-salvage-reentry"
+        self.store.create_run(self.run_id, "snap-reentry")
+        self.store.transition_state(self.run_id, "ready", "ready")
+        self.store.transition_state(self.run_id, "active", "active")
+        self.store.transition_state(self.run_id, "paused", "paused")
+        self.store.transition_state(self.run_id, "corrupt", "corrupted")
+
+    def tearDown(self):
+        self.ledger.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_salvage_run_reenters_from_salvaging_state(self):
+        # Crash mid-salvage: the state transition committed, the rebuild did not.
+        self.store.transition_state(self.run_id, "salvaging", "resume --salvage replay started")
+        res = self.store.salvage_run(self.run_id)
+        self.assertEqual(res["state"], "incomplete")
+        row = self.conn.execute(
+            "SELECT salvaged_from_corrupt FROM runs WHERE run_id = ?", (self.run_id,)
+        ).fetchone()
+        self.assertEqual(int(row["salvaged_from_corrupt"]), 1)
+
+    def test_salvage_run_still_rejects_live_states(self):
+        self.store.transition_state(self.run_id, "salvaging", "interrupted")
+        self.store.transition_state(self.run_id, "incomplete", "done")
+        with self.assertRaises(StateError):
+            self.store.salvage_run(self.run_id)

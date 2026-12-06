@@ -28,6 +28,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 from auditkit.app.service import AuditAppService
@@ -241,3 +242,147 @@ class TestCrashInjection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _OrphanStubAdapter:
+    host = "claude"
+    max_retries = 0
+    backoff_base = 0.0
+    backoff_max = 0.0
+
+
+class TestDeadDriverOrphanRecovery(unittest.TestCase):
+    """Crashed-driver orphan reclaim (SD §3.2 orphan-reclaim semantics).
+
+    A dead driver leaves `claimed` attempts with no wall-clock lease
+    (`driver-no-lease`): the tasks are invisible to `next_batch` and can never
+    expire, so without a reclaim path the run can never finish them. The
+    documented recovery re-opens such attempts on driver `run` (re)start, on
+    `resume`, and via `pause --reclaim`; `in_session` claims keep their
+    existing TTL-based recovery and are never touched by it.
+    """
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="orphan-recovery-"))
+        self.app = AuditAppService(SKILL_DIR)
+        target = self.temp_dir / "target"
+        (target / "pkg").mkdir(parents=True)
+        shutil.copy(FIXTURES_DIR / "pyapp" / "app" / "handlers" / "upload.py", target / "pkg" / "upload.py")
+        shutil.copy(FIXTURES_DIR / "pyapp" / "app" / "storage" / "state.py", target / "pkg" / "state.py")
+        self.run_dir = self.temp_dir / "run"
+        config = {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(self.run_dir),
+            "report_language": "zh",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*"], "exclude": []},
+            "budgets": {"bucket_1_hunt": 20, "bucket_2_verify": 20, "bucket_3_escalate": 0},
+            "safety_acceptance": {
+                "allow_unverified_execution": False,
+                "allow_unverified_network": False,
+                "allow_unverified_write": False,
+                "user_approved": True,
+            },
+        }
+        prep = self.app.prepare(str(target), str(self.run_dir), config)
+        self.run_id = prep["run_id"]
+        self.app.activate(self.run_id, self.run_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _claim(self, mode: str, kind: Optional[str] = "hunt") -> dict:
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            sql = "SELECT task_id FROM tasks WHERE run_id = ? AND state = 'pending'"
+            params: list = [self.run_id]
+            if kind is not None:
+                sql += " AND kind = ?"
+                params.append(kind)
+            row = conn.execute(sql + " ORDER BY task_id LIMIT 1", tuple(params)).fetchone()
+            assert row is not None, f"expected at least one pending task (kind={kind})"
+            return TaskQueue(conn).claim(str(row["task_id"]), mode=mode, run_dir=self.run_dir)
+
+    @staticmethod
+    def _hunt_result(claim: dict) -> dict:
+        return {
+            "schema_version": "2.1",
+            "task_id": claim["task_id"],
+            "attempt_id": claim["attempt_id"],
+            "kind": claim.get("kind") or "hunt",
+            "cards_cited": ["other:unit-test"],
+            "coverage": [],
+            "records": [],
+            "overflow": [],
+        }
+
+    def test_run_relaunch_reclaims_dead_driver_orphans_and_requeues(self):
+        orphan = self._claim("driver")  # driver dies before submit; lease never expires
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state FROM tasks WHERE task_id = ?", (orphan["task_id"],)
+                ).fetchone()["state"],
+                "claimed",
+            )
+
+        summary = self.app.run(
+            self.run_dir, run_id=self.run_id, host="claude",
+            driver_adapter=_OrphanStubAdapter(), execute_fn=self._hunt_result,
+        )
+        self.assertGreaterEqual(summary["reclaimed_driver_orphans"], 1)
+        self.assertEqual(summary["dispatch"]["stop_reason"], "queue_drained")
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state FROM tasks WHERE task_id = ?", (orphan["task_id"],)
+                ).fetchone()["state"],
+                "done",
+            )
+
+    def test_pause_reclaim_releases_dead_driver_orphans(self):
+        orphan = self._claim("driver")
+        res = self.app.pause(self.run_id, self.run_dir, reclaim=True)
+        self.assertIn(orphan["attempt_id"], res["reclaimed_attempt_ids"])
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state FROM tasks WHERE task_id = ?", (orphan["task_id"],)
+                ).fetchone()["state"],
+                "pending",
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status FROM attempts WHERE attempt_id = ?", (orphan["attempt_id"],)
+                ).fetchone()["status"],
+                "expired",
+            )
+
+    def test_resume_reclaims_driver_orphans_but_leaves_in_session_leases(self):
+        driver_orphan = self._claim("driver")
+        session_lease = self._claim("in_session", kind=None)  # any pending task works as a lease
+        self.app.pause(self.run_id, self.run_dir)  # no --reclaim: both stay claimed
+
+        res = self.app.resume(self.run_id, self.run_dir)
+        self.assertEqual(res["reclaimed_driver_orphans"], 1)
+        self.assertEqual(res["reclaimed_attempts"], 0)  # in_session TTL not elapsed
+        with get_db_connection(self.run_dir / "events.db") as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state FROM tasks WHERE task_id = ?", (driver_orphan["task_id"],)
+                ).fetchone()["state"],
+                "pending",
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status FROM attempts WHERE attempt_id = ?", (driver_orphan["attempt_id"],)
+                ).fetchone()["status"],
+                "expired",
+            )
+            # in_session lease untouched: its own TTL-based reclaim path is unchanged
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status FROM attempts WHERE attempt_id = ?", (session_lease["attempt_id"],)
+                ).fetchone()["status"],
+                "claimed",
+            )
