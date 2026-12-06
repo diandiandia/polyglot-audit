@@ -280,8 +280,13 @@ def build_run_stats(
     ).fetchone()["cnt"]
     candidate_count = len(collect_final_candidates_fn(conn, run_id))
     observed_rate = round(candidate_count / hunt_done, 4) if hunt_done else None
+    # v2.1 budgets are coverage-driven (DA-10): no per-unit candidate estimate
+    # is configured anywhere, and runtime calibrate_backpressure absorbs drift.
+    # A fabricated 0.2 yardstick produced phantom "deviation 3275%" anomalies
+    # in two consecutive live runs (observed 3.72 / 6.75) -- report None so the
+    # deviation anomaly only fires when a real configured estimate exists.
     calibration = {
-        "configured_candidate_rate_estimate": 0.2,
+        "configured_candidate_rate_estimate": None,
         "observed_candidates_per_hunt_unit": observed_rate,
         "hunt_units_executed": hunt_done,
         "candidates": candidate_count,

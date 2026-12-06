@@ -114,6 +114,12 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("ALWAYS rejected by the gate", contract)
         self.assertIn("anchor the candidate's claimed sink (or source) line", contract)
         self.assertIn("copy them verbatim", contract)
+        # Live-run lesson (two runs, 0/150 citations): cards_cited must be
+        # framed as a REQUIRED workflow step tied to the packet's language
+        # index, not as optional telemetry.
+        self.assertIn("cards_cited is a REQUIRED workflow step", contract)
+        self.assertIn("check the Primary/Base Language Index above", contract)
+        self.assertIn("cite every card id whose pitfall class informed your analysis", contract)
         self.assertNotIn("E2|E3 for confirmed", contract)
 
 

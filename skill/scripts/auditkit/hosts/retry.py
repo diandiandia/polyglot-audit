@@ -44,8 +44,19 @@ CATEGORY_OTHER = "other"
 CATEGORY_FORMAT = "format"
 
 # stderr (lowercased) substrings treated as rate limiting / auth failure.
-_RATE_LIMIT_PATTERNS = ("rate limit", "rate_limit", "ratelimit", "429", "too many requests", "quota", "overloaded")
-_AUTH_PATTERNS = ("auth", "unauthorized", "401", "403", "api key", "login", "logged in", "logged out", "credential", "forbidden")
+# Channel separation (live-run lesson, 2026-12-06): stdout carries the WORKER'S
+# audit content, not host diagnostics -- bare generic tokens ("auth", "403",
+# "forbidden", "login", "credential") occur constantly in security-audit
+# findings, so a non-zero exit whose output merely quotes them was
+# misclassified as a fatal auth error and tripped the circuit breaker.
+# Host-specific phrases stay searchable on both streams; generic tokens only
+# count on stderr (the host's own channel). The real host 429 shape is
+# "Request rejected (429)" -- the parenthesized "(429)" and "request rejected"
+# forms are matched (a bare "429" would false-positive on line references;
+# the authoritative bare signal remains the exit code itself).
+_RATE_LIMIT_PATTERNS = ("rate limit", "rate_limit", "ratelimit", "too many requests", "quota", "overloaded", "(429)", "request rejected")
+_AUTH_PATTERNS = ("invalid api key", "authentication error", "authentication failure", "please run /login", "not logged in", "credit balance")
+_AUTH_PATTERNS_STDERR_ONLY = ("auth", "unauthorized", "401", "403", "api key", "login", "logged in", "logged out", "credential", "forbidden")
 _TIMEOUT_PATTERNS = ("timed out", "timeout", "deadline exceeded")
 
 
@@ -75,27 +86,35 @@ def classify_exit_failure(stderr: str, return_code: int, stdout: str = "") -> Tu
     Categories follow DSR-029: rate_limit and timeout are retryable,
     auth_error is not, other is retryable only when evidence-free.
 
-    Evidence rule: a category (and its retryability) requires a diagnostic
-    signature on stderr OR stdout -- real hosts print API errors on either
-    stream, so both are searched. An exit carrying no recognizable signature
-    on either stream defaults to retryable: a non-retryable verdict
-    permanently quarantines an audit unit, while a retry costs minutes;
-    absence of evidence of permanence is not evidence of permanence.
-    Present-but-unrecognized evidence stays non-retryable (something specific
-    went wrong; a blind retry would likely repeat it).
+    Evidence rule (channel-aware): stderr is the host's own diagnostic
+    channel, so any signature there counts. stdout carries the worker's audit
+    content -- security findings quote "auth"/"403"/"forbidden"/"login"
+    constantly, so only the high-specificity host phrases in
+    ``_AUTH_PATTERNS`` count on stdout; generic tokens there are worker
+    content, not diagnostics. An exit with no diagnostic evidence at all
+    defaults to retryable: a non-retryable verdict permanently quarantines an
+    audit unit, while a retry costs minutes; absence of evidence of permanence
+    is not evidence of permanence. Unrecognized-but-present evidence on the
+    HOST channel (stderr) stays non-retryable: something specific went wrong
+    and a blind retry would likely repeat it.
 
     Requirements: SWR-023(support) / DSR-029(退出分类), DSR-064(类别互异)
     """
-    lowered = f"{stderr or ''}\n{stdout or ''}".lower()
-    if any(p in lowered for p in _RATE_LIMIT_PATTERNS):
+    stderr_l = (stderr or "").lower()
+    stdout_l = (stdout or "").lower()
+    both = f"{stderr_l}\n{stdout_l}"
+    if any(p in both for p in _RATE_LIMIT_PATTERNS):
         return CATEGORY_RATE_LIMIT, True
-    if any(p in lowered for p in _AUTH_PATTERNS):
+    if any(p in both for p in _AUTH_PATTERNS):
         return CATEGORY_AUTH_ERROR, False
-    if any(p in lowered for p in _TIMEOUT_PATTERNS):
+    if any(p in stderr_l for p in _AUTH_PATTERNS_STDERR_ONLY):
+        return CATEGORY_AUTH_ERROR, False
+    if any(p in both for p in _TIMEOUT_PATTERNS):
         return CATEGORY_TIMEOUT, True
     if return_code in (429,):
         return CATEGORY_RATE_LIMIT, True
-    if not (stderr or "").strip() and not (stdout or "").strip():
+    if not (stderr or "").strip():
+        # No host-channel diagnostic at all; stdout is worker content.
         return CATEGORY_OTHER, True
     return CATEGORY_OTHER, False
 

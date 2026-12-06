@@ -408,3 +408,25 @@ class TestTriageCapScaling(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCalibrationWithoutConfiguredEstimate(unittest.TestCase):
+    """Live-run lesson (2 consecutive runs): v2.1 coverage-driven budgets carry
+    no per-unit candidate estimate -- the producer must report None, and the
+    collector must not fabricate a deviation against a phantom yardstick."""
+
+    def test_none_configured_estimate_is_not_flagged(self):
+        review = SelfReviewCollector(
+            {
+                "calibration": {
+                    "configured_candidate_rate_estimate": None,
+                    "observed_candidates_per_hunt_unit": 6.75,
+                    "hunt_units_executed": 17,
+                    "candidates": 114,
+                }
+            }
+        ).collect()
+        self.assertFalse(
+            any("calibration" in a.get("evidence", "") for a in review),
+            "no configured yardstick => no deviation anomaly",
+        )
