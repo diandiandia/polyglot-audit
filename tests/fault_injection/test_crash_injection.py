@@ -42,12 +42,6 @@ FIXTURES_DIR = Path("/root/polyglot-audit/tests/fixtures")
 SKILL_DIR = Path("/root/polyglot-audit/skill")
 
 
-def _result_digest(worker_result: dict) -> str:
-    return hashlib.sha256(
-        json.dumps(worker_result, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
-
-
 class TestCrashInjection(unittest.TestCase):
 
     def setUp(self):

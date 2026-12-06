@@ -45,7 +45,6 @@ from auditkit.app.service import AuditAppService  # noqa: E402
 from auditkit.contracts.errors import AuditError  # noqa: E402
 
 SKILL_DIR = REPO_ROOT / "skill"
-PYAPP_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "pyapp"
 
 # Dossier markers: none of these may exist after a guide interaction, and none
 # may exist after a prepare that failed its preconditions.

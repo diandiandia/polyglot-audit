@@ -122,9 +122,9 @@
 2. **命题 B（反向无孤儿）**：`{SWR21-001..025}` 中每一条都至少被一条映射的 `primary_swr` 或 `supporting_swr` 引用。
 3. **命题 C（引用有效性）**：矩阵中出现的每个 `SDR21-*`/`SWR21-*` 标识都能在两份上游需求文档的条目表中找到（防止编号笔误造成幽灵引用）；同时文档条目集合与矩阵集合**完全相等**（防止"文档有、矩阵漏"）。
 
-当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核，见 JSON `status` 字段，实测证据口径）：54/54 覆盖、25/25 回溯、无幽灵引用；`IMPLEMENTED` 45 条、`PARTIAL` 9 条、`PENDING` 0 条。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
+当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核，见 JSON `status` 字段，实测证据口径）：54/54 覆盖、25/25 回溯、无幽灵引用；`IMPLEMENTED` 47 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
 
-> **与 STR 状态的口径差异**：当前 9 条 `PARTIAL`（`SDR21-039..043` 发布证据类 + `SDR21-047/048/051/054` §4.4 行级披露类）表示 **V2.1 统一出证尚未发生**——`docs/evidence/` 未按 `2.1.0` 重新生成（需真宿主凭据与 `doctor --probe` 实测，由 `tools/generate_release_evidence.py` 执行）；而 [`swr_str_traceability_v2_1.json`](swr_str_traceability_v2_1.json) 中对应 STR 的 `EVIDENCED` 仅表示**测试资产已存在且可执行**。两者不矛盾：STR 状态证明“能出证”，SDR 状态记录“已出证”。
+> **与 STR 状态的口径差异**：当前 7 条 `PARTIAL`（`SDR21-039..043` 发布证据类 + `SDR21-051/054` §4.4 行级披露类；`SDR21-047/048` 已于 2026-12-06 改判 `IMPLEMENTED` + `residual_gap`）表示 **V2.1 统一出证尚未发生**——`docs/evidence/` 未按 `2.1.0` 重新生成（需真宿主凭据与 `doctor --probe` 实测，由 `tools/generate_release_evidence.py` 执行）；而 [`swr_str_traceability_v2_1.json`](swr_str_traceability_v2_1.json) 中对应 STR 的 `EVIDENCED` 仅表示**测试资产已存在且可执行**。两者不矛盾：STR 状态证明“能出证”，SDR 状态记录“已出证”。
 
 ---
 

@@ -124,7 +124,7 @@
 | 快照 | `STR21-093` | SWR21-007 | L1, L3 | 卫生排除高于 include/二进制禁扫/不随符号链接 | test_include_scope, test_schema_fixtures | EVIDENCED |
 | 索引 | `STR21-094` | SWR21-008, SWR21-009 | L1 | inventory 零子进程/ast_exact/components/boundaries/框架锚点 | test_v21_registry_and_dag, test_components_detection, test_cross_language_merge | EVIDENCED |
 | 预算 | `STR21-095` | SWR21-013 | L1, L2 | calibrate_backpressure 节流与 refresh_backpressure 解除 | test_v21_fixes_regression, test_v21_ledger_locks_budgets | EVIDENCED |
-| 宿主 | `STR21-096` | SWR21-015 | L1 | stdin EOF/strip_x_keys/RunMismatchError/TerminationUncertainError | test_adapters, test_hosts | EVIDENCED |
+| 宿主 | `STR21-096` | SWR21-015 | L1 | stdin EOF/strip_x_keys/TerminationUncertainError 可重试分类 + RunMismatchError 确定性拒收 | test_adapters, test_hosts, test_mcp_run_adapter | EVIDENCED |
 | 入口 | `STR21-097` | SWR21-017 | L1, L2 | pause --reclaim 释放租约与 run --enable-s4 paused 跳过 S4 | test_v21_fixes_regression | EVIDENCED |
 | 流水线 | `STR21-098` | SWR21-020 | L1 | verify_max_files 透传(v2.1)/driver 第二意见反向挑战引导 | test_v21_fixes_regression | EVIDENCED |
 | 报告 | `STR21-099` | SWR21-023 | L1 | context_supplied 扣除例外与溢出区间并集 | test_reporting, test_continuation_batching | EVIDENCED |

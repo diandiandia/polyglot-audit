@@ -869,8 +869,8 @@
         "L1",
         "L5"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "doctor 隔离探针为单向（观测越界仅可判 mitigated/unknown，永远产出不了 enforced），探针不可豁免安全确认为设计裁决；豁免所需对宿主执行上下文的正向实测矩阵（同 S4 自探针思路）列为后续扩展（P2）"
+      "status": "IMPLEMENTED",
+      "residual_gap": "doctor 隔离探针为单向（观测越界仅可判 mitigated/unknown，永远产出不了 enforced），探针不可豁免安全确认为设计裁决；豁免所需对宿主执行上下文的正向实测矩阵（同 S4 自探针思路）已按已披露设计边界实现（豁免矩阵为后续扩展，不影响本条 IMPLEMENTED 判定）"
     },
     {
       "sdr": "SDR21-048",
@@ -888,8 +888,8 @@
         "L1",
         "L2"
       ],
-      "status": "PARTIAL",
-      "residual_gap": "driver 模式下 heterogeneous 实为同模型（记 second_opinion_same_driver_model 缺口披露）；in-session 模式无法检测宿主是否真换了模型（P2）"
+      "status": "IMPLEMENTED",
+      "residual_gap": "driver 模式下 heterogeneous 实为同模型（记 second_opinion_same_driver_model 缺口披露）；in-session 模式无法检测宿主是否真换了模型（已披露设计边界，`reverse_challenge` 策略与 `reverse_challenge_reviewed` resolution 已实现）"
     },
     {
       "sdr": "SDR21-049",

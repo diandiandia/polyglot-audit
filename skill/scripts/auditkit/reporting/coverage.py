@@ -246,14 +246,27 @@ def coverage(
             )
 
     denom_snapshot = snapshot_total or 1
-    denom_scoped = plan_scoped_total or denom_snapshot
+    scoped_missing = not plan_scoped_total
+    denom_scoped = plan_scoped_total if plan_scoped_total else denom_snapshot
 
     observed_unknown = dimension_unknown["observed_read"]
     dim_covered_compat = dict(totals)
 
+    def _pct(dim: str, use_scoped: bool) -> Any:
+        if dim == "observed_read" and observed_unknown:
+            return None
+        if use_scoped and scoped_missing:
+            # Empty plan scope: percentages stay unknown instead of silently
+            # swapping in the snapshot denominator.
+            return None
+        denom = denom_scoped if use_scoped else denom_snapshot
+        return round((totals[dim] / denom) * 100, 2)
+
+    # inventoried spans the whole snapshot; its percentage always uses the
+    # snapshot denominator (a scoped denominator smaller than the snapshot
+    # would otherwise push inventoried above 100%).
     dim_pct_compat: Dict[str, Any] = {
-        dim: (None if (dim == "observed_read" and observed_unknown) else round((totals[dim] / denom_scoped) * 100, 2))
-        for dim in FIVE_DIMENSIONS
+        dim: _pct(dim, use_scoped=(dim != "inventoried")) for dim in FIVE_DIMENSIONS
     }
 
     any_data = bool(dimensions_with_data)
@@ -282,6 +295,10 @@ def coverage(
     }
     if dimension_unknown_reason:
         report["dimension_unknown_reason"] = dimension_unknown_reason
+    if scoped_missing:
+        report["dimension_percentages_unknown_reason"] = (
+            "plan_scoped_total is 0 (empty plan scope); scoped dimension percentages are unknown"
+        )
     if not any_data:
         report["unknown_reason"] = (
             "no manifest files and no recorded intervals; coverage accounting produced no data"

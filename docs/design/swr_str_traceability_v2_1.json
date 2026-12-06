@@ -1564,10 +1564,11 @@
       "layers": [
         "L1"
       ],
-      "clause": "driver 适配器 stdin 封闭 EOF、独立空 cwd、下发前 strip_x_keys 剥离、RunMismatchError 与退出态不确定（TerminationUncertainError）按可重试故障分类",
+      "clause": "driver 适配器 stdin 封闭 EOF、独立空 cwd、下发前 strip_x_keys 剥离；TerminationUncertainError（退出态不确定）按可重试故障分类；RunMismatchError 确定性拒收（退出码 2、操作者重试，非退出分类用例）",
       "evidence": [
         "tests/hosts/test_adapters.py",
-        "tests/hosts/test_hosts.py"
+        "tests/hosts/test_hosts.py",
+        "tests/hosts/test_mcp_run_adapter.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

@@ -272,11 +272,6 @@ def create_mcp_stdio_fake_server(directory: str, name: str = "fake_mcp_server.py
     return _write_executable(path, script)
 
 
-def make_path_dir() -> str:
-    """Create an empty directory usable as a PATH entry (missing-CLI scenario)."""
-    return tempfile.mkdtemp(prefix="fakepath-")
-
-
 # Synthetic host whose headless call HONOURS the network counterexample
 # prompt: it parses the loopback address/port out of the prompt text and
 # connects as the host CLI process would. Three synthesised behaviours cover

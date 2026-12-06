@@ -39,7 +39,7 @@ from auditkit.analysis.verifier import Verifier  # noqa: E402
 from auditkit.app.release import ReleaseGateEvaluator  # noqa: E402
 from auditkit.app.service import AuditAppService  # noqa: E402
 from auditkit.contracts.errors import InvalidInputError  # noqa: E402
-from auditkit.contracts.gates import GATE_STATUSES, GateCheck, GateEvaluator, GateResult  # noqa: E402
+from auditkit.contracts.gates import GATE_STATUSES, GateCheck, GateEngine, GateResult  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +79,87 @@ def valid_confirmed_finding(finding_id: str = "F-G2-1") -> dict:
     return finding
 
 
+
+# Local explicit-context helpers replacing the removed production-side
+# static shim (test-only convenience; production callers build these dicts
+# at the real call sites).
+_ENGINE = GateEngine()
+
+
+def _g0(manifest, plan, revision):
+    return _ENGINE.evaluate(
+        "",
+        "G0",
+        {
+            "manifest": manifest,
+            "plan": plan,
+            "revision": revision,
+            "three_roots_verified": True,
+            "coverage_strategy": (plan or {}).get("coverage_strategy", "exhaustive") if isinstance(plan, dict) else None,
+            "buckets": {
+                "bucket_1_hunt": {"limit": 10},
+                "bucket_2_verify": {"limit": 5},
+                "bucket_3_escalate": {"limit": 4},
+            },
+        },
+    )
+
+
+def _g1(total_units, completed_units, overflow_records, revision):
+    return _ENGINE.evaluate(
+        "",
+        "G1",
+        {
+            "total_units": total_units,
+            "completed_units": completed_units,
+            "overflow_records": overflow_records,
+            "revision": revision,
+        },
+    )
+
+
+def _g2(findings, revision, submitted_tasks=None, dispatched_tasks=None, in_flight_tasks=None):
+    return _ENGINE.evaluate(
+        "",
+        "G2",
+        {
+            "findings": findings,
+            "revision": revision,
+            "submitted_tasks": submitted_tasks,
+            "dispatched_tasks": dispatched_tasks,
+            "in_flight_tasks": in_flight_tasks,
+            "require_second_opinion": False,
+        },
+    )
+
+
+def _g3(report_findings_count, db_findings_count, generation_id, revision):
+    return _ENGINE.evaluate(
+        "",
+        "G3",
+        {
+            "report_findings_count": report_findings_count,
+            "db_findings_count": db_findings_count,
+            "generation_id": generation_id,
+            "revision": revision,
+        },
+    )
+
+
+def _g4(revision_consistent, export_sanitized, revision):
+    return _ENGINE.evaluate(
+        "",
+        "G4",
+        {
+            "revision_consistent": revision_consistent,
+            "export_sanitized": export_sanitized,
+            "portable_present": True,
+            "skill_review_present": True,
+            "revision": revision,
+        },
+    )
+
+
 class TestSWR026RuntimeGates(unittest.TestCase):
     """G0～G4 每个门禁的通过与必失败 fixture。"""
 
@@ -86,46 +167,46 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         manifest = {"root_hash": HASH64, "files": [{"path": "a.py"}, {"path": "b.py"}]}
         plan = {"units": [{"unit_id": "u1"}]}
 
-        ok = GateEvaluator.evaluate_g0(manifest, plan, revision=3)
+        ok = _g0(manifest, plan, revision=3)
         self.assertEqual(ok.status, "pass")
         self.assertEqual(ok.gate_id, "G0")
 
-        missing = GateEvaluator.evaluate_g0(None, plan, revision=3)
+        missing = _g0(None, plan, revision=3)
         self.assertEqual(missing.status, "fail")
         self.assertTrue(
             any("manifest" in c.message.lower() for c in missing.checks if c.status == "fail")
         )
 
-        bad_hash = GateEvaluator.evaluate_g0({"root_hash": "abc", "files": manifest["files"]}, plan, 3)
+        bad_hash = _g0({"root_hash": "abc", "files": manifest["files"]}, plan, 3)
         self.assertEqual(bad_hash.status, "fail")
-        empty_inventory = GateEvaluator.evaluate_g0({"root_hash": HASH64, "files": []}, plan, 3)
+        empty_inventory = _g0({"root_hash": HASH64, "files": []}, plan, 3)
         self.assertEqual(empty_inventory.status, "fail")
-        no_plan = GateEvaluator.evaluate_g0(manifest, None, 3)
+        no_plan = _g0(manifest, None, 3)
         self.assertEqual(no_plan.status, "fail")
 
     def test_g1_unit_dispatch_pass_and_fail(self):
-        ok = GateEvaluator.evaluate_g1(3, 3, [], 5)
+        ok = _g1(3, 3, [], 5)
         self.assertEqual(ok.status, "pass")
-        under = GateEvaluator.evaluate_g1(3, 1, [], 5)
+        under = _g1(3, 1, [], 5)
         self.assertEqual(under.status, "fail")
         self.assertTrue(any(c.status == "fail" and "1/3" in c.message for c in under.checks))
 
     def test_g2_dispatch_reconciliation_and_finding_integrity(self):
         finding = valid_confirmed_finding()
-        ok = GateEvaluator.evaluate_g2([finding], 7, submitted_tasks=5, dispatched_tasks=5, in_flight_tasks=0)
+        ok = _g2([finding], 7, submitted_tasks=5, dispatched_tasks=5, in_flight_tasks=0)
         self.assertEqual(ok.status, "pass", [c.message for c in ok.checks])
 
         # Must-fail A: lost results (dispatched without submitted or lease).
-        lost = GateEvaluator.evaluate_g2([finding], 7, submitted_tasks=3, dispatched_tasks=5, in_flight_tasks=0)
+        lost = _g2([finding], 7, submitted_tasks=3, dispatched_tasks=5, in_flight_tasks=0)
         self.assertEqual(lost.status, "fail")
         self.assertTrue(any(c.check_id == "G2-0" for c in lost.checks))
         # In-flight lease legitimately covers the gap (not lost).
-        leased = GateEvaluator.evaluate_g2([finding], 7, submitted_tasks=3, dispatched_tasks=5, in_flight_tasks=2)
+        leased = _g2([finding], 7, submitted_tasks=3, dispatched_tasks=5, in_flight_tasks=2)
         self.assertNotIn("G2-0", [c.check_id for c in leased.checks if c.status == "fail"])
 
         # Must-fail B: semantically invalid finding is located.
         broken = dict(finding, evidence_level="E3")
-        bad = GateEvaluator.evaluate_g2([broken], 7, submitted_tasks=1, dispatched_tasks=1, in_flight_tasks=0)
+        bad = _g2([broken], 7, submitted_tasks=1, dispatched_tasks=1, in_flight_tasks=0)
         self.assertEqual(bad.status, "fail")
         self.assertTrue(
             any(c.status == "fail" and "E3" in c.message for c in bad.checks),
@@ -133,24 +214,24 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         )
 
     def test_g3_reconciliation_and_generation_pass_and_fail(self):
-        ok = GateEvaluator.evaluate_g3(4, 4, "gen-1", 2)
+        ok = _g3(4, 4, "gen-1", 2)
         self.assertEqual(ok.status, "pass")
-        mismatch = GateEvaluator.evaluate_g3(4, 2, "gen-1", 2)
+        mismatch = _g3(4, 2, "gen-1", 2)
         self.assertEqual(mismatch.status, "fail")
-        no_gen = GateEvaluator.evaluate_g3(4, 4, "", 2)
+        no_gen = _g3(4, 4, "", 2)
         self.assertEqual(no_gen.status, "fail")
 
     def test_g4_revision_and_sanitization_pass_and_fail(self):
-        ok = GateEvaluator.evaluate_g4(True, True, 9)
+        ok = _g4(True, True, 9)
         self.assertEqual(ok.status, "pass")
-        unclean = GateEvaluator.evaluate_g4(True, False, 9)
+        unclean = _g4(True, False, 9)
         self.assertEqual(unclean.status, "fail")
-        inconsistent = GateEvaluator.evaluate_g4(False, True, 9)
+        inconsistent = _g4(False, True, 9)
         self.assertEqual(inconsistent.status, "fail")
 
     def test_gate_result_contract_and_failing_check_location(self):
         """契约: gate_id/status/checks/revision; 失败定位。"""
-        result = GateEvaluator.evaluate_g1(2, 0, [], 4)
+        result = _g1(2, 0, [], 4)
         d = result.to_dict()
         self.assertEqual(d["gate_id"], "G1")
         self.assertEqual(d["revision"], 4)

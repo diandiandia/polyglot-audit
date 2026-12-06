@@ -867,3 +867,50 @@ class TestRetryQuarantineLossMetrics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTargetIdentityGateWiring(unittest.TestCase):
+    """G4 Layer-B2 forbidden-name wiring: target-identity tokens derived from
+    the run `config.json` are enforced on the staged `portable.json`
+    (SDR21-005 zero-private-names gate verification)."""
+
+    def test_target_tokens_derivation_and_enforcement(self):
+        from auditkit.app.service import AuditService
+        from auditkit.reporting.secret_masker import SecretMasker
+
+        tmp = Path(tempfile.mkdtemp(prefix="b2-identity-"))
+        try:
+            (tmp / "config.json").write_text(
+                json.dumps({"target": "/workspaces/acme-webtools"}), encoding="utf-8"
+            )
+            tokens = AuditService._target_identity_tokens(tmp)
+            self.assertEqual(tokens, ("acme-webtools",))
+
+            # Compound parts are deliberately NOT derived: a target named
+            # `src_unverified` must not forbid the audit verdict word `unverified`.
+            (tmp / "config.json").write_text(
+                json.dumps({"target": "/workspaces/src_unverified"}), encoding="utf-8"
+            )
+            self.assertEqual(AuditService._target_identity_tokens(tmp), ("src_unverified",))
+
+            ok, errs = SecretMasker.check_layer_b2_clean(
+                {"summary": "built by acme-webtools CI"}, forbidden_identifiers=list(tokens)
+            )
+            self.assertFalse(ok)
+            self.assertTrue(any("acme-webtools" in e for e in errs))
+
+            clean_ok, clean_errs = SecretMasker.check_layer_b2_clean(
+                {"summary": "no identity here"}, forbidden_identifiers=list(tokens)
+            )
+            self.assertTrue(clean_ok, clean_errs)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_missing_config_yields_no_tokens(self):
+        from auditkit.app.service import AuditService
+
+        tmp = Path(tempfile.mkdtemp(prefix="b2-identity-empty-"))
+        try:
+            self.assertEqual(AuditService._target_identity_tokens(tmp), ())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

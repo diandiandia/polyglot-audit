@@ -668,31 +668,14 @@ class ReportGenerator:
         report_generation_id: int = 1,
     ) -> None:
         """Delegate idempotent artifact metadata upsert exclusively to ArtifactManager (no raw DB SQL)."""
-        if hasattr(self.artifacts, "register_staged_artifact"):
-            self.artifacts.register_staged_artifact(
-                self.run_id,
-                kind,
-                rel_path,
-                content,
-                layer=layer,
-                generation=generation_id,
-                report_generation_id=report_generation_id,
-            )
-            return
-        # Fallback for mock ArtifactManager in isolated tests
-        hasher = hashlib.sha256()
-        hasher.update(content)
-        artifact_id = f"art-{uuid.uuid4().hex[:12]}"
-        self.artifacts.conn.execute(
-            "DELETE FROM artifacts WHERE run_id = ? AND relative_path = ?",
-            (self.run_id, rel_path),
-        )
-        self.artifacts.conn.execute(
-            """
-            INSERT INTO artifacts (artifact_id, run_id, kind, layer, relative_path, sha256, size_bytes, report_generation_id, generation)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (artifact_id, self.run_id, kind, layer, rel_path, hasher.hexdigest(), len(content), report_generation_id, generation_id),
+        self.artifacts.register_staged_artifact(
+            self.run_id,
+            kind,
+            rel_path,
+            content,
+            layer=layer,
+            generation=generation_id,
+            report_generation_id=report_generation_id,
         )
 
     # ------------------------------------------------------------ renderers

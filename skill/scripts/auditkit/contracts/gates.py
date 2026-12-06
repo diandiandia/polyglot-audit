@@ -233,6 +233,10 @@ class GateEngine:
                 )
             else:
                 checks.append(GateCheck("G0-5", "Three-Bucket Budget", "fail", "Invalid negative/missing bucket limit"))
+        else:
+            # Fail-closed (SDR21-005): a missing budget context must not silently
+            # skip the three-bucket consistency clause.
+            checks.append(GateCheck("G0-5", "Three-Bucket Budget", "fail", "Budget context (buckets) missing from gate input"))
 
         status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
         reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
@@ -507,91 +511,3 @@ class GateEngine:
         reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
         return GateVerdict("G4", status, checks, revision, reason)
 
-
-class GateEvaluator(GateEngine):
-    """Static compatibility wrapper delegating G0-G4 evaluations to `GateEngine`."""
-
-    @staticmethod
-    def evaluate_g0(manifest: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]], revision: int) -> GateVerdict:
-        return GateEngine().evaluate(
-            "",
-            "G0",
-            {
-                "manifest": manifest,
-                "plan": plan,
-                "revision": revision,
-                "three_roots_verified": True,
-                "coverage_strategy": (plan or {}).get("coverage_strategy", "exhaustive") if isinstance(plan, dict) else None,
-            },
-        )
-
-    @staticmethod
-    def evaluate_g1(
-        total_units: int,
-        completed_units: int,
-        overflow_records: List[Dict[str, Any]],
-        revision: int,
-    ) -> GateVerdict:
-        return GateEngine().evaluate(
-            "",
-            "G1",
-            {
-                "total_units": total_units,
-                "completed_units": completed_units,
-                "overflow_records": overflow_records,
-                "revision": revision,
-            },
-        )
-
-    @staticmethod
-    def evaluate_g2(
-        findings: List[Dict[str, Any]],
-        revision: int,
-        submitted_tasks: Optional[int] = None,
-        dispatched_tasks: Optional[int] = None,
-        in_flight_tasks: Optional[int] = None,
-    ) -> GateVerdict:
-        return GateEngine().evaluate(
-            "",
-            "G2",
-            {
-                "findings": findings,
-                "revision": revision,
-                "submitted_tasks": submitted_tasks,
-                "dispatched_tasks": dispatched_tasks,
-                "in_flight_tasks": in_flight_tasks,
-                "require_second_opinion": False,
-            },
-        )
-
-    @staticmethod
-    def evaluate_g3(
-        report_findings_count: int,
-        db_findings_count: int,
-        generation_id: Any,
-        revision: int,
-    ) -> GateVerdict:
-        return GateEngine().evaluate(
-            "",
-            "G3",
-            {
-                "report_findings_count": report_findings_count,
-                "db_findings_count": db_findings_count,
-                "generation_id": generation_id,
-                "revision": revision,
-            },
-        )
-
-    @staticmethod
-    def evaluate_g4(revision_consistent: bool, export_sanitized: bool, revision: int) -> GateVerdict:
-        return GateEngine().evaluate(
-            "",
-            "G4",
-            {
-                "revision_consistent": revision_consistent,
-                "export_sanitized": export_sanitized,
-                "portable_present": True,
-                "skill_review_present": True,
-                "revision": revision,
-            },
-        )

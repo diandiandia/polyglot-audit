@@ -223,6 +223,8 @@ class TestE2E(unittest.TestCase):
         self.assertIn("Critical", rep_text)
         self.assertIn("P0", rep_text)
         self.assertIn("pickle.loads", rep_text)
+        # Negative control: the defended sibling handler must never be flagged.
+        self.assertNotIn("safe_upload.py", rep_text)
 
     def test_e2e_02_javascript_typescript_xss(self):
         """E2E-02: JavaScript innerHTML DOM XSS vs safe TypeScript textContent."""

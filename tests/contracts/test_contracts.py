@@ -361,8 +361,18 @@ class TestContractsV21(unittest.TestCase):
         }
         plan = {"units": [{"unit_id": "u1"}], "coverage_strategy": "tiered"}
 
-        g0 = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "three_roots_verified": True, "revision": 1})
+        buckets = {
+            "bucket_1_hunt": {"limit": 10},
+            "bucket_2_verify": {"limit": 5},
+            "bucket_3_escalate": {"limit": 4},
+        }
+        g0 = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "three_roots_verified": True, "buckets": buckets, "revision": 1})
         self.assertEqual(g0.status, "pass")
+
+        # G0-5 fails closed when the budget context is missing entirely
+        g0_no_buckets = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "three_roots_verified": True, "revision": 1})
+        self.assertEqual(g0_no_buckets.status, "fail")
+        self.assertTrue(any(c.check_id == "G0-5" and c.status == "fail" for c in g0_no_buckets.checks))
 
         # G0 fails closed when three_roots_verified is omitted or False
         g0_omitted = engine.evaluate("run-1", "G0", {"manifest": manifest, "plan": plan, "revision": 1})

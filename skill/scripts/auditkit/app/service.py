@@ -412,6 +412,26 @@ class AuditService:
         self._manifest_lang_cache: Dict[str, Dict[str, str]] = {}
 
     @staticmethod
+    def _target_identity_tokens(run_path: Path) -> Tuple[str, ...]:
+        """Derive target-identity tokens for the G4 Layer-B2 forbidden-name check.
+
+        Token: the target directory name ONLY. Compound parts are deliberately
+        not derived -- they can collide with the tool's own closed vocabulary
+        (e.g. a target named `src_unverified` would otherwise forbid the audit
+        verdict word `unverified` and brick every finalize). Empty when no
+        target is configured.
+        """
+        try:
+            cfg = json.loads((Path(run_path) / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ()
+        target = str(cfg.get("target") or "")
+        if not target:
+            return ()
+        name = Path(target).name
+        return (name,) if name else ()
+
+    @staticmethod
     def _record_gap(
         store: EventStore,
         run_id: str,
@@ -6479,7 +6499,9 @@ class AuditService:
                             loaded_p = json.loads(payload_index["skill-review/portable.json"].decode("utf-8"))
                             if isinstance(loaded_p, dict):
                                 p_doc = loaded_p
-                                layer_b2_ok, b2_errs = SecretMasker().check_layer_b2_clean(p_doc)
+                                layer_b2_ok, b2_errs = SecretMasker().check_layer_b2_clean(
+                                p_doc, forbidden_identifiers=list(self._target_identity_tokens(run_path))
+                            )
                                 if layer_b2_ok:
                                     schema_v = SchemaValidator(load_schema("dossier_export", self.schemas_dir)).validate(p_doc)
                                     if schema_v:
