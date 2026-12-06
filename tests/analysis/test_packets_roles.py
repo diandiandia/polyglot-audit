@@ -114,6 +114,10 @@ class TestContractTextMatchesSchema(unittest.TestCase):
         self.assertIn("ALWAYS rejected by the gate", contract)
         self.assertIn("anchor the candidate's claimed sink (or source) line", contract)
         self.assertIn("copy them verbatim", contract)
+        # O-NEW-01 admission (two runs >= 10% anchor-family quarantine): the
+        # contract must carry a worked example so workers can copy the shape.
+        self.assertIn("Worked example of a VALID rejection", contract)
+        self.assertIn("the symbol is a token literally present in the cited line text", contract)
         # Live-run lesson (two runs, 0/150 citations): cards_cited must be
         # framed as a REQUIRED workflow step tied to the packet's language
         # index, not as optional telemetry.
