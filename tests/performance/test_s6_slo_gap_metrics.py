@@ -116,6 +116,35 @@ class TestS6SloGapMetrics(unittest.TestCase):
         self.assertIsNone(tracker.empty_receipt_max_bytes)
         self.assertIn("no empty-receipt", tracker.empty_receipt_max_bytes_reason)
 
+    def test_protocol_overhead_excludes_untrusted_code_and_accepts_total_tokens(self):
+        self._insert_attempt("att-code", "task-code", input_tokens=900, output_tokens=100)
+        pkt = self.run_dir / "tasks" / "task-code" / "packet.json"
+        pkt.parent.mkdir(parents=True, exist_ok=True)
+        # 400 bytes framing + 4000 bytes of untrusted source code: only framing counts.
+        pkt.write_text(
+            json.dumps({
+                "prompt_text": "INSTRUCTIONS\n<untrusted_code path=\"a.py\">" + ("x" * 4000) + "</untrusted_code>",
+            }),
+            encoding="utf-8",
+        )
+        tracker = CostTracker()
+        AuditAppService._apply_s6_slo_gap_metrics(self.conn, self.run_dir, self.run_id, tracker)
+        self.assertIsNotNone(tracker.protocol_overhead_ratio)
+        # Non-code overhead << 0.15 even when packet contains 4KB of target source code.
+        self.assertLessEqual(tracker.protocol_overhead_ratio, 0.10)
+
+        # Also verify apply_usage_records accepts `total_tokens` rows directly.
+        self.conn.execute("DELETE FROM usage_records WHERE run_id = ?", (self.run_id,))
+        self.conn.execute(
+            "INSERT INTO usage_records (attempt_id, run_id, dimension, availability, value, unit, source, schema_version, recorded_at) "
+            "VALUES ('att-code', ?, 'total_tokens', 'exact', 1234, 'tokens', 'test', '2.1', 'now')",
+            (self.run_id,),
+        )
+        self.conn.commit()
+        tracker2 = CostTracker()
+        AuditAppService._apply_usage_records(self.conn, self.run_id, tracker2)
+        self.assertEqual(tracker2.total_tokens, 1234)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -244,8 +244,8 @@ def verify_registry_integrity(
     transitions = event_reg.get("state_transitions") or []
     if len(states) != 11:
         raise RegistryUnregisteredError(f"Expected 11 run states, got {len(states)}")
-    if len(transitions) != 21:
-        raise RegistryUnregisteredError(f"Expected 21 state transitions, got {len(transitions)}")
+    if len(transitions) != 22:
+        raise RegistryUnregisteredError(f"Expected 22 state transitions, got {len(transitions)}")
 
     if check_code_events:
         scripts_dir = root / "scripts"

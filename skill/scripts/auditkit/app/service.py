@@ -1231,7 +1231,7 @@ class AuditService:
                     ttl_seconds=int(lease_seconds),
                 )
                 catalog = self._knowledge_catalog(run_path)
-                builder = PacketBuilder()
+                builder = self._packet_builder_for_run(run_path)
                 published: List[Dict[str, Any]] = []
                 for claim in claims:
                     try:
@@ -4428,6 +4428,45 @@ class AuditService:
             return out, usage
         return _execute
 
+    def _packet_builder_for_run(self, run_path: Path) -> PacketBuilder:
+        """Build a PacketBuilder whose `max_chars` scales when `context_window_tokens` is known."""
+        cfg_path = run_path / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                cwt = cfg.get("context_window_tokens") if isinstance(cfg, dict) else None
+                if isinstance(cwt, int) and not isinstance(cwt, bool) and cwt > 0:
+                    code_tokens = min(50000, int(cwt * 0.2))
+                    max_chars = max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
+                    return PacketBuilder(max_chars=max_chars)
+            except (OSError, ValueError):
+                pass
+        return PacketBuilder()
+
+    def _verify_snapshot_on_activation(self, conn: Any, eff_run_id: str, run_path: Path, state: str) -> None:
+        """Verify snapshot integrity on ready/paused activation; mark `corrupt` on drift (`ready -> corrupt`)."""
+        manifest_path = run_path / "snapshot" / "manifest.json"
+        if not manifest_path.is_file():
+            return
+        try:
+            mf_meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+            root_h = mf_meta.get("root_hash")
+            should_verify = (
+                bool(mf_meta.get("files"))
+                or bool(mf_meta.get("mount_info"))
+                or (isinstance(root_h, str) and len(root_h) == 64)
+            )
+            if should_verify:
+                self._verify_snapshot_integrity(run_path)
+        except (CorruptRunError, LedgerCorruptError, SnapshotDriftError, ValueError):
+            if state in ("ready", "paused"):
+                EventStore(conn).transition_state(
+                    eff_run_id,
+                    "corrupt",
+                    reason=f"snapshot verification failed during activation from {state}",
+                )
+            raise
+
     def run(
         self,
         run_dir: str | Path,
@@ -4453,18 +4492,25 @@ class AuditService:
         self._require_events_db(run_path)
 
         if host == "session":
+            if enable_s4:
+                raise InvalidInputError(
+                    "--enable-s4 requires a headless driver host (claude/codex); session mode only activates the in-session next/submit loop"
+                )
             with RunLock(run_path, lock_kind="short", command="run"):
                 with contextlib.closing(self._open_run_db(run_path)) as conn:
                     eff_run_id = self._resolve_run_id(conn, run_path, run_id)
-                    row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()
+                    row = conn.execute("SELECT state, enable_s4 FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()
                     if row["state"] in ("ready", "paused"):
+                        self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
                         EventStore(conn).transition_state(eff_run_id, "active", reason="session_activated")
                     elif row["state"] != "active":
                         raise StateError(f"Cannot drive run '{eff_run_id}' in state '{row['state']}'")
-            return {
+                    run_s4_enabled = bool(row["enable_s4"])
+            out: Dict[str, Any] = {
                 "run_id": eff_run_id,
                 "state": "active",
                 "mode": "session",
+                "enable_s4": False,
                 "message": (
                     "Run activated for full-scope session audit. Do NOT stop after one batch: "
                     "loop `audit next` -> worker -> `audit submit` until `stop_reason == \"queue_drained\"` "
@@ -4477,6 +4523,9 @@ class AuditService:
                     f"keep looping while remaining_pending > 0 or in_flight > 0; check audit status --run-dir {run_dir} before audit finalize --run-dir {run_dir}",
                 ],
             }
+            if run_s4_enabled:
+                out["s4_skipped_reason"] = "session mode does not run driver S4; run `--host claude|codex --enable-s4` to execute prove"
+            return out
 
         if concurrency < 1:
             raise InvalidInputError(
@@ -4506,6 +4555,7 @@ class AuditService:
                     )
                 row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()
                 if row["state"] in ("ready", "paused"):
+                    self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
                     EventStore(conn).transition_state(eff_run_id, "active", reason=f"driver_{host}")
                 elif row["state"] != "active":
                     raise StateError(f"Cannot drive run '{eff_run_id}' in state '{row['state']}'")
@@ -4700,7 +4750,7 @@ class AuditService:
                     return []
                 claim = claims[0]
                 catalog = self._knowledge_catalog(run_path)
-                builder = PacketBuilder()
+                builder = self._packet_builder_for_run(run_path)
                 try:
                     self._publish_claim_packet(conn, run_path, catalog, builder, claim)
                 except Exception as exc:

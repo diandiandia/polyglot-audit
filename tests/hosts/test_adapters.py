@@ -817,6 +817,31 @@ class TestV21AdapterFeatures(unittest.TestCase, RetryTestMixin):
         self.assertTrue(ctx.exception.retryable)
         self.assertEqual(ctx.exception.category, CATEGORY_TIMEOUT)
 
+    def test_codex_output_schema_preserves_stdout_jsonl_usage(self):
+        script_path = os.path.join(self.temp_dir, "codex-schema-usage.py")
+        with open(script_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "if '-o' in args:\n"
+                "    out = args[args.index('-o') + 1]\n"
+                "    open(out, 'w', encoding='utf-8').write(json.dumps({'ok': True, 'records': []}))\n"
+                "sys.stdout.write(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 320, 'output_tokens': 80}}) + '\\n')\n"
+            )
+        os.chmod(script_path, 0o755)
+        adapter = self.make_codex(
+            script_path,
+            use_json_events=True,
+            output_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        )
+        parsed, usage = adapter.execute_worker("prompt", attempt_id="att-codex-schema")
+        self.assertTrue(parsed["ok"])
+        self.assertIsNotNone(usage)
+        self.assertEqual(usage["input_tokens"], 320)
+        self.assertEqual(usage["output_tokens"], 80)
+        self.assertEqual(usage["value"], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

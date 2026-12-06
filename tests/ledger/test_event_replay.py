@@ -170,7 +170,7 @@ class TestExhaustiveRunStateMachine(unittest.TestCase):
         states = list(load_event_registry()["allowed_states"])
         legal = get_allowed_state_transitions()
         self.assertEqual(len(states), 11)
-        self.assertEqual(len(legal), 21)
+        self.assertEqual(len(legal), 22)
         checked_legal = checked_illegal = 0
         for idx_from, from_state in enumerate(states):
             for idx_to, to_state in enumerate(states):
@@ -194,8 +194,8 @@ class TestExhaustiveRunStateMachine(unittest.TestCase):
                 self.assertEqual((replay["state"], replay["revision"]), (row["state"], row["revision"]))
                 expected = to_state if (from_state, to_state) in legal else from_state
                 self.assertEqual(row["state"], expected)
-        self.assertEqual(checked_legal, 21)
-        self.assertEqual(checked_illegal, 121 - 21)
+        self.assertEqual(checked_legal, 22)
+        self.assertEqual(checked_illegal, 121 - 22)
 
 
 class TestSalvageRebuildsBudgetsAndAttempts(unittest.TestCase):

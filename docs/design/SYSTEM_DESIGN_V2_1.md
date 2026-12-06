@@ -294,7 +294,7 @@ flowchart TB
 | `guide` | 基于知识库的安全问答（空/过短/无动作词的模糊请求先澄清） | 只读，不创建运行目录 |
 | `doctor` | 探测 Python、静态工具（`registry/probes.json`）、宿主 CLI 与隔离/用量能力 | 只读，不隐式降级 |
 | `prepare` | 校验三根、冻结或复用快照（`--snapshot-from <prior-run-dir>`）、建静态索引与三桶计划、评 `G0`（支持 `--link-prior-run`；`--framework-pack <dir>` 可重复挂载第三方框架扩展包，包不得位于审计目标内；可选 `--enable-s4` 或 `RunConfig.enable_s4` 预授权 S4，并同步落 `authorize_s4` 事件） | 创建不可变 `run.json` |
-| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4） | 单写者调度循环 |
+| `run` | `driver` 主循环（`long` 锁、AIMD 并发、背压、消费 `control/`、可选 `--enable-s4`；仅在非 `paused`/`corrupt` 状态执行 S4），或 `--host session` 激活 `in-session` 协同循环指引（取 `short` 锁将 `ready`/`paused` 置 `active` 并提示持续 `next → submit` 直至 `queue_drained`） | `driver` 持 `long` 锁循环；`session` 持 `short` 锁置 `active` |
 | `next` | `in-session` 批量领取任务（领取前自动回收已过期孤儿租约，**按桶独立判定**：Hunt 桶 1 触顶不影响桶 2 Verify 照常领取；写不可变 `attempts/<attempt_id>/claim.json`，stdout 不回显 token，并回传 `stop_reason`/`remaining_pending` 区分完成与欠额） | `short` 锁事务回收/领占并置 `in_flight` |
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（严格校验 `worker_result.kind == task.kind` 防止错位消耗，或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；`recon` 与 `hunt` 共享候选提取/Verify 入队；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
@@ -360,9 +360,9 @@ flowchart LR
 #### 三、 S1～S4 核心分析、验证与等级不变量
 1. **S1（框架线索 + 守卫抽样证伪）**：S0 先归纳路由/中间件/DI 入口文件交由 S1 识别目标类型与全局守卫基线；`Recon` 以最高侦察优先级（`priority=40`）排在普通单元之前，在多槽位并发窗口内若相邻 `Hunt` 槽位于 S1 完成前先期拉起，对应提示包显式获注 `"unknown"` 守卫基线（保守不依赖未经证实守卫）；程序随后对 S1 声称的“全局生效守卫”自动生成边缘路由/绕过模式**抽样证伪核验任务**，防目标注释诱导 S1 掩护后续全库漏报（未经证实守卫不得单独用于 S2 放行）。
 2. **S2（分段提示预算 + 防空包 + 例外上报错位）**：
-   - 提示包保持“稳定前置段（命中提示缓存：角色规则 ~250 + 方法核心 ~450 + 运行简报 ~500 + 守卫基线 ~300 + 输出契约 ~350）+ 动态后置段（单元范围 ~800 + 语言索引 ~1,300 + 代码片段）”合计约 **4,000 token** 固定分段预算（省略记 `omitted_counts`/`packet_overflow`，禁止静默截断）。
+   - 提示包的**非代码固定协议与索引段**保持“稳定前置段（命中提示缓存：角色规则 ~250 + 方法核心 ~450 + 运行简报 ~500 + 守卫基线 ~300 + 输出契约 ~350）+ 动态索引段（单元范围 ~800 + 语言索引 ~1,300）”合计约 **4,000 token** 固定分段预算（省略记 `omitted_counts`/`packet_overflow`，禁止静默截断）；完整提示包总容量在已知 `RunConfig.context_window_tokens` 时按单元硬上限 `min(窗口×20%, 50k)` + 4k 协议段承载 `<untrusted_code>`，未指定窗口时采用保守默认上限（`16,000 chars`，超限自动拆出并行 `continuation`）。
    - 单片段超字符上限时**严禁下发不含 `<untrusted_code>` 的空包或虚报 `context_supplied`**，当即挂起并按冻结行宽贪婪拆为并行有界 `continuation`（触发单单元拆批或环上限诚实记 `packet_overflow`）。
-   - 取消强制填报全量阴性 `cleared` 列表（遵守不依赖不可验证自我声明原则）；Worker 回执仅产出强信号处置代码、完整候选、半链（`Frontier`/`SinkProbe`）、辅助定性的 **`cards_cited`** 与未完例外 **`skipped_ranges`（最多按 continuation 同策略自动续查 1 次，走桶 1）** / **`unexamined_categories`（不派生续任务）**，残余一律在 `G1` 阻断 `complete` 并标为 `incomplete(analysis_gap)`。
+   - 取消强制填报全量阴性 `cleared` 列表（遵守不依赖不可验证自我声明原则）；Worker 回执仅产出强信号处置代码、完整候选、半链（`Frontier`/`SinkProbe`）、强制的 **`cards_cited`**（`hunt`/`verify`/`recon` 必须引用目录卡编号 `<lang>-<nn>` 或 `other:<tag>`，提交时由语义校验器与活跃目录闭合校验防虚构与零引用盲区）与未完例外 **`skipped_ranges`（最多按 continuation 同策略自动续查 1 次，走桶 1）** / **`unexamined_categories`（不派生续任务）**，残余一律在 `G1` 阻断 `complete` 并标为 `incomplete(analysis_gap)`。
 3. **S3（批量邻域连线 + Verify 强绑定 + 抗同源复核 + `I×X` 定级）**：
    - **批量连线与确定性去重**：未配对的 `Frontier`/`SinkProbe` 先基于 S0 全局调用邻域聚簇为 ≥20k token 批量连接单元（末尾少量孤立残余直接并入目标 Sink 的 Verify 包，消灭微连接任务）。候选去重按 `sha256(issue_id + "|" + normalized_sink_path + "|" + normalized_sink_symbol + "|" + source_kind)` 归并（不含易变行号，数据结构及必填键写入 `finding.schema.json` `$defs`）并保留全量来源 ID。**自动归并键为“指纹 + `source.path`”**（设计裁决）：同指纹同来源路径自动归并（记 `candidate_deduplicated`，代表候选在 `provenance.candidates` 保留全部来源 ID）；同指纹不同来源路径视为不同攻击路径，双方均保留并各自 Verify，仅记 `dedup_suggested` 缺口供人工确认合并，避免一条路径未经验证即被吞并而漏报。因此不同发现可共享同一指纹摘要，跨 Run 关联只做成员判定，不受影响。
    - **完整输入与双防线 Verify**：强制注入完整待核查结构（候选/发现原文、`open_questions`、守卫分析、半链连接边证据描述；Hunter 自由文本包入 `<untrusted_derived>`）以及**直接由权威 Schema 派生的同一份 `output_contract`**（杜绝任务包契约与入库校验口径不一致，落实"一处定义、同源派生"）。
@@ -394,6 +394,7 @@ stateDiagram-v2
     preparing --> ready: "S0 校验通过且 G0 合格"
     preparing --> prepare_failed: "三根/快照/一致性校验失败"
     ready --> active: "启动 driver 或 in-session 领取"
+    ready --> corrupt: "就绪期共享快照遭篡改"
     active --> paused: "用户暂停 / 熔断暂停 / 引擎切换"
     paused --> paused: "重复暂停 / 熔断再暂停（幂等，记录新原因）"
     paused --> active: "integrity check 通过后 resume"
@@ -414,7 +415,7 @@ stateDiagram-v2
     adjudicating --> finalizing: "增量复核完成"
 ```
 
-> 图中除 `[*] → preparing` 入口外的 21 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。**G3/G4 门禁失败**时暂存卷宗被丢弃、上一完好代保持不动，Run 搁置在 `finalizing`；修复卷宗内容（如 B1 层密钥字面量遮蔽缺陷）后重新执行 `finalize` 经 `finalizing → finalizing` 幂等重入（不推进 generation 编号），杜绝门禁失败把 Run 永久困死在无出边状态的死角。
+> 图中除 `[*] → preparing` 入口外的 22 条转移边与 11 个状态即 `registry/events.json` 的 `state_transitions` / `allowed_states`，由 `tests/contracts/test_design_doc_consistency.py` 逐边比对。若 `prepare` 在迁移至 `ready` 前意外中断滞留 `preparing`，该半成品目录不具备续跑资格（须清理后使用新 `<run-dir>` 重新准备）。`salvaging` 在核心事件页完好时按事件流重建 `runs`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`、`findings`、`tasks`、`attempts` 及 `budget_dimensions` 投影（含 S4 授权与背压标记；`coverage_intervals` 非事件源投影由工件与任务提交表保留或按失效阻断）。**`finalize --adjudicate` 先校验后迁移**：复核载荷校验不通过时直接拒绝，Run 停留在原终态（`complete`/`incomplete`），不进入 `adjudicating`；若进程在 `adjudicating` 中途崩溃，执行一次不带 `--adjudicate` 的 `finalize` 即沿 `adjudicating → finalizing` 重新收敛并发布新一代报告。复核期间发现完整性漂移则经 `finalizing → corrupt` 落终态。**G3/G4 门禁失败**时暂存卷宗被丢弃、上一完好代保持不动，Run 搁置在 `finalizing`；修复卷宗内容（如 B1 层密钥字面量遮蔽缺陷）后重新执行 `finalize` 经 `finalizing → finalizing` 幂等重入（不推进 generation 编号），杜绝门禁失败把 Run 永久困死在无出边状态的死角。
 
 #### 二、 数据读写流向与原子持久化不变量
 1. **单事务提交与幂等冲突红线**：
@@ -425,6 +426,7 @@ stateDiagram-v2
 ```text
 <run-dir>/
   run.json                         # [层 A] prepare 冻结的不可变初始化快照（snapshot_id、保真度矩阵、双分母、策略、能力；实时状态与 revision 见 events.db）
+  config.json                      # [层 A] prepare 固化的 RunConfig 副本（verify_max_files/verify_max_hops/second_opinion_mode/framework_packs 等）
   events.db                        # [层 A] SQLite WAL（16 类 append-only 事件 + 视图）
   lock & control/                  # [层 A] long/short 互斥锁 + pause/--top-up 收件箱
   snapshot/                        # [层 A] COW 或非特权只读硬链接隔离源码冻结副本

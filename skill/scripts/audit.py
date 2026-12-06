@@ -288,14 +288,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_guide = subparsers.add_parser("guide", help="Read-only lightweight security Q&A")
     p_guide.add_argument("--query", required=True, help="Security question or topic")
     p_guide.add_argument("--language", default="python", help="Target language")
-    p_guide.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_guide)
 
     # 2. doctor
     p_doc = subparsers.add_parser("doctor", help="Probe host capabilities, syntax tools, and isolation state")
     p_doc.add_argument("--host", choices=["claude", "codex", "session"], default=None)
     p_doc.add_argument("--probe", action="store_true", help="Perform active CLI version/capability probe")
-    p_doc.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_doc)
 
     # 3. prepare
@@ -313,7 +311,6 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="Mount an optional third-party framework knowledge extension pack (repeatable; adds to config.framework_packs)",
     )
-    p_prep.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_prep)
 
     # 4. run
@@ -325,14 +322,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--max-tasks", type=int, default=None)
     p_run.add_argument("--max-verify-tasks", type=int, default=None)
     p_run.add_argument("--enable-s4", action="store_true", default=False)
-    p_run.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_run)
 
     # 5. next
     p_next = subparsers.add_parser("next", help="Claim next per-bucket batch (token omitted; writes 0600 claim.json)")
     p_next.add_argument("--run-dir", required=True, help="Run directory")
     p_next.add_argument("--batch", type=int, default=1, help="Batch size")
-    p_next.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_next)
 
     # 6. submit
@@ -358,13 +353,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="With --status failed: mark the task non-retryable (quarantined) instead of requeued",
     )
     p_sub.add_argument("--dry-run", action="store_true", default=False, help="Validate without committing to ledger")
-    p_sub.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_sub)
 
     # 7. status
     p_stat = subparsers.add_parser("status", help="Read run status, coverage denominators, 3 buckets, and unknown capabilities")
     p_stat.add_argument("--run-dir", required=True, help="Run directory")
-    p_stat.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_stat)
 
     # 8. pause
@@ -377,7 +370,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=False,
         help="In in-session mode (no long lock), immediately expire and release active claim leases",
     )
-    p_pause.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_pause)
 
     # 9. resume
@@ -392,14 +384,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Explicitly cede N idle tail bucket-2 (Verify) units to bucket 3; refused while Hunt/Verify work is pending",
     )
-    p_res.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_res)
 
     # 10. finalize
     p_fin = subparsers.add_parser("finalize", help="Evaluate G1-G4 gates and publish atomic multi-generation dossier")
     p_fin.add_argument("--run-dir", required=True, help="Run directory")
     p_fin.add_argument("--adjudicate", default=None, help="Path to external adjudication JSON for E1->E2 upgrade")
-    p_fin.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_fin)
 
     # 11. report
@@ -418,7 +408,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional output directory to write FINAL-SECURITY-ISSUES.md and FINAL-LESSONS.md when using --merge-runs",
     )
-    p_rep.add_argument("--json", action="store_true", default=True)
     _add_format_argument(p_rep)
 
     # 12. mcp

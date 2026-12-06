@@ -246,6 +246,80 @@ class TestDesignDocConsistency(unittest.TestCase):
                     f"SWD {owner}.{name} signature drifted",
                 )
 
+    def test_swd_all_explicit_module_signatures_match(self):
+        """Every explicit non-ellipsis signature in SWD §4 Python blocks must match auditkit."""
+        body = _swd_section(self.swd, "## 4. 模块概要设计", "## 5. 关键机制时序")
+        checked = 0
+        for block in _python_blocks(body):
+            lines = block.splitlines(keepends=True)
+            offsets = []
+            pos = 0
+            for line in lines:
+                offsets.append((pos, line))
+                pos += len(line)
+            owners: list[str] = []
+            owner_spans: list[tuple[int, int, list[str]]] = []
+            for start, line in offsets:
+                cm = re.match(r"^class\s+([\w\s/]+?):", line)
+                if cm:
+                    if owner_spans:
+                        s0, _, o0 = owner_spans[-1]
+                        owner_spans[-1] = (s0, start, o0)
+                    owners = [c.strip() for c in cm.group(1).split("/")]
+                    owner_spans.append((start, len(block), owners))
+                elif line.strip() and not line[0].isspace() and not line.lstrip().startswith(("#", "@", "...")):
+                    if owner_spans:
+                        s0, _, o0 = owner_spans[-1]
+                        owner_spans[-1] = (s0, start, o0)
+                        owners = []
+
+            for dm in re.finditer(r"^(?P<indent>[ \t]*)def\s+(?P<name>\w+)\s*\(", block, flags=re.M):
+                indent = dm.group("indent")
+                name = dm.group("name")
+                paren_start = block.index("(", dm.start())
+                depth = 0
+                paren_end = -1
+                for idx in range(paren_start, len(block)):
+                    if block[idx] == "(":
+                        depth += 1
+                    elif block[idx] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            paren_end = idx
+                            break
+                if paren_end == -1:
+                    continue
+                # Skip slash aliases like `def foo() / bar():`
+                tail = block[paren_end + 1 : paren_end + 20].lstrip()
+                if tail.startswith("/"):
+                    continue
+                raw_params = block[paren_start + 1 : paren_end]
+                if "..." in raw_params or re.search(r"(^|,)\s*\*\w+|\*\*\w+", raw_params):
+                    continue
+                doc_params = [p for p in _split_params(raw_params) if p != "self"]
+
+                target_owners: list[str | None] = [None]
+                if indent:
+                    for s0, e0, o_list in owner_spans:
+                        if s0 <= dm.start() < e0:
+                            target_owners = list(o_list)
+                            break
+                for owner in target_owners:
+                    if owner is not None:
+                        classes = [obj for obj in self.index.get(owner, []) if inspect.isclass(obj)]
+                        real = next((getattr(cls, name, None) for cls in classes if hasattr(cls, name)), None)
+                    else:
+                        real = next((obj for obj in self.index.get(name, []) if inspect.isfunction(obj)), None)
+                    self.assertIsNotNone(real, f"{owner + '.' if owner else ''}{name} not found in auditkit")
+                    with self.subTest(owner=owner, name=name):
+                        self.assertEqual(
+                            doc_params,
+                            _real_params(real),
+                            f"SWD §4 {owner + '.' if owner else ''}{name} signature drifted",
+                        )
+                        checked += 1
+        self.assertGreaterEqual(checked, 35)
+
     def test_swr_sdr_backrefs_equal_json_primary(self):
         mappings = json.loads(TRACE_JSON.read_text(encoding="utf-8"))["mappings"]
         primary: dict = {}

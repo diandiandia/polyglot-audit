@@ -1,6 +1,8 @@
-# 系统需求规格
+# 系统需求规格（已归档 — 由 V2.1 取代）
 
-> 状态：评审草案，不代表实现或验收通过。本文中的 SR-001～SR-030 是本项目的系统需求基线；原 [系统设计 §1.2](./SYSTEM_DESIGN.md) 的 SR-01～SR-10 为概括性历史编号，不再作为逐项验收编号。需求优先级均为首版必需，另有明确说明者除外。
+> **归档说明**：本文件（`SR-001`～`SR-031`）为早期需求基线，现已由 [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md)（`SDR21-001`～`SDR21-054`）与 [SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md) 正式取代。其中：`SR-002`（固定 15×10 淘汰制）已演进为 `active`/`deprecated` 生命周期（`SDR21-032`）；`SR-019 [DA-10]`（显式预算低于全量时自动提升）已演进为严格执行显式配额并在触顶时以 `budget_exhausted` 暂停等待 `resume --top-up`（`SDR21-011`、`SDR21-019`）。
+>
+> 状态：历史归档，不再维护；原 [系统设计 §1.2](./SYSTEM_DESIGN.md) 的 SR-01～SR-10 亦已作废。
 >
 > 来源：用户目标及后续评审、[系统设计](./SYSTEM_DESIGN.md)、[决策记录](./DECISIONS.md)、[前代复盘](./PREDECESSOR_RETROSPECTIVE.md)。实现方案与追踪关系见[软件设计](./SOFTWARE_DESIGN.md)；设计检查见[设计审查](./SOFTWARE_DESIGN_REVIEW.md)；开发拆解见[软件开发需求](./SOFTWARE_DEVELOPMENT_REQUIREMENTS.md)。
 

@@ -7,11 +7,36 @@ module rather than bloating the application facade.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from auditkit.knowledge.catalog import KnowledgeCatalog
 from auditkit.reporting.cost import CostTracker
+
+_UNTRUSTED_CODE_SPAN_RE = re.compile(r"<untrusted_code\b[^>]*>.*?</untrusted_code>", flags=re.S)
+
+
+def _packet_protocol_bytes(packet_path: Path) -> Optional[int]:
+    """Return packet bytes excluding `<untrusted_code>` target source spans (`SDR21-038`)."""
+    try:
+        raw = packet_path.read_bytes()
+    except OSError:
+        return None
+    total = len(raw)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return total
+    if not isinstance(doc, dict):
+        return total
+    prompt_text = doc.get("prompt_text")
+    if not isinstance(prompt_text, str) or "<untrusted_code" not in prompt_text:
+        return total
+    code_bytes = sum(
+        len(m.group(0).encode("utf-8")) for m in _UNTRUSTED_CODE_SPAN_RE.finditer(prompt_text)
+    )
+    return max(0, total - code_bytes)
 
 
 def attempt_loss_stats(conn: Any, run_id: str, executed_states: Iterable[str]) -> Dict[str, int]:
@@ -98,9 +123,8 @@ def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Co
     counted = 0
     for r in rows:
         packet_path = Path(run_path) / "tasks" / str(r["task_id"]) / "packet.json"
-        try:
-            packet_bytes = packet_path.stat().st_size
-        except OSError:
+        packet_bytes = _packet_protocol_bytes(packet_path)
+        if packet_bytes is None:
             continue
         worker = int(r["in_t"] or 0) + int(r["out_t"] or 0)
         if worker <= 0:
@@ -155,7 +179,8 @@ def apply_usage_records(conn: Any, run_id: str, tracker: CostTracker) -> None:
 
     token_rows = [
         r for r in rows
-        if r["dimension"] == "tokens" and r["availability"] in ("exact", "estimated")
+        if r["dimension"] in ("tokens", "total_tokens")
+        and r["availability"] in ("exact", "estimated")
         and r["value"] is not None
     ]
     if token_rows:

@@ -16,6 +16,7 @@ Covers:
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,7 @@ if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
 from auditkit.app.service import AuditAppService  # noqa: E402
+from auditkit.contracts.errors import InvalidInputError, LedgerCorruptError  # noqa: E402
 from auditkit.contracts.schema_validator import load_schema, validate  # noqa: E402
 from auditkit.ledger.budget import BudgetLedger  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
@@ -989,6 +991,31 @@ class TestV21FixesRegression(unittest.TestCase):
         fin = self.app.finalize(run_id, run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
         self.assertEqual(fin["gates"]["G1"], "fail")
+
+    def test_session_rejects_enable_s4_and_ready_drift_transitions_to_corrupt(self):
+        target = self.tmp / "target-s4-drift"
+        target.mkdir(parents=True)
+        (target / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        run_dir = self.tmp / "run-s4-drift"
+        cfg = _make_config(target, run_dir)
+        cfg["context_window_tokens"] = 200000
+        prep = self.app.prepare(str(target), str(run_dir), cfg)
+        run_id = prep["run_id"]
+
+        # Scaled PacketBuilder reflects configured context_window_tokens (40k*4 + 16k = 176k)
+        self.assertEqual(self.app._packet_builder_for_run(run_dir).max_chars, 176000)
+
+        # --enable-s4 with host="session" must fail closed rather than silently ignoring S4.
+        with self.assertRaises(InvalidInputError):
+            self.app.run(str(run_dir), run_id=run_id, host="session", enable_s4=True)
+
+        # Tamper with frozen snapshot while run is still in `ready` state -> `ready -> corrupt`.
+        snap_file = run_dir / "snapshot" / "app.py"
+        os.chmod(snap_file, 0o644)
+        snap_file.write_text("def f():\n    return 999\n", encoding="utf-8")
+        with self.assertRaises(LedgerCorruptError):
+            self.app.run(str(run_dir), run_id=run_id, host="session")
+        self.assertEqual(self.app.status(run_id, run_dir)["state"], "corrupt")
 
 
 if __name__ == "__main__":

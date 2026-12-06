@@ -39,6 +39,35 @@ def _usage_from_block(parsed: Any, attempt_id: Optional[str], source: str) -> Op
     return build_usage_envelope(parsed, attempt_id, source)
 
 
+def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
+    """Extract JSONL envelope `usage` block from Codex stdout safely."""
+    clean = (text or "").strip()
+    if not clean:
+        return None
+    envelope_usage: Optional[Dict[str, Any]] = None
+    for line in clean.splitlines():
+        s = line.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            ev = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict) and isinstance(ev.get("usage"), dict):
+            envelope_usage = ev["usage"]
+    if envelope_usage is not None:
+        return envelope_usage
+    try:
+        parsed, block = _extract_codex_json(clean)
+        if block is not None:
+            return block
+        if isinstance(parsed, dict) and isinstance(parsed.get("usage"), dict):
+            return parsed["usage"]
+    except Exception:
+        pass
+    return None
+
+
 def _extract_codex_json(text: str) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """Strip markdown fences / JSONL envelopes / outer prose cleanly without mutating semantics."""
     clean = (text or "").strip()
@@ -262,6 +291,7 @@ class CodexDriverAdapter:
 
             self.consecutive_failures = 0
 
+            stdout_usage_block = _extract_codex_stdout_usage(stdout)
             raw_output = stdout
             if output_file and os.path.isfile(output_file):
                 try:
@@ -272,9 +302,10 @@ class CodexDriverAdapter:
                     pass
 
             parsed, env_usage_block = _extract_codex_json(raw_output)
+            eff_usage_block = env_usage_block if env_usage_block is not None else stdout_usage_block
             usage = None
-            if env_usage_block is not None:
-                usage = build_usage_envelope({"usage": env_usage_block}, attempt_id, source=type(self).__name__)
+            if eff_usage_block is not None:
+                usage = build_usage_envelope({"usage": eff_usage_block}, attempt_id, source=type(self).__name__)
             if usage is None:
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage

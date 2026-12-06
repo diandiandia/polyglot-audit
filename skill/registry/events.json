@@ -32,6 +32,10 @@
    "to": "finalizing"
   },
   {
+   "from": "ready",
+   "to": "corrupt"
+  },
+  {
    "from": "active",
    "to": "paused"
   },
