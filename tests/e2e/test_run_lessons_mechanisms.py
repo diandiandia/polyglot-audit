@@ -261,6 +261,7 @@ class TestCoverageUnreported(RunLessonsMechanismHarness):
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": "hunt",
+            "cards_cited": ["other:unit-test"],
             "coverage": coverage,
             "records": records,
             "overflow": [],

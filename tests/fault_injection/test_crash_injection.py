@@ -97,6 +97,7 @@ class TestCrashInjection(unittest.TestCase):
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": claim.get("kind") or "hunt",
+            "cards_cited": ["other:unit-test"],
             "coverage": [],
             "records": [],
             "overflow": [],

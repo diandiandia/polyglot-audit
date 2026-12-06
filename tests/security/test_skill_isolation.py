@@ -131,6 +131,7 @@ class SkillIsolationTestBase(unittest.TestCase):
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": "recon",
+                        "cards_cited": ["other:unit-test"],
                         "coverage": [],
                         "records": [],
                         "overflow": [],
@@ -142,6 +143,7 @@ class SkillIsolationTestBase(unittest.TestCase):
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": "hunt",
+                        "cards_cited": ["other:unit-test"],
                         "coverage": [{
                             "schema_version": "2.1",
                             "snapshot_id": prep["snapshot_id"],
@@ -181,6 +183,7 @@ class SkillIsolationTestBase(unittest.TestCase):
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": "verify",
+                        "cards_cited": ["other:unit-test"],
                         "coverage": [],
                         "records": [{
                             "schema_version": "2.1",

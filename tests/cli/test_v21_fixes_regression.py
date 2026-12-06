@@ -252,6 +252,7 @@ class TestV21FixesRegression(unittest.TestCase):
                 "snapshot_id": prep["snapshot_id"],
                 "unit_id": claim.get("spec", {}).get("unit_id", "U-0"),
                 "kind": kind,
+                "cards_cited": ["other:unit-test"],
                 "coverage": {"supplied_ranges": []},
                 "records": [],
                 "overflow": [],
@@ -349,6 +350,7 @@ class TestV21FixesRegression(unittest.TestCase):
             "task_id": recon_claim["task_id"],
             "attempt_id": recon_claim["attempt_id"],
             "kind": "hunt",
+            "cards_cited": ["other:unit-test"],
             "coverage": [{
                 "schema_version": "2.1",
                 "snapshot_id": prep["snapshot_id"],
@@ -644,6 +646,7 @@ class TestV21FixesRegression(unittest.TestCase):
                     "task_id": c["task_id"],
                     "attempt_id": c["attempt_id"],
                     "kind": c["kind"],
+                    "cards_cited": ["other:unit-test"],
                     "coverage": [],
                     "records": [],
                     "overflow": [],
@@ -818,6 +821,7 @@ class TestV21FixesRegression(unittest.TestCase):
                 "task_id": recon_c["task_id"],
                 "attempt_id": recon_c["attempt_id"],
                 "kind": "recon",
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [
                     {
@@ -855,6 +859,7 @@ class TestV21FixesRegression(unittest.TestCase):
                 "task_id": vc["task_id"],
                 "attempt_id": vc["attempt_id"],
                 "kind": "verify",
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [
                     {
@@ -964,6 +969,7 @@ class TestV21FixesRegression(unittest.TestCase):
                         "task_id": c["task_id"],
                         "attempt_id": c["attempt_id"],
                         "kind": c["kind"],
+                        "cards_cited": ["other:unit-test"],
                         "coverage": cov,
                         "records": [],
                         "overflow": [],

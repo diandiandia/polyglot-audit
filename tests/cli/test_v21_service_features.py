@@ -150,6 +150,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
             "task_id": recon_claim["task_id"],
             "attempt_id": recon_claim["attempt_id"],
             "kind": "recon",
+            "cards_cited": ["other:unit-test"],
             "coverage": [],
             "records": [{
                 "schema_version": "2.1",
@@ -211,6 +212,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
             "task_id": falsify_offer["task_id"],
             "attempt_id": falsify_offer["attempt_id"],
             "kind": "hunt",
+            "cards_cited": ["other:unit-test"],
             "coverage": [{
                 "schema_version": "2.1",
                 "snapshot_id": json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["snapshot_id"],
@@ -290,6 +292,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "task_id": claim["task_id"],
                 "attempt_id": claim["attempt_id"],
                 "kind": claim["kind"],
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [],
                 "overflow": [],
@@ -387,6 +390,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                     "task_id": claim["task_id"],
                     "attempt_id": claim["attempt_id"],
                     "kind": "recon",
+                    "cards_cited": ["other:unit-test"],
                     "coverage": [],
                     "records": [],
                     "overflow": [],
@@ -400,6 +404,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                     "task_id": claim["task_id"],
                     "attempt_id": claim["attempt_id"],
                     "kind": "hunt",
+                    "cards_cited": ["other:unit-test"],
                     "coverage": [],
                     "records": [],
                     "skipped_ranges": [
@@ -417,6 +422,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "task_id": claim["task_id"],
                 "attempt_id": claim["attempt_id"],
                 "kind": kind,
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [],
                 "overflow": [],
@@ -507,6 +513,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": "hunt",
+                        "cards_cited": ["other:unit-test"],
                         "coverage": cov,
                         "records": [cand],
                         "overflow": [],
@@ -524,6 +531,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                             "task_id": claim["task_id"],
                             "attempt_id": claim["attempt_id"],
                             "kind": "verify",
+                            "cards_cited": ["other:unit-test"],
                             "coverage": [],
                             "records": [primary_f],
                             "overflow": [],
@@ -549,6 +557,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                         "task_id": claim["task_id"],
                         "attempt_id": claim["attempt_id"],
                         "kind": "verify",
+                        "cards_cited": ["other:unit-test"],
                         "coverage": [],
                         "records": [finding],
                         "overflow": [],
@@ -558,6 +567,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                     "task_id": claim["task_id"],
                     "attempt_id": claim["attempt_id"],
                     "kind": kind,
+                    "cards_cited": ["other:unit-test"],
                     "coverage": cov,
                     "records": [],
                     "overflow": [],
@@ -953,6 +963,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "task_id": offer2["task_id"],
                 "attempt_id": offer2["attempt_id"],
                 "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [],
                 "overflow": [],
@@ -1142,6 +1153,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                     "task_id": c["task_id"],
                     "attempt_id": c["attempt_id"],
                     "kind": "verify",
+                    "cards_cited": ["other:unit-test"],
                     "coverage": [],
                     "records": [],
                     "overflow": [],
@@ -1151,6 +1163,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "task_id": c["task_id"],
                 "attempt_id": c["attempt_id"],
                 "kind": kind,
+                "cards_cited": ["other:unit-test"],
                 "coverage": [],
                 "records": [],
                 "overflow": [],
@@ -1455,6 +1468,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
             "task_id": "task-9",
             "attempt_id": "att-9",
             "kind": "hunt",
+            "cards_cited": ["other:unit-test"],
             "packet_ref": "tasks/task-9/packet.json",
         }
         run_dir = Path(self.tmp) / "drv-nofill"
@@ -1473,6 +1487,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 return {
                     "attempt_id": attempt_id,
                     "kind": "hunt",
+                    "cards_cited": ["other:unit-test"],
                 }, None
 
         execute_fn = service._make_driver_execute_fn(run_dir, _FakeAdapter())

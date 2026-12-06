@@ -89,6 +89,7 @@ class TestContinuationBatching(unittest.TestCase):
                 claim["attempt_id"],
                 {"schema_version": "2.1", "task_id": claim["task_id"],
                  "attempt_id": claim["attempt_id"], "kind": "recon",
+                 "cards_cited": ["other:unit-test"],
                  "coverage": [], "records": [], "overflow": []},
                 run_dir=run_dir,
             )
@@ -119,6 +120,7 @@ class TestContinuationBatching(unittest.TestCase):
                 claim["attempt_id"],
                 {"schema_version": "2.1", "task_id": claim["task_id"],
                  "attempt_id": claim["attempt_id"], "kind": "hunt",
+                 "cards_cited": ["other:unit-test"],
                  "coverage": [], "records": [], "overflow": []},
                 run_dir=run_dir,
             )

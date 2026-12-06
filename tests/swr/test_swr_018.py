@@ -78,6 +78,7 @@ def _worker_result(claim: dict, note: str = "") -> dict:
         "task_id": claim["task_id"],
         "attempt_id": claim["attempt_id"],
         "kind": "hunt",
+        "cards_cited": ["other:unit-test"],
         "coverage": cov,
         "records": [],
         "overflow": [],

@@ -132,6 +132,7 @@ class DossierLayoutBase(unittest.TestCase):
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
+            "cards_cited": ["other:unit-test"],
             "coverage": [],
             "records": list(records),
             "overflow": [],

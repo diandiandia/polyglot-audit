@@ -48,6 +48,7 @@ def _worker_result(task_id: str, attempt_id: str, kind: str = "hunt", **extra) -
         "task_id": task_id,
         "attempt_id": attempt_id,
         "kind": kind,
+        "cards_cited": ["other:unit-test"],
         "coverage": [
             {
                 "snapshot_id": "snp-001",

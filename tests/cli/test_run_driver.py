@@ -93,6 +93,7 @@ def make_fake_host(directory: Path, name: str) -> Path:
         "                  'dimension': 'observed_read',\n"
         "                  'ranges': [{'path': 'app/handlers/upload.py', 'line_start': 1, 'line_end': 1}]}],\n"
         "    'records': [],\n"
+        "    'cards_cited': ['other:unit-test'],\n"
         "    'overflow': [],\n"
         "    'usage': {'input_tokens': 12, 'output_tokens': 8, 'availability': 'exact'},\n"
         "}))\n"

@@ -61,6 +61,7 @@ class TestSWR031LessonsArchive(unittest.TestCase):
                 kind = c["kind"]
                 res = {"schema_version": "2.1", "task_id": c["task_id"],
                        "attempt_id": c["attempt_id"], "kind": kind,
+                       "cards_cited": ["other:unit-test"],
                        "coverage": [], "records": [], "overflow": []}
                 self.app.submit(self.run_id, c["attempt_id"], res, run_dir=self.run_dir)
 

@@ -246,6 +246,7 @@ class TestV21CLILifecycleAndFeatures(unittest.TestCase):
             "task_id": claim["task_id"],
             "attempt_id": claim["attempt_id"],
             "kind": kind,
+            "cards_cited": ["other:unit-test"],
             "coverage": [{
                 "schema_version": "2.1",
                 "snapshot_id": prep["snapshot_id"],
@@ -289,6 +290,7 @@ class TestV21CLILifecycleAndFeatures(unittest.TestCase):
                     "task_id": c["task_id"],
                     "attempt_id": c["attempt_id"],
                     "kind": ckind,
+                    "cards_cited": ["other:unit-test"],
                     "coverage": [],
                     "records": [],
                     "overflow": [],

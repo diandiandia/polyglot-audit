@@ -21,6 +21,7 @@ SKILL_DIR = Path("/root/polyglot-audit/skill")
 _RESULT_TEMPLATE = {
     "schema_version": "2.1",
     "kind": "hunt",
+    "cards_cited": ["other:unit-test"],
     "records": [],
     "overflow": [],
     "coverage": [],
