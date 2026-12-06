@@ -84,8 +84,10 @@
       "type": "array",
       "items": {
         "type": "string",
-        "minLength": 1
-      }
+        "minLength": 1,
+        "pattern": "^[a-z]+-[0-9]{2}$|^other:.+$"
+      },
+      "description": "Knowledge-card ids cited from the packet's Primary/Base Language Index, or other:<tag> entries when no card applies (membership against the active catalog is validated at submit)."
     },
     "skipped_ranges": {
       "type": "array",

@@ -21,7 +21,7 @@ import secrets
 import sqlite3
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from auditkit.contracts.errors import (
     ContentConflictError,
@@ -598,6 +598,7 @@ class TaskQueue:
         usage_data: Optional[Dict[str, Any]] = None,
         derived_events: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
         in_tx_callback: Optional[Callable[[], None]] = None,
+        allowed_card_ids: Optional[AbstractSet[str]] = None,
     ) -> Dict[str, Any]:
         """Validate and commit `attempt_id` result atomically per SD §5.1 single-TX sequence.
 
@@ -780,6 +781,7 @@ class TaskQueue:
                             "current_run_id": run_id,
                             "snapshot_root": snapshot_root,
                             "expected_kind": expected_kind,
+                            "allowed_card_ids": allowed_card_ids,
                         },
                     )
                 )
@@ -998,6 +1000,26 @@ class TaskQueue:
                 new_task_state = "failed" if retryable else "quarantined"
 
             self.conn.execute("UPDATE tasks SET state = ? WHERE task_id = ?", (new_task_state, task_id))
+            # Telemetry honesty (live-run lesson: two runs showed usage coverage
+            # conflating "attempt never completed" with "telemetry missing"):
+            # a failed attempt has no host usage envelope, so record that fact
+            # explicitly instead of leaving the attempt absent from usage.
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO usage_records (
+                    attempt_id, run_id, dimension, availability, value,
+                    input_tokens, output_tokens, unit, source, reason,
+                    schema_version, recorded_at
+                ) VALUES (?, ?, 'total_tokens', 'unavailable', NULL, NULL, NULL,
+                          'tokens', 'program', ?, '2.1', ?)
+                """,
+                (
+                    attempt_id,
+                    run_id,
+                    f"attempt failed ({error_code}): {str(reason or '')[:180]}",
+                    utc_now_iso(),
+                ),
+            )
             self.events.append_event(
                 run_id,
                 "attempt_failed",

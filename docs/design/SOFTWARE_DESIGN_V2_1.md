@@ -329,7 +329,7 @@ class TaskQueue:
     def submit(self, attempt_id, result_input, *, mode=None, claim_token=None,
                claim_json_path=None, validation_path=None, run_dir=None, dry_run=False,
                manifest=None, snapshot_root=None, downstream_specs=None, usage_data=None,
-               derived_events=None, in_tx_callback=None) -> dict: ...
+               derived_events=None, in_tx_callback=None, allowed_card_ids=None) -> dict: ...
     def _record_rejection(...)   # 每次拒收回滚后写 validation.json；同一 attempt 第 3 次拒收即可重试失败并重排（MAX_REPAIR_ROUNDS=2）
 class BudgetLedger:
     def reserve/settle/top_up(...); 桶 1/2/3 互不挪用；桶 2 动态消费规则内嵌

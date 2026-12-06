@@ -862,6 +862,57 @@ def _check_worker_result(result: Any, ctx: Dict[str, Any], violations: List[Viol
                         )
                     )
 
+    # cards_cited enforcement (live-run lesson: three runs recorded zero
+    # citations across two instruction generations -- instructed-but-optional
+    # envelope fields are systematically ignored, so the requirement lives in
+    # the validator with a closed-set membership check that makes fabrication
+    # mechanically detectable). "other:<tag>" is always available so the rule
+    # is honestly satisfiable even when no card applies.
+    kind = str(result.get("kind") or ctx.get("expected_kind") or "")
+    if kind in ("hunt", "verify", "recon"):
+        cited = result.get("cards_cited")
+        if not isinstance(cited, list) or not cited:
+            violations.append(
+                Violation(
+                    path="worker_result.cards_cited",
+                    message=(
+                        "cards_cited is required for this kind: cite card ids from the "
+                        "Primary/Base Language Index in your packet, or \"other:<tag>\" when "
+                        "no card applies"
+                    ),
+                    rule_id="cards_cited_required",
+                )
+            )
+        else:
+            id_re = re.compile(r"^[a-z]+-[0-9]{2}$")
+            allowed = ctx.get("allowed_card_ids")
+            for c_idx, cid in enumerate(cited):
+                token = str(cid).strip()
+                if token.startswith("other:") and len(token) > len("other:"):
+                    continue
+                if not id_re.match(token):
+                    violations.append(
+                        Violation(
+                            path=f"worker_result.cards_cited[{c_idx}]",
+                            message=(
+                                f"card id '{token}' must look like '<lang>-<nn>' (e.g. cpp-01) "
+                                "or be an \"other:<tag>\" entry"
+                            ),
+                            rule_id="cards_cited_id_format",
+                        )
+                    )
+                elif allowed is not None and token not in allowed:
+                    violations.append(
+                        Violation(
+                            path=f"worker_result.cards_cited[{c_idx}]",
+                            message=(
+                                f"card id '{token}' is not in the active catalog -- use ids "
+                                "from the Primary/Base Language Index in your packet"
+                            ),
+                            rule_id="cards_cited_unknown_id",
+                        )
+                    )
+
 
 def semantic_check(kind: str, instance: Any, ctx: Optional[Dict[str, Any]] = None) -> List[Violation]:
     """Run domain semantic checks for `kind` returning structured `list[Violation]`."""

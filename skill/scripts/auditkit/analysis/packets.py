@@ -105,11 +105,13 @@ _WORKER_ENVELOPE_CONTRACT = (
     "overflow items MUST be objects with exactly those three keys -- never plain strings. "
     "coverage ranges MUST reference files INSIDE the frozen snapshot only -- never the snapshot manifest itself, dossier files, or any path outside the snapshot tree (files absent from the manifest are rejected). "
     "snapshot_id and unit_id belong ONLY inside each coverage entry -- NEVER emit them at the top level of worker_result; no top-level keys beyond the required/card-cited/telemetry set are allowed (additionalProperties=false). "
-    "cards_cited is a REQUIRED workflow step, not optional telemetry: before finalizing any record, check the Primary/Base Language Index above and cite every card id whose pitfall class informed your analysis (e.g. \\\"cpp-03\\\"), or \\\"other:<tag>\\\" when no card matches."
+    "cards_cited is a REQUIRED workflow step, not optional telemetry: before finalizing any record, check the Primary/Base Language Index above and cite every card id whose pitfall class informed your analysis (e.g. \\\"cpp-03\\\"), or \\\"other:<tag>\\\" when no card matches. Cards_cited is validated at submit: every id must come from the catalog (ids not in the index are rejected), so copy ids exactly as written there."
 )
 # (live-run lesson 2026-12-06: two consecutive runs recorded 0/150 citations
 # because the old wording framed cards_cited as optional telemetry; workers
-# skipped it entirely and the knowledge calibration went blind.)
+# skipped it entirely and the knowledge calibration went blind. The
+# instruction-only fix (2.1.16) also failed on a third run -- the requirement
+# is now enforced by the semantic validator with catalog membership.)
 
 ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
     "hunt": (

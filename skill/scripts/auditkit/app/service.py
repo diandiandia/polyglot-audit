@@ -406,6 +406,7 @@ class AuditService:
         self.schemas_dir = self.skill_dir / "schemas"
         self.knowledge_dir = self.skill_dir / "knowledge"
         self._task_spec_validator: Optional[SchemaValidator] = None
+        self._active_card_ids_cache: Optional[frozenset] = None
         self._run_config_validator: Optional[SchemaValidator] = None
         self._run_state_validator: Optional[SchemaValidator] = None
         self._manifest_lang_cache: Dict[str, Dict[str, str]] = {}
@@ -2317,6 +2318,7 @@ class AuditService:
                     snapshot_root=snapshot_root,
                     usage_data=usage,
                     in_tx_callback=None if (dry_run or worker_result == {}) else _in_tx_acceptance,
+                    allowed_card_ids=self._active_card_ids() or None,
                 )
                 receipt["ok"] = True
 
@@ -3969,6 +3971,23 @@ class AuditService:
                 resolved.append(str(root))
         return resolved
 
+    def _active_card_ids(self) -> frozenset:
+        """Closed set of active knowledge-card ids for cards_cited membership checks.
+
+        Cached process-wide: the catalog is read-only skill asset data
+        (SWR21-022), so one load per service instance suffices.
+        """
+        if self._active_card_ids_cache is None:
+            try:
+                self._active_card_ids_cache = frozenset(
+                    KnowledgeCatalog(self.knowledge_dir).active_card_ids()
+                )
+            except (OSError, ValueError):
+                # Honest degradation: without the catalog the membership check
+                # cannot run; the validator then enforces format only.
+                self._active_card_ids_cache = frozenset()
+        return self._active_card_ids_cache
+
     def _knowledge_catalog(
         self,
         run_path: Optional[Path] = None,
@@ -5142,7 +5161,13 @@ class AuditService:
             ControlInbox(run_path).deposit("pause", {"run_id": eff_run_id, "reason": reason})
             return {
                 "run_id": eff_run_id,
-                "state": "paused",
+                # Response honesty (live-run lesson): with a long lock held the
+                # deposit is consumed by the driver's next tick -- the ledger is
+                # still in its CURRENT state until then, so report it as-is and
+                # carry the requested terminal state separately.
+                "state": row["state"],
+                "requested_state": "paused",
+                "deposited_to_inbox": True,
                 "queued_to_inbox": True,
                 "holder_pid": lhe.holder_pid,
                 "revision": row["revision"],
