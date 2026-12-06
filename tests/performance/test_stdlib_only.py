@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SKILL_SCRIPTS = ROOT_DIR / "skill" / "scripts"
+TOOLS_DIR = ROOT_DIR / "tools"
 
 # In-repo first-party package(s) that are not third-party dependencies.
 FIRST_PARTY = {"auditkit"}
@@ -32,11 +33,12 @@ MINIMUM_PYTHON = (3, 10)
 
 
 def _iter_skill_modules():
-    for dirpath, dirnames, filenames in os.walk(SKILL_SCRIPTS):
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-        for fname in filenames:
-            if fname.endswith(".py"):
-                yield Path(dirpath) / fname
+    for root in (SKILL_SCRIPTS, TOOLS_DIR):
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for fname in filenames:
+                if fname.endswith(".py"):
+                    yield Path(dirpath) / fname
 
 
 def _imports_of(path: Path):

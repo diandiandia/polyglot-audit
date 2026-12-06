@@ -213,6 +213,13 @@ class TestDesignDocConsistency(unittest.TestCase):
                 [p for p in _split_params(raw) if p != "self"], _real_params(real),
                 f"SWD §4.1 AuditService.{name} signature drifted",
             )
+        documented_names = {name for name, _raw in documented}
+        for name, _member in inspect.getmembers(AuditService, inspect.isfunction):
+            if not name.startswith("_"):
+                self.assertIn(
+                    name, documented_names,
+                    f"AuditService.{name} exists in code but is undocumented in SWD §4.1",
+                )
 
     def test_swd_selected_module_signatures_match(self):
         body = _swd_section(self.swd, "## 4. 模块概要设计", "## 5. 关键机制时序")
