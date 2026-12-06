@@ -5264,7 +5264,8 @@ class AuditService:
                     SELECT a.attempt_id, a.mode
                     FROM attempts a
                     JOIN tasks t ON a.task_id = t.task_id
-                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND (a.expires_at IS NULL OR a.expires_at >= ?)
+                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
+                      AND (a.expires_at IS NULL OR a.expires_at = 'driver-no-lease' OR a.expires_at >= ?)
                     ORDER BY a.attempt_id
                     """,
                     (eff_run_id, utc_now_iso()),
@@ -5732,7 +5733,8 @@ class AuditService:
                         SELECT count(*) AS cnt
                         FROM attempts a
                         JOIN tasks t ON a.task_id = t.task_id
-                        WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND (a.expires_at IS NULL OR a.expires_at >= ?)
+                        WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
+                          AND (a.expires_at IS NULL OR a.expires_at = 'driver-no-lease' OR a.expires_at >= ?)
                         """,
                         (eff_run_id, utc_now_iso()),
                     ).fetchone()["cnt"]
@@ -6500,8 +6502,8 @@ class AuditService:
                             if isinstance(loaded_p, dict):
                                 p_doc = loaded_p
                                 layer_b2_ok, b2_errs = SecretMasker().check_layer_b2_clean(
-                                p_doc, forbidden_identifiers=list(self._target_identity_tokens(run_path))
-                            )
+                                    p_doc, forbidden_identifiers=list(self._target_identity_tokens(run_path))
+                                )
                                 if layer_b2_ok:
                                     schema_v = SchemaValidator(load_schema("dossier_export", self.schemas_dir)).validate(p_doc)
                                     if schema_v:
