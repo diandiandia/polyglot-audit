@@ -4702,10 +4702,12 @@ class AuditService:
                             )
                         paused_requested = True
                     elif cmd_type == "top-up":
-                        bucket = str(payload.get("bucket") or "")
-                        amount = int(payload.get("amount") or 0)
-                        if bucket and amount > 0:
-                            BudgetLedger(c).top_up(run_id, bucket, amount)
+                        pairs = payload.get("pairs") or [{"bucket": payload.get("bucket"), "amount": payload.get("amount")}]
+                        for pair in pairs:
+                            pb = str(pair.get("bucket") or "")
+                            pa = int(pair.get("amount") or 0)
+                            if pb and pa > 0:
+                                BudgetLedger(c).top_up(run_id, pb, pa)
                     elif cmd_type == "cede":
                         amount = int(payload.get("amount") or 0)
                         try:
@@ -5297,19 +5299,31 @@ class AuditService:
             lock_ctx.release()
 
     @staticmethod
-    def _parse_top_up(top_up: Any) -> tuple:
-        if isinstance(top_up, dict):
-            bucket = str(top_up.get("bucket") or "")
-            amount = int(top_up.get("amount") or 0)
-        elif isinstance(top_up, str) and "=" in top_up:
-            b_str, a_str = top_up.split("=", 1)
-            bucket = b_str.strip()
-            amount = int(a_str.strip())
-        else:
-            raise InvalidInputError(f"Invalid --top-up specification '{top_up}'; expected '<bucket>=<N>'")
-        if amount <= 0:
-            raise InvalidInputError(f"--top-up amount must be positive, got {amount}")
-        return bucket, amount
+    def _parse_top_up(top_up: Any) -> list:
+        """Parse one or many `--top-up` specs into a list of (bucket, amount) pairs.
+
+        Accepts: a single '<bucket>=<N>' string, a single {bucket, amount} dict,
+        or a list of either (repeatable CLI flag, RUN-LESSONS sf-001: argparse
+        used to silently keep only the last occurrence).
+        """
+        specs: list = top_up if isinstance(top_up, list) else [top_up]
+        pairs: list = []
+        for spec in specs:
+            if isinstance(spec, dict):
+                bucket = str(spec.get("bucket") or "")
+                amount = int(spec.get("amount") or 0)
+            elif isinstance(spec, str) and "=" in spec:
+                b_str, a_str = spec.split("=", 1)
+                bucket = b_str.strip()
+                amount = int(a_str.strip())
+            else:
+                raise InvalidInputError(f"Invalid --top-up specification '{spec}'; expected '<bucket>=<N>'")
+            if amount <= 0:
+                raise InvalidInputError(f"--top-up amount must be positive, got {amount}")
+            pairs.append((bucket, amount))
+        if not pairs:
+            raise InvalidInputError("Invalid --top-up specification: no bucket/amount pairs given")
+        return pairs
 
     def resume(
         self,
@@ -5329,11 +5343,16 @@ class AuditService:
 
         if top_up is not None and cede_verify is not None:
             raise InvalidInputError("--top-up and --cede-verify are mutually exclusive")
+        top_up_pairs = self._parse_top_up(top_up) if top_up is not None else None
         if top_up is not None or cede_verify is not None:
             if top_up is not None:
-                bucket, amount = self._parse_top_up(top_up)
                 kind, command = "top-up", "resume --top-up"
-                inbox_payload: Dict[str, Any] = {"bucket": bucket, "amount": amount}
+                inbox_payload: Dict[str, Any] = {
+                    "bucket": top_up_pairs[0][0], "amount": top_up_pairs[0][1],
+                    # full list carried for multi-bucket deposits (`RUN-LESSONS sf-001`)
+                    "pairs": [{"bucket": b, "amount": a} for b, a in top_up_pairs],
+                }
+                bucket, amount = top_up_pairs[0]
             else:
                 amount = int(cede_verify)
                 if amount <= 0:
@@ -5367,7 +5386,9 @@ class AuditService:
                     ledger = BudgetLedger(conn)
                     result: Dict[str, Any] = {"run_id": eff_run_id, "state": cur_state}
                     if kind == "top-up":
-                        result["top_up"] = ledger.top_up(eff_run_id, bucket, amount)
+                        applied = [ledger.top_up(eff_run_id, b, a) for b, a in top_up_pairs]
+                        # Backward-compatible shape: single spec -> dict, multiple -> list.
+                        result["top_up"] = applied[0] if len(applied) == 1 else applied
                     else:
                         result["cede"] = {"amount": amount, **ledger.cede_bucket2_to_bucket3(eff_run_id, amount)}
                     result["budgets"] = ledger.get_summary(eff_run_id)

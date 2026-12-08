@@ -376,7 +376,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_res = subparsers.add_parser("resume", help="Verify integrity and resume paused run, --salvage, or --top-up budget")
     p_res.add_argument("--run-dir", required=True, help="Run directory")
     p_res.add_argument("--salvage", action="store_true", default=False, help="Rebuild corrupt ledger via event replay")
-    p_res.add_argument("--top-up", default=None, help="Add quota to a bucket without changing state (<bucket>=<N>)")
+    p_res.add_argument(
+        "--top-up",
+        action="append",
+        default=None,
+        help="Add quota to a bucket without changing state (<bucket>=<N>); repeatable for multiple buckets",
+    )
     p_res.add_argument(
         "--cede-verify",
         type=int,
