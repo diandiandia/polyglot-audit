@@ -288,17 +288,19 @@ class ClaudeDriverAdapter:
 
         except subprocess.TimeoutExpired:
             self.consecutive_timeouts += 1
-            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
-                raise CircuitOpenError(
-                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Claude task timeouts; "
-                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
-                    "(or set packet_max_chars/context_window_tokens so packets fit)"
-                )
+            # Kill before any breaker raise: the breaker path must not leak the
+            # timed-out worker process group (DA-05 / IFC-04, sf-009 audit F7).
             confirmed = self._kill_process_group(proc) if proc else False
             if not confirmed:
                 raise TerminationUncertainError(
                     f"Claude execution timed out after {effective_timeout}s and "
                     "process-group termination could not be confirmed"
+                )
+            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Claude task timeouts; "
+                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                    "(or set packet_max_chars/context_window_tokens so packets fit)"
                 )
             timeout_exc = HostFailureError(f"Claude execution timed out after {effective_timeout}s", retryable=True)
             timeout_exc.category = CATEGORY_TIMEOUT

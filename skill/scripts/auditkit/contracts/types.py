@@ -246,7 +246,6 @@ class HuntTaskSpec(TypedDict, total=False):
     cluster_frontiers: List[Dict[str, Any]]
     cluster_probes: List[Dict[str, Any]]
     omitted_counts: Dict[str, int]
-    packet_overflow: bool
     output_contract: OutputContract
 
 

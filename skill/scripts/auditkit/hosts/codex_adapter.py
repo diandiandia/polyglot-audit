@@ -320,17 +320,19 @@ class CodexDriverAdapter:
 
         except subprocess.TimeoutExpired:
             self.consecutive_timeouts += 1
-            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
-                raise CircuitOpenError(
-                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
-                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
-                    "(or set packet_max_chars/context_window_tokens so packets fit)"
-                )
+            # Kill before any breaker raise: no worker process-group leak on the
+            # breaker path (DA-05 / IFC-04, sf-009 audit F7; parity with Claude).
             confirmed = self._kill_process_group(proc) if proc else False
             if not confirmed:
                 raise TerminationUncertainError(
                     f"Codex worker timed out after {effective_timeout}s and "
                     "process-group termination could not be confirmed"
+                )
+            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
+                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                    "(or set packet_max_chars/context_window_tokens so packets fit)"
                 )
             timeout_exc = HostFailureError(
                 f"Codex worker timed out after {effective_timeout}s", retryable=True

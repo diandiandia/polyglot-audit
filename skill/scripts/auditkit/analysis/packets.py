@@ -677,7 +677,7 @@ class PacketBuilder:
                     p = str(te.get("path") or "")
                     if p in contents:
                         omitted_counts["chars"] += len(_as_text(contents[p]))
-                packed_batches, dropped_by_cap = split_ranges_by_manifest_width(
+                _, dropped_by_cap = split_ranges_by_manifest_width(
                     tail_entries,
                     manifest_files=manifest_files,
                     max_chunk_chars=max(512, int(self.max_chars * 0.85)),
@@ -685,6 +685,9 @@ class PacketBuilder:
                 )
                 omitted_counts["ranges"] += dropped_by_cap
                 leftover_entries = range_entries[position - 1:]
+                # No continuation_batches key: continuation enqueue re-packs
+                # ranges service-side (write-only key, removed sf-009 Q8-2);
+                # dropped_by_cap solely drives the disposition verdict.
                 overflow = {
                     "dimension": "packet_capacity",
                     "estimated_count": total_entries - len(code_blocks) - noted_entries,
@@ -692,7 +695,6 @@ class PacketBuilder:
                     "disposition": "uncovered_tail" if dropped_by_cap > 0 else "queued_followup",
                     "reason": f"Unit ranges exceeded maximum packet character budget of {self.max_chars}",
                     "leftover_ranges": leftover_entries,
-                    "continuation_batches": packed_batches,
                 }
                 break
 

@@ -1610,7 +1610,11 @@ class TestSdr2138LedgerAggregations(unittest.TestCase):
     def test_collect_cited_cards_dedups_and_counts_other_tags(self):
         conn, run_id = self._db_with_tasks()
         try:
-            cited, other_tag = AuditAppService._collect_cited_cards(conn, run_id)
+            # Production calls s6_metrics.collect_cited_cards directly
+            # (sf-009 Q8-4: the pass-through wrapper was removed as dead code).
+            from auditkit.app import s6_metrics
+
+            cited, other_tag = s6_metrics.collect_cited_cards(conn, run_id)
         finally:
             conn.close()
         self.assertEqual(cited, {"py-01"})
