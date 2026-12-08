@@ -811,7 +811,8 @@ class AuditService:
                 # Fan-out-aware default (`RUN-LESSONS sf-002`): calibration must
                 # budget the packets the plan will actually dispatch (large units
                 # split into continuations, each consuming B1), not just the
-                # original unit count -- symfony r1 calibrated 16 vs 65 needed.
+                # original unit count -- a real-target run calibrated 16 against
+                # 65 packets actually dispatched.
                 b1_default = max(1, est_hunt_packets + est_recon_tasks + b1_margin)
                 b1_limit = int(budgets_cfg.get("bucket_1_hunt", b1_default))
                 prepare_warnings: List[str] = []
@@ -4568,8 +4569,8 @@ class AuditService:
     def _derive_task_timeout(cfg: Any) -> int:
         """Derive the per-task time budget from the packet budget (`RUN-LESSONS sf-003`).
 
-        The 120s adapter default clamped every real worker dispatch on the
-        symfony-httpsf r1 first pass -- 18 consecutive identical-wall-clock
+        The 120s adapter default clamped every real worker dispatch in a
+        real-target run series' first pass -- 18 consecutive identical-wall-clock
         timeouts tripped the outage breaker on a healthy host. ~300 chars/second
         of packet throughput plus startup margin, clamped to [600, 3600]s.
         """

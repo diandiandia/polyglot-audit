@@ -3,8 +3,8 @@
 The historical failure: the effective per-packet cap was a hidden 16000
 PacketBuilder default; `packet_continuation_budget_chars` was accepted by the
 config schema but never raised the cap, so large units fanned out dozens of
-continuations and hit the per-unit cap leaving coverage holes (symfony-httpsf
-r1 cost a full remediation re-run). These tests pin the explicit precedence:
+continuations and hit the per-unit cap leaving coverage holes (a real-target
+run needed a full remediation re-run). These tests pin the explicit precedence:
 packet_max_chars > context_window_tokens formula > 16000 default.
 """
 

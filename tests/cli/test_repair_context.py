@@ -2,9 +2,10 @@
 
 Driver-mode requeues give the task a NEW attempt whose worker previously had
 no visibility into why the last submission was rejected -- so it redid the
-full analysis and re-violated the contract (~18% of actionpack dispatches were
-such re-runs). The packet publisher now appends the latest rejection log as a
-repair section so the dispatch fixes the contract, not the analysis.
+full analysis and re-violated the contract (a real-target run saw ~18% of
+dispatches as such re-runs). The packet publisher now appends the latest
+rejection log as a repair section so the dispatch fixes the contract, not
+the analysis.
 """
 
 import json
