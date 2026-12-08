@@ -427,7 +427,17 @@ class BudgetLedger:
 
             if not in_tx:
                 self.conn.execute("COMMIT;")
-            return {"bucket": bucket, "added": amount, "new_limit": new_lim, "verify_bucket_added": verify_added}
+            return {
+                "bucket": bucket,
+                "added": amount,
+                "new_limit": new_lim,
+                "verify_bucket_added": verify_added,
+                # Coupling transparency (`RUN-LESSONS sf-005`): disclose the rule
+                # behind verify_bucket_added so top-up arithmetic is predictable.
+                "verify_sync_rule": (
+                    f"B2 += ceil({amount} x rate={ratio:g}) = {verify_added}" if verify_added > 0 else None
+                ),
+            }
         except Exception:
             if not in_tx:
                 try:

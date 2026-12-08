@@ -808,7 +808,11 @@ class AuditService:
 
                 budgets_cfg = dict(cfg.get("budgets") or {})
                 b1_margin = max(2, math.ceil(0.25 * max(1, len(dispatch_units))))
-                b1_default = max(1, len(dispatch_units) + est_recon_tasks + b1_margin)
+                # Fan-out-aware default (`RUN-LESSONS sf-002`): calibration must
+                # budget the packets the plan will actually dispatch (large units
+                # split into continuations, each consuming B1), not just the
+                # original unit count -- symfony r1 calibrated 16 vs 65 needed.
+                b1_default = max(1, est_hunt_packets + est_recon_tasks + b1_margin)
                 b1_limit = int(budgets_cfg.get("bucket_1_hunt", b1_default))
                 prepare_warnings: List[str] = []
                 if est_hunt_packets > b1_limit:
