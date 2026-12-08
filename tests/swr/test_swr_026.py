@@ -191,6 +191,49 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         self.assertEqual(under.status, "fail")
         self.assertTrue(any(c.status == "fail" and "1/3" in c.message for c in under.checks))
 
+    def test_g1_overflow_taxonomy_only_tail_blocks(self):
+        """RUN-LESSONS sf-004: queued-followup overflow is bookkeeping, an
+        uncovered tail is a hole, and declared cross-boundary scope is
+        disclosed instead of blocking completeness forever."""
+        split_ok = {
+            "gap_kind": "packet_overflow",
+            "reason": "Single range exceeded packet character budget of 16000; split into chunk 1 + parallel continuations",
+            "disposition": "queued_followup",
+        }
+        cap_hole = {
+            "gap_kind": "packet_overflow",
+            "reason": "per-unit continuation cap 8 reached (10 existing cont: tasks); remaining ranges stay uncovered",
+            "disposition": "uncovered_tail",
+        }
+        # Explicit dispositions: followup passes, tail blocks.
+        self.assertEqual(_g1(2, 2, [split_ok], 5).status, "pass")
+        self.assertEqual(_g1(2, 2, [cap_hole], 5).status, "fail")
+        # Legacy reason-only events classify by their recorded reason shape.
+        legacy_split = {"gap_kind": "packet_overflow", "reason": split_ok["reason"]}
+        legacy_tail = {"gap_kind": "packet_overflow", "reason": cap_hole["reason"]}
+        self.assertEqual(_g1(2, 2, [legacy_split], 5).status, "pass")
+        self.assertEqual(_g1(2, 2, [legacy_tail], 5).status, "fail")
+        # Declared scope (unexamined) is disclosed, non-blocking.
+        self.assertEqual(_g1(2, 2, [], 5).status, "pass")
+        ctx = {
+            "total_units": 2, "completed_units": 2, "overflow_records": [],
+            "unexamined_blockers": [], "declared_scope_categories": 39, "revision": 5,
+        }
+        res = _ENGINE.evaluate("", "G1", ctx)
+        self.assertEqual(res.status, "pass")
+        g12 = [c for c in res.checks if c.check_id == "G1-2"]
+        self.assertTrue(g12)
+        self.assertIn("declared_scope_categories=39", g12[0].message)
+
+    def test_g1_uncovered_tail_reasons(self):
+        from auditkit.contracts.gates import classify_overflow_payload as clf
+        self.assertEqual(clf({"disposition": "uncovered_tail", "reason": "x"}), "uncovered_tail")
+        self.assertEqual(clf({"disposition": "queued_followup", "reason": "x"}), "queued_followup")
+        self.assertEqual(clf({"reason": "continuation depth cap 6 reached; remaining ranges stay uncovered"}), "uncovered_tail")
+        # Unknown legacy shapes stay conservative (hole).
+        self.assertEqual(clf({"reason": "Unit ranges exceeded maximum packet character budget of 16000"}), "uncovered_tail")
+        self.assertEqual(clf("raw string"), "uncovered_tail")
+
     def test_g2_dispatch_reconciliation_and_finding_integrity(self):
         finding = valid_confirmed_finding()
         ok = _g2([finding], 7, submitted_tasks=5, dispatched_tasks=5, in_flight_tasks=0)

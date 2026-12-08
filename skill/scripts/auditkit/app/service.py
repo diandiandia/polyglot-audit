@@ -152,7 +152,7 @@ from auditkit.contracts.errors import (
     StorageError,
     ValidationRejected,
 )
-from auditkit.contracts.gates import GateEngine
+from auditkit.contracts.gates import GateEngine, classify_overflow_payload
 from auditkit.contracts.schema_validator import (
     SchemaValidator,
     load_schema,
@@ -1797,6 +1797,7 @@ class AuditService:
                     attempt_id=claim["attempt_id"],
                     dimension="packet_capacity",
                     estimated_count=len(leftover_ranges),
+                    disposition="uncovered_tail",
                 )
                 return
 
@@ -1830,6 +1831,7 @@ class AuditService:
                         attempt_id=claim["attempt_id"],
                         dimension="packet_capacity",
                         estimated_count=len(leftover_ranges),
+                        disposition="uncovered_tail",
                     )
                     return
 
@@ -2483,6 +2485,14 @@ class AuditService:
                     estimated_count=0,
                 )
                 continue
+            ov_extra: Dict[str, Any] = {
+                "task_id": claim["task_id"],
+                "attempt_id": claim["attempt_id"],
+                "dimension": ov.get("dimension", "unknown"),
+                "estimated_count": ov.get("estimated_count", 0),
+            }
+            if ov.get("disposition") in ("queued_followup", "uncovered_tail"):
+                ov_extra["disposition"] = ov["disposition"]
             self._record_gap(
                 store,
                 run_id,
@@ -2490,10 +2500,7 @@ class AuditService:
                 str(ov.get("reason", "overflow")),
                 actor="worker",
                 in_tx=in_tx,
-                task_id=claim["task_id"],
-                attempt_id=claim["attempt_id"],
-                dimension=ov.get("dimension", "unknown"),
-                estimated_count=ov.get("estimated_count", 0),
+                **ov_extra,
             )
 
         if kind == "recon":
@@ -4493,6 +4500,18 @@ class AuditService:
                 return max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
         return 16000
 
+    @staticmethod
+    def _derive_task_timeout(cfg: Any) -> int:
+        """Derive the per-task time budget from the packet budget (`RUN-LESSONS sf-003`).
+
+        The 120s adapter default clamped every real worker dispatch on the
+        symfony-httpsf r1 first pass -- 18 consecutive identical-wall-clock
+        timeouts tripped the outage breaker on a healthy host. ~300 chars/second
+        of packet throughput plus startup margin, clamped to [600, 3600]s.
+        """
+        packet_max = AuditService._effective_packet_max_chars(cfg)
+        return max(600, min(3600, 120 + packet_max // 300))
+
     def _packet_builder_for_run(self, run_path: Path) -> PacketBuilder:
         """Build a PacketBuilder whose `max_chars` follows the run config precedence."""
         cfg_path = run_path / "config.json"
@@ -4598,6 +4617,12 @@ class AuditService:
             binary = self._resolve_host_binary(host)
             worker_schema = strip_x_keys(load_schema("worker_result", self.schemas_dir))
             snap_dir = run_path / "snapshot"
+            if task_timeout is None:
+                try:
+                    cfg = json.loads((run_path / "config.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    cfg = {}
+                task_timeout = self._derive_task_timeout(cfg)
             driver_adapter = build_driver_adapter(
                 host,
                 binary,
@@ -4664,6 +4689,7 @@ class AuditService:
                 "enable_s4": effective_s4,
                 "s4_results": s4_results,
                 "concurrency": controller.current,
+                "task_timeout_effective": int(task_timeout) if task_timeout else None,
                 "queued_tasks": queued,
                 "reclaimed_driver_orphans": len(reclaimed_orphans),
                 "dispatch": summary,
@@ -6148,10 +6174,23 @@ class AuditService:
                     and e["payload"].get("gap_kind") == "unexamined_categories"
                     and not e["payload"].get("resolved")
                 ]
+                # Taxonomy split (`RUN-LESSONS sf-004`): only uncovered-tail
+                # overflow is a coverage hole; successful splits are followup
+                # bookkeeping; unexamined_categories are declared cross-boundary
+                # scope (disclosed, non-blocking). classify_overflow_payload
+                # also upgrades legacy reason-only events correctly.
+                overflow_holes = [
+                    o for o in overflow_records if classify_overflow_payload(o) == "uncovered_tail"
+                ]
+                overflow_bookkeeping = len(overflow_records) - len(overflow_holes)
                 g1_ctx: Dict[str, Any] = {
                     "overflow_records": overflow_records,
+                    "overflow_holes": overflow_holes,
+                    "overflow_bookkeeping": overflow_bookkeeping,
                     "unresolved_skipped_ranges": unresolved_skipped,
                     "unexamined_categories": unresolved_unexamined,
+                    "unexamined_blockers": [],  # declared scope, disclosed not blocking
+                    "declared_scope_categories": len(unresolved_unexamined),
                     "unmet_context_units": unmet_context_units,
                     "revision": current_rev,
                 }
@@ -6715,6 +6754,18 @@ class AuditService:
                     "verify": verify_stats,
                     "second_opinion_pending": second_opinion_pending,
                     "coverage_gaps": [e["payload"] for e in accounting_events],
+                    # Signal split (`RUN-LESSONS sf-004`): coverage_holes lists
+                    # only real holes (uncovered-tail overflow, skipped ranges,
+                    # quarantined/lost work); coverage_gaps stays the full
+                    # append-only accounting trail incl. bookkeeping noise.
+                    "coverage_holes": [
+                        e["payload"] for e in accounting_events
+                        if e.get("payload", {}).get("gap_kind") in ("coverage_gap", "termination_uncertain_budget_retained")
+                        or (
+                            e["payload"].get("gap_kind") in ("hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges")
+                            and classify_overflow_payload(e["payload"]) == "uncovered_tail"
+                        )
+                    ],
                     "budget_retained": [e["payload"] for e in budget_retained_events],
                 }
 

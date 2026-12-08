@@ -894,6 +894,13 @@
         },
         "reason": {
           "type": "string"
+        },
+        "disposition": {
+          "enum": [
+            "queued_followup",
+            "uncovered_tail"
+          ],
+          "description": "Coverage-hole taxonomy: queued_followup = split succeeded and tail became queued continuation tasks; uncovered_tail = ranges dropped by cap and stay uncovered (RUN-LESSONS sf-004)"
         }
       }
     },

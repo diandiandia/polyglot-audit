@@ -112,6 +112,33 @@ def _is_continuation_unit(unit: Dict[str, Any]) -> bool:
     )
 
 
+def classify_overflow_payload(payload: Any) -> str:
+    """Classify a packet/hunter overflow gap payload (`RUN-LESSONS sf-004`).
+
+    Returns "uncovered_tail" (a real coverage hole: ranges dropped by the
+    depth/per-unit cap or left unsplittable) or "queued_followup" (the split
+    succeeded and the tail became real queued continuation tasks).
+
+    New events carry an explicit `disposition` written at record time; legacy
+    ledgers fall back to the reason-string shapes emitted by PacketBuilder and
+    _enqueue_leftover_ranges, defaulting to the conservative hole verdict.
+    """
+    if isinstance(payload, dict):
+        disp = payload.get("disposition")
+        if disp in ("queued_followup", "uncovered_tail"):
+            return str(disp)
+        reason = str(payload.get("reason") or "")
+    else:
+        reason = str(payload or "")
+    if "split into chunk" in reason:
+        return "queued_followup"
+    if "cap " in reason and ("reached" in reason or "stay uncovered" in reason):
+        return "uncovered_tail"
+    if "depth cap" in reason:
+        return "uncovered_tail"
+    return "uncovered_tail"
+
+
 class GateEngine:
     """Programmatic G0-G4 gate evaluator returning uniform `GateVerdict` instances."""
 
@@ -278,29 +305,53 @@ class GateEngine:
             )
 
         skipped = ctx.get("unresolved_skipped_ranges") or ctx.get("skipped_ranges") or []
-        unexamined = ctx.get("unexamined_categories") or []
-        overflows = ctx.get("overflow_records") or []
         unmet_context_units = ctx.get("unmet_context_units") or []
-        has_packet_overflow = bool(ctx.get("packet_overflow")) or any(
-            isinstance(o, dict) and (o.get("estimated_count", 0) > 0 or o.get("dimension") == "packet_overflow")
-            for o in overflows
-        )
+        # Taxonomy (`RUN-LESSONS sf-004`): only real coverage holes block G1.
+        # Packet/hunter overflow records split into "uncovered_tail" (ranges
+        # dropped by caps -- a hole) vs "queued_followup" (split succeeded, tail
+        # became queued continuations -- bookkeeping). unexamined_categories are
+        # worker-declared cross-boundary scope (inherently present for library
+        # targets, growing with every hunt dispatch), so they are disclosed as
+        # declared_scope_categories instead of blocking completeness forever.
+        overflows = ctx.get("overflow_records") or []
+        overflow_holes = ctx.get("overflow_holes")
+        if overflow_holes is None:
+            overflow_holes = [o for o in overflows if classify_overflow_payload(o) == "uncovered_tail"]
+        unexamined_blockers = ctx.get("unexamined_blockers")
+        if unexamined_blockers is None:
+            # Legacy ctx shape: preserve the old blocking behavior.
+            unexamined_blockers = ctx.get("unexamined_categories") or []
+        declared_scope = int(ctx.get("declared_scope_categories", len(unexamined_blockers)))
+        bookkeeping = int(ctx.get("overflow_bookkeeping", len(overflows) - len(overflow_holes)))
 
-        if skipped or unexamined or has_packet_overflow or unmet_context_units:
+        if skipped or unexamined_blockers or overflow_holes or unmet_context_units:
             checks.append(
                 GateCheck(
                     "G1-2",
                     "Analysis Gaps & Overflow",
                     "fail",
                     (
-                        f"Undigested analysis gaps block complete: "
-                        f"skipped_ranges={len(skipped)}, unexamined={len(unexamined)}, "
-                        f"packet_overflow={has_packet_overflow}, unmet_context_units={len(unmet_context_units)}"
+                        f"Undigested coverage holes block complete: "
+                        f"skipped_ranges={len(skipped)}, uncovered_tail_overflow={len(overflow_holes)}, "
+                        f"unexamined_blockers={len(unexamined_blockers)}, unmet_context_units={len(unmet_context_units)}; "
+                        f"disclosed non-blocking: declared_scope_categories={declared_scope}, "
+                        f"queued_followup_overflow={bookkeeping}"
                     ),
                 )
             )
         else:
-            checks.append(GateCheck("G1-2", "Analysis Gaps & Overflow", "pass", "No unresolved analysis gaps or packet overflows"))
+            checks.append(
+                GateCheck(
+                    "G1-2",
+                    "Analysis Gaps & Overflow",
+                    "pass",
+                    (
+                        "No unresolved coverage holes or packet overflows; "
+                        f"disclosed non-blocking: declared_scope_categories={declared_scope}, "
+                        f"queued_followup_overflow={bookkeeping}"
+                    ),
+                )
+            )
 
         status = "pass" if all(c.status in ("pass", "not_applicable") for c in checks) else "fail"
         reason = None if status == "pass" else "; ".join(c.message for c in checks if c.status == "fail")
