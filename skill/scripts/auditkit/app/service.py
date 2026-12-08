@@ -1346,6 +1346,57 @@ class AuditService:
     # ------------------------------------------------------------------
     # IFC-02 wiring: real prompt packet publication per claim.
     # ------------------------------------------------------------------
+    @staticmethod
+    def _latest_repair_context(run_path: Path, task_id: str) -> Optional[Dict[str, Any]]:
+        """Most recent rejection log for `task_id`, shaped for packet injection.
+
+        Scans `tasks/<task_id>/attempts/*/validation.json` (same-attempt repair
+        rounds keep overwriting one file; a requeued task accumulates several),
+        returning the latest by recorded_at, or None when the task was never
+        rejected.
+        """
+        att_dir = Path(run_path) / "tasks" / str(task_id) / "attempts"
+        if not att_dir.is_dir():
+            return None
+        best: Optional[Dict[str, Any]] = None
+        for vfile in att_dir.glob("*/validation.json"):
+            try:
+                obj = json.loads(vfile.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if best is None or str(obj.get("recorded_at") or "") > str(best.get("recorded_at") or ""):
+                best = obj
+        if best is None:
+            return None
+        violations = best.get("violations") or []
+        raw = best.get("raw_payload")
+        raw_str = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+        return {
+            "rejected_attempt_id": best.get("attempt_id"),
+            "rejection_count": best.get("rejection_count"),
+            "violations": violations[:20],
+            "prior_output_excerpt": (raw_str or "")[:4000],
+        }
+
+    @staticmethod
+    def _render_repair_section(repair_ctx: Dict[str, Any]) -> str:
+        n = repair_ctx.get("rejection_count")
+        n_str = f" (rejection #{n})" if isinstance(n, int) else ""
+        violations = repair_ctx.get("violations") or []
+        v_lines = "\n".join(f"  - {json.dumps(v, ensure_ascii=False)[:300]}" for v in violations) or "  - (unspecified)"
+        return (
+            "\n\n<repair_context>\n"
+            f"Your PREVIOUS submission for this task was REJECTED by output validation{n_str}. "
+            "Fix the output contract; do NOT re-analyze the code from scratch. "
+            "Return the corrected JSON object only.\n"
+            f"Rejection reasons:\n{v_lines}\n"
+            "Previous (rejected) output excerpt:\n"
+            f"{repair_ctx.get('prior_output_excerpt', '')}\n"
+            "</repair_context>"
+        )
+
     def _publish_claim_packet(
         self,
         conn: Any,
@@ -1566,6 +1617,15 @@ class AuditService:
                     else None
                 ),
             )
+
+        # Repair-context injection (`RUN-LESSONS sf-006`): a requeued task whose
+        # previous attempt was schema/semantics-rejected gets its prior raw
+        # output + violation list appended to the packet prompt, so the repair
+        # dispatch fixes the contract instead of redoing the full analysis.
+        repair_ctx = self._latest_repair_context(run_path, task_id)
+        if repair_ctx is not None:
+            packet["repair_context"] = repair_ctx
+            packet["prompt_text"] = (packet.get("prompt_text") or "") + self._render_repair_section(repair_ctx)
 
         payload = json.dumps(packet, sort_keys=True, ensure_ascii=False).encode("utf-8")
         receipt = ArtifactManager(run_path, conn).publish_artifact(
