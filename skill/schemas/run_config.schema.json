@@ -89,7 +89,14 @@
     },
     "packet_continuation_budget_chars": {
       "type": "integer",
-      "minimum": 200
+      "minimum": 200,
+      "description": "Estimated char budget for splitting leftover ranges into continuation tasks only; the effective per-packet cap is packet_max_chars (or context_window_tokens-derived, else 16000)"
+    },
+    "packet_max_chars": {
+      "type": "integer",
+      "minimum": 16000,
+      "maximum": 200000,
+      "description": "Direct per-packet character cap; overrides the context_window_tokens-derived value and the 16000 hard default"
     },
     "verify_max_files": {
       "type": "integer",

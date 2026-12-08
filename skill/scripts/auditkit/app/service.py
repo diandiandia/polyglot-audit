@@ -760,26 +760,25 @@ class AuditService:
                 dispatch_units = [u for u in units if u.get("disposition", "deep_audit") != "inventory_only"]
                 plan_denoms = dict(plan_out["denominators"])
                 recon_unit = self._build_recon_unit(units, snapshot_id)
-                est_recon_chars = 0
                 mf_widths = {
                     str(f.get("path") or ""): (int(f.get("size_bytes") or 0), max(1, int(f.get("lines") or 1)))
                     for f in (manifest.files or [])
                     if isinstance(f, dict) and f.get("path")
                 }
-                for rr in recon_unit.get("ranges") or []:
-                    if not isinstance(rr, dict):
-                        continue
-                    rpath = str(rr.get("path") or "")
-                    rs = int(rr.get("line_start", 1) or 1)
-                    re_ = int(rr.get("line_end", rs) or rs)
-                    nb, nl = mf_widths.get(rpath, (0, 0))
-                    per_line = (max(1, nb // nl) if nb else self._CONTINUATION_DEFAULT_CHARS_PER_LINE) + 8
-                    est_recon_chars += max(1, re_ - rs + 1) * per_line
+                est_recon_chars = self._estimate_range_chars(recon_unit.get("ranges"), mf_widths)
                 cont_budget_chars = max(
                     512,
                     int(cfg.get("packet_continuation_budget_chars", self.PACKET_CONTINUATION_BUDGET_CHARS)),
                 )
                 est_recon_tasks = 1 + max(0, math.ceil(est_recon_chars / cont_budget_chars))
+                # Hunt fan-out estimate (`RUN-LESSONS sf-002`): packets each hunt unit
+                # will need under the effective packet cap, so mid-run continuation
+                # explosions are visible at prepare time instead of after a pause.
+                packet_max_chars = self._effective_packet_max_chars(cfg)
+                est_hunt_packets = sum(
+                    max(1, math.ceil(self._estimate_range_chars(u.get("ranges"), mf_widths) / packet_max_chars))
+                    for u in dispatch_units
+                )
 
                 skill_version = self._read_skill_version()
                 knowledge_version = "2.1.0"
@@ -811,6 +810,14 @@ class AuditService:
                 b1_margin = max(2, math.ceil(0.25 * max(1, len(dispatch_units))))
                 b1_default = max(1, len(dispatch_units) + est_recon_tasks + b1_margin)
                 b1_limit = int(budgets_cfg.get("bucket_1_hunt", b1_default))
+                prepare_warnings: List[str] = []
+                if est_hunt_packets > b1_limit:
+                    prepare_warnings.append(
+                        f"hunt fan-out ~{est_hunt_packets} packets exceeds bucket_1_hunt limit {b1_limit}: "
+                        f"mid-run budget exhaustion will pause the run and spawn continuation coverage gaps. "
+                        f"Raise config packet_max_chars / context_window_tokens (packet cap now "
+                        f"{packet_max_chars} chars) or plan a resume --top-up bucket_1_hunt."
+                    )
                 verify_ratio = float(budgets_cfg.get("verify_ratio", 1.0))
                 b2_default = max(1, math.ceil(b1_limit * verify_ratio)) if units else 0
                 b2_limit = int(budgets_cfg.get("bucket_2_verify", b2_default))
@@ -1103,6 +1110,8 @@ class AuditService:
                     "denominators": run_state_payload["denominators"],
                     "buckets": three_bucket_state,
                     "capabilities": cap_map,
+                    "warnings": prepare_warnings,
+                    "est_hunt_packets": est_hunt_packets,
                     "plan_summary": {
                         "total_files": len(manifest.files),
                         "total_units": len(units),
@@ -4448,17 +4457,49 @@ class AuditService:
             return out, usage
         return _execute
 
+    @staticmethod
+    def _estimate_range_chars(ranges: Any, mf_widths: Dict[str, "tuple[int, int]"], default_per_line: int = 80) -> int:
+        """Estimated rendered characters for a list of {path, line_start, line_end} ranges."""
+        est = 0
+        for rr in ranges or []:
+            if not isinstance(rr, dict):
+                continue
+            rpath = str(rr.get("path") or "")
+            rs = int(rr.get("line_start", 1) or 1)
+            re_ = int(rr.get("line_end", rs) or rs)
+            nb, nl = mf_widths.get(rpath, (0, 0))
+            per_line = (max(1, nb // nl) if nb else default_per_line) + 8
+            est += max(1, re_ - rs + 1) * per_line
+        return est
+
+    @staticmethod
+    def _effective_packet_max_chars(cfg: Any) -> int:
+        """Effective per-packet character cap, with explicit precedence (`RUN-LESSONS sf-002`):
+
+        1. ``packet_max_chars``   — direct operator knob (highest, honest wiring;
+           the historical 16000 hard default was invisible to configured
+           ``packet_continuation_budget_chars``, which only feeds the splitter).
+        2. ``context_window_tokens`` — scale from a declared host context window
+           (existing behavior, kept for compatibility).
+        3. ``16000`` — PacketBuilder hard default.
+        """
+        if isinstance(cfg, dict):
+            pmc = cfg.get("packet_max_chars")
+            if isinstance(pmc, int) and not isinstance(pmc, bool) and pmc >= 16000:
+                return int(pmc)
+            cwt = cfg.get("context_window_tokens")
+            if isinstance(cwt, int) and not isinstance(cwt, bool) and cwt > 0:
+                code_tokens = min(50000, int(cwt * 0.2))
+                return max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
+        return 16000
+
     def _packet_builder_for_run(self, run_path: Path) -> PacketBuilder:
-        """Build a PacketBuilder whose `max_chars` scales when `context_window_tokens` is known."""
+        """Build a PacketBuilder whose `max_chars` follows the run config precedence."""
         cfg_path = run_path / "config.json"
         if cfg_path.is_file():
             try:
                 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                cwt = cfg.get("context_window_tokens") if isinstance(cfg, dict) else None
-                if isinstance(cwt, int) and not isinstance(cwt, bool) and cwt > 0:
-                    code_tokens = min(50000, int(cwt * 0.2))
-                    max_chars = max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
-                    return PacketBuilder(max_chars=max_chars)
+                return PacketBuilder(max_chars=self._effective_packet_max_chars(cfg))
             except (OSError, ValueError):
                 pass
         return PacketBuilder()
