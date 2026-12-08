@@ -6101,6 +6101,20 @@ class AuditService:
                                     int(sr.get("line_start", 1)), int(sr.get("line_end", 1)),
                                 )
                 coverage_summary = cov_calc.get_summary()
+                # Dimension semantics legend + hole list in COVERAGE.md
+                # (`RUN-LESSONS sf-007`): percentages alone could not distinguish
+                # "25% unread" from overlapping re-reads, and unmet ranges were
+                # only recomputable by hand.
+                coverage_summary["dimension_legend"] = {
+                    "inventoried": "files in the frozen snapshot (denominator)",
+                    "signal_scanned": "union of lines a risk-signal pass touched (may overlap)",
+                    "context_supplied": "union of lines supplied to worker packets",
+                    "observed_read": "union of lines workers read from the snapshot",
+                    "review_claimed": "lines workers explicitly claimed reviewed",
+                }
+                # Hole list for the COVERAGE.md section (populated below once
+                # accounting events are collected; sf-007).
+                coverage_summary["coverage_holes"] = []
 
                 store = EventStore(conn)
                 events = store.get_events(run_id)
@@ -6486,6 +6500,16 @@ class AuditService:
 
                 accounting_events = [
                     e for e in events if e["event_type"] == "analysis_gap_recorded"
+                ]
+                # sf-007: COVERAGE.md leads with real holes, not the full
+                # bookkeeping trail (which stays in the finalize value).
+                coverage_summary["coverage_holes"] = [
+                    e.get("payload", {}) for e in accounting_events
+                    if e.get("payload", {}).get("gap_kind") in ("coverage_gap", "termination_uncertain_budget_retained")
+                    or (
+                        e["payload"].get("gap_kind") in ("hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges")
+                        and classify_overflow_payload(e["payload"]) == "uncovered_tail"
+                    )
                 ]
 
                 # SR-014 / DSR-070: assemble the real run statistics and hand them to

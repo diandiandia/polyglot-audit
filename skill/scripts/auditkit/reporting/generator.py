@@ -1183,6 +1183,23 @@ class ReportGenerator:
         totals = coverage_summary.get("dimension_covered_lines", {})
         for dim, pct in pcts.items():
             lines.append(f"| `{dim}` | {totals.get(dim, 0)} | {pct}% |")
+        legend = coverage_summary.get("dimension_legend") or {}
+        if legend:
+            lines.append("")
+            lines.append(f"**{t('dim_legend') if t('dim_legend') != 'dim_legend' else 'Dimension semantics'}** (union of lines, not sums)")
+            for dim, desc in legend.items():
+                lines.append(f"- `{dim}`: {desc}")
+        holes = coverage_summary.get("coverage_holes") or []
+        if holes:
+            lines.append("")
+            lines.append("## Coverage holes")
+            lines.append("")
+            for h in holes[:50]:
+                path = h.get("path") or h.get("task_id") or "?"
+                reason = str(h.get("reason") or "")[:200]
+                lines.append(f"- `{path}`: {reason}")
+            if len(holes) > 50:
+                lines.append(f"- ... ({len(holes) - 50} more; see finalize value `coverage_holes`)")
 
         return "\n".join(lines)
 
