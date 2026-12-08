@@ -204,8 +204,12 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         self.assertEqual(derive({}), 600)  # 16k default -> floor
         self.assertEqual(derive({"packet_max_chars": 88000}), 600)
         self.assertEqual(derive({"packet_max_chars": 200000}), 786)
-        # Explicit config wins over derivation, which never sees it.
-        self.assertEqual(derive({"context_window_tokens": 200000}), derive({"packet_max_chars": 88000}))
+        # Derivation follows the EFFECTIVE budget: a context_window_tokens
+        # config resolving to 176k chars times out like an explicit 176k cap.
+        self.assertEqual(
+            derive({"context_window_tokens": 200000}),
+            derive({"packet_max_chars": 176000}),
+        )
 
     def test_evidence_free_exit_defaults_retryable(self):
         """Exit with no diagnostic signature on either stream defaults to
