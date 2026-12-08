@@ -141,6 +141,10 @@ class CodexDriverAdapter:
         self.timeout_seconds = timeout_seconds
         self.max_consecutive_failures = max_consecutive_failures
         self.consecutive_failures = 0
+        # Separate timeout counter (`RUN-LESSONS sf-003`): a slow host is not an
+        # outage -- same rationale as the Claude adapter.
+        self.max_consecutive_timeouts = max(4, max_consecutive_failures * 2)
+        self.consecutive_timeouts = 0
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self.backoff_max = backoff_max
@@ -213,6 +217,9 @@ class CodexDriverAdapter:
                 raise
             except HostFailureError as exc:
                 if not exc.retryable or attempt >= self.max_retries:
+                    raise
+                # Timeouts are retried at most once (sf-003, parity with Claude).
+                if getattr(exc, "category", None) == CATEGORY_TIMEOUT and attempt >= 1:
                     raise
                 attempt += 1
                 delay = backoff_delay_for_failure(
@@ -290,6 +297,7 @@ class CodexDriverAdapter:
                 raise exc
 
             self.consecutive_failures = 0
+            self.consecutive_timeouts = 0
 
             stdout_usage_block = _extract_codex_stdout_usage(stdout)
             raw_output = stdout
@@ -311,7 +319,13 @@ class CodexDriverAdapter:
             return parsed, usage
 
         except subprocess.TimeoutExpired:
-            self.consecutive_failures += 1
+            self.consecutive_timeouts += 1
+            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
+                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                    "(or set packet_max_chars/context_window_tokens so packets fit)"
+                )
             confirmed = self._kill_process_group(proc) if proc else False
             if not confirmed:
                 raise TerminationUncertainError(

@@ -167,6 +167,46 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         self.assertIn("timed out", str(ctx.exception))
         self.assertTrue(ctx.exception.retryable)
 
+    def test_timeout_does_not_feed_outage_breaker(self):
+        """RUN-LESSONS sf-003: a slow host is not an outage. Timeouts track
+        their own counter; process-exit failures keep tripping the outage
+        breaker exactly as before."""
+        binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
+        adapter = self.make_claude(binary, timeout_seconds=1, max_retries=1)
+        with self.assertRaises(HostFailureError):
+            adapter.execute_worker("prompt")
+        self.assertEqual(adapter.consecutive_failures, 0)
+        self.assertGreaterEqual(adapter.consecutive_timeouts, 1)
+
+    def test_timeout_breaker_message_advises_task_timeout(self):
+        binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
+        adapter = self.make_claude(binary, timeout_seconds=1, max_retries=1)
+        adapter.max_consecutive_timeouts = 2
+        with self.assertRaises(CircuitOpenError) as ctx:
+            adapter.execute_worker("prompt")
+        self.assertIn("task timeouts", str(ctx.exception))
+        self.assertIn("--task-timeout", str(ctx.exception))
+
+    def test_timeout_retried_at_most_once(self):
+        binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
+        adapter = self.make_claude(binary, timeout_seconds=1, max_retries=3)
+        with mock.patch.object(adapter, "_execute_once", wraps=adapter._execute_once) as wrapped:
+            with self.assertRaises(HostFailureError):
+                adapter.execute_worker("prompt")
+        # attempt 0 + one timeout retry; the remaining retry budget is not burned
+        # re-running the same oversized packet against the same clamp.
+        self.assertEqual(wrapped.call_count, 2)
+        self.assertEqual(adapter.consecutive_timeouts, 2)
+
+    def test_derive_task_timeout_scales_with_packet_budget(self):
+        from auditkit.app.service import AuditService
+        derive = AuditService._derive_task_timeout
+        self.assertEqual(derive({}), 600)  # 16k default -> floor
+        self.assertEqual(derive({"packet_max_chars": 88000}), 600)
+        self.assertEqual(derive({"packet_max_chars": 200000}), 786)
+        # Explicit config wins over derivation, which never sees it.
+        self.assertEqual(derive({"context_window_tokens": 200000}), derive({"packet_max_chars": 88000}))
+
     def test_evidence_free_exit_defaults_retryable(self):
         """Exit with no diagnostic signature on either stream defaults to
         retryable: a non-retryable verdict permanently quarantines an audit
