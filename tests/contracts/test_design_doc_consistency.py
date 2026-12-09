@@ -352,7 +352,7 @@ class TestDesignDocConsistency(unittest.TestCase):
                 f"{m.group(1)} ← SDR column drifted from JSON primary mapping",
             )
             seen.add(m.group(1))
-        self.assertEqual(len(seen), 25)
+        self.assertEqual(len(seen), 26)
 
 
 if __name__ == "__main__":

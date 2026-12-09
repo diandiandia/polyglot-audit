@@ -152,6 +152,7 @@ skill/scripts/auditkit/
               locks.py                            # LED：账本、锁（RunLock）与控制收件箱（ControlInbox）、三桶、多代工件
   hosts/      doctor.py probes.py capabilities.py claude_adapter.py codex_adapter.py
               session_adapter.py mcp_adapter.py concurrency.py retry.py errors.py
+              concurrency_probe.py
               driver_protocol.py                  # HST：探测、适配器、DriverAdapter 协议与工厂、AIMD、退避
   analysis/   packets.py hunter.py guards.py triage.py connector.py dedup.py verifier.py rating.py prover.py
                                                   # ANA：提示包、半链、连接、验证、定级（新增 prover.py 承接 S4）
@@ -233,10 +234,11 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
     def prepare(self, target_dir: str, run_dir: str, config: dict, *,
                 snapshot_from: str | None = None, link_prior_run: str | None = None) -> dict: ...
     def run(self, run_dir: str | Path, *, run_id: str | None = None, host: str = "session",
-            concurrency: int = 1, task_timeout: int | None = None, max_tasks: int | None = None,
+            concurrency: int | str = 1, task_timeout: int | None = None, max_tasks: int | None = None,
             max_verify_tasks: int | None = None, enable_s4: bool = False,
             s4_sandbox_cfg: dict | None = None, driver_adapter: DriverAdapter | None = None,
-            execute_fn: Callable | None = None) -> dict: ...
+            execute_fn: Callable | None = None,
+            probe_fn: Callable | None = None) -> dict: ...
     def next(self, run_id: str, run_dir: str | Path, batch_size: int = 1,
              lease_seconds: int = 300) -> list[dict]: ...                  # CLI next
     def next_batch(self, run_id: str, n: int = 1, *, run_dir: str | Path | None = None,
@@ -396,6 +398,7 @@ class InSessionAdapter: def offer(self, run_id, batch_size) -> list: ...  # 可�
 class MCPServer: JSON-RPC 2.0 四工具；read_artifact 按 artifact_id 查表
 class McpRunAdapter: ...  # 可选 run-bound facade；CLI `mcp` 直接使用 MCPServer
 class ConcurrencyController: AIMD 窗口；retry.py 函数族（classify_exit_failure/backoff_delay_for_failure）: 双流故障分类 + 分钟级退避 + 熔断置 paused
+concurrency_probe.py: probe_concurrency_limit(adapter, *, requested_cap, probe_timeout, latency_ratio, safety_factor, executor_factory, run_level_fn) — 阶梯并发上限探测（1→2→4→…≤cap，直调 `_execute_once` 不递增熔断计数器；认证/限流/超时=受限信号，格式错误=成功信号；中位延迟 > 基线×latency_ratio 判饱和）；返回 {ceiling, effective=clamp(floor(ceiling×safety_factor)), stop_reason, levels, probed_at}；`AuditService._load/_save_concurrency_probe` 以 `probes/concurrency.json` 做 mtime-TTL 缓存（`--concurrency auto` 触发，AIMD initial=effective / maximum=ceiling，回执 `concurrency_probe` 披露）
 ```
 
 机制要点：**只读与目录隔离参数是适配器构造默认值、每次调用必下发**——Claude `--print --output-format json` 之外固定 `--tools Read,Grep,Glob`、`--permission-mode dontAsk`、`--setting-sources user`；Codex 固定 `--sandbox read-only`、`--json`（启用 JSONL 事件流以提取 `usage`）与 `-C <隔离任务 cwd>`；其余（`--json-schema`/`--output-schema`、`--add-dir`、`--resume`/`exec resume`、`--model`/`-m`、`--effort`、`--max-budget-usd`、`-c`）由 `build_driver_adapter(..., add_dir=..., output_schema=..., use_json_events=...)` 按需下发（Schema 由 `AuditService.run` 经 `strip_x_keys` 剥离后传入）。适配器只做传输层剥离（围栏/散文包裹），语义修复严禁；解析/Schema 拒收时将原始载荷经 `write_validation_log` 校核后落盘 `tasks/<id>/validation.json`，可修后重交或重排（适配器支持 `resume_id` 原会话续接；`TaskQueue._record_rejection` 按 attempt 计拒收次数，`--dry-run` 不计，至多 2 轮修复，第 3 次拒收即以 `VALIDATION_REJECTED` 可重试失败结束该 attempt、释放额度并重排；`driver` 模式每次拒收即按 `max_retries` 有界失败重排）；用量按 `hosts.retry.build_usage_envelope` 的 `exact`/`estimated`/`unavailable` 阶梯诚实标注，无用量块记 `null` 不伪造（费用、上下文窗口与子 agent 统计未采集：须先扩展 `worker_result` `$defs/usage` 并在真实宿主核实字段名，见矩阵 `SDR21-012` 的 `residual_gap`）；认证类确定性错误不重试，无签名异常默认可重试。**`claim_token` 定位**：`claims` 表只存 SHA-256，`submit` 未显式传 token 时读 `claim.json` 比对——它绑定“凭证文件 ↔ 账本”，不是身份鉴权；陈旧提交由 attempt 状态、`generation` 与 in-session 租约拒收（§5.1）。失败语义：`ProbeRefusedError`（安全档不过 → 降级）、`HostAuthError`（不可重试）、`CircuitOpenError`（Run → paused）。

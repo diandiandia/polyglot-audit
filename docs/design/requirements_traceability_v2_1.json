@@ -1,1001 +1,1019 @@
 {
-  "registry_version": "1.0",
-  "baseline": {
-    "system_design": "SYSTEM_DESIGN_V2_1.md",
-    "system_requirements": "SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md",
-    "software_design": "SOFTWARE_DESIGN_V2_1.md",
-    "software_requirements": "SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md",
-    "traceability_doc": "REQUIREMENTS_TRACEABILITY_V2_1.md"
+ "registry_version": "1.0",
+ "baseline": {
+  "system_design": "SYSTEM_DESIGN_V2_1.md",
+  "system_requirements": "SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md",
+  "software_design": "SOFTWARE_DESIGN_V2_1.md",
+  "software_requirements": "SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md",
+  "traceability_doc": "REQUIREMENTS_TRACEABILITY_V2_1.md"
+ },
+ "rules": {
+  "completeness": "every SDR21-xxx (54 items) maps to at least one primary SWR21-yyy; every SWR21-yyy (25 items) traces back to at least one SDR21-xxx",
+  "no_orphans": true,
+  "bidirectional": true,
+  "layers_valid": [
+   "L1",
+   "L2",
+   "L3",
+   "L4",
+   "L5"
+  ],
+  "status_values": [
+   "IMPLEMENTED",
+   "PARTIAL",
+   "PENDING"
+  ],
+  "status_basis": "2026-11-29 six-domain code audit + same-day P0 wiring-fix batch; file:line evidence recorded in the session audit report; PARTIAL entries carry residual_gap notes"
+ },
+ "mappings": [
+  {
+   "sdr": "SDR21-001",
+   "primary_swr": [
+    "SWR21-001"
+   ],
+   "supporting_swr": [
+    "SWR21-003"
+   ],
+   "modules": [
+    "skill/schemas/",
+    "contracts.schema_validator"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
   },
-  "rules": {
-    "completeness": "every SDR21-xxx (54 items) maps to at least one primary SWR21-yyy; every SWR21-yyy (25 items) traces back to at least one SDR21-xxx",
-    "no_orphans": true,
-    "bidirectional": true,
-    "layers_valid": [
-      "L1",
-      "L2",
-      "L3",
-      "L4",
-      "L5"
-    ],
-    "status_values": [
-      "IMPLEMENTED",
-      "PARTIAL",
-      "PENDING"
-    ],
-    "status_basis": "2026-11-29 six-domain code audit + same-day P0 wiring-fix batch; file:line evidence recorded in the session audit report; PARTIAL entries carry residual_gap notes"
+  {
+   "sdr": "SDR21-002",
+   "primary_swr": [
+    "SWR21-002"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "contracts.schema_validator"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
   },
-  "mappings": [
-    {
-      "sdr": "SDR21-001",
-      "primary_swr": [
-        "SWR21-001"
-      ],
-      "supporting_swr": [
-        "SWR21-003"
-      ],
-      "modules": [
-        "skill/schemas/",
-        "contracts.schema_validator"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-002",
-      "primary_swr": [
-        "SWR21-002"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "contracts.schema_validator"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-003",
-      "primary_swr": [
-        "SWR21-003"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "skill/registry/",
-        "contracts.registry"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-004",
-      "primary_swr": [
-        "SWR21-004"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "contracts.semantic_validator",
-        "contracts.errors",
-        "contracts.types"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-005",
-      "primary_swr": [
-        "SWR21-005"
-      ],
-      "supporting_swr": [
-        "SWR21-024"
-      ],
-      "modules": [
-        "contracts.gates",
-        "contracts.dag_guard"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-006",
-      "primary_swr": [
-        "SWR21-006"
-      ],
-      "supporting_swr": [
-        "SWR21-017"
-      ],
-      "modules": [
-        "snapshot.paths",
-        "snapshot.collector"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-007",
-      "primary_swr": [
-        "SWR21-018"
-      ],
-      "supporting_swr": [
-        "SWR21-015",
-        "SWR21-001"
-      ],
-      "modules": [
-        "analysis.packets",
-        "hosts.claude_adapter",
-        "hosts.codex_adapter"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-008",
-      "primary_swr": [
-        "SWR21-023"
-      ],
-      "supporting_swr": [
-        "SWR21-012",
-        "SWR21-024"
-      ],
-      "modules": [
-        "reporting.secret_masker",
-        "ledger.task_queue",
-        "reporting.generator"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-009",
-      "primary_swr": [
-        "SWR21-014"
-      ],
-      "supporting_swr": [
-        "SWR21-017",
-        "SWR21-024"
-      ],
-      "modules": [
-        "hosts.doctor",
-        "hosts.capabilities",
-        "hosts.probes"
-      ],
-      "layers": [
-        "L1",
-        "L5"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-010",
-      "primary_swr": [
-        "SWR21-017"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "skill/SKILL.md",
-        "app.guide"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-011",
-      "primary_swr": [
-        "SWR21-017"
-      ],
-      "supporting_swr": [
-        "SWR21-012"
-      ],
-      "modules": [
-        "skill/scripts/audit.py",
-        "app.service"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-012",
-      "primary_swr": [
-        "SWR21-015"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "hosts.claude_adapter",
-        "hosts.codex_adapter",
-        "hosts.concurrency"
-      ],
-      "layers": [
-        "L1",
-        "L2",
-        "L5"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "费用/上下文窗口/子 agent 统计未采集（SDR 文本已标为后续扩展，P2，保留）：采集须先扩展权威契约 worker_result.schema `$defs/usage`（additionalProperties:false），并经真宿主核对字段名（Claude total_cost_usd/modelUsage；Codex 无费用字段），不臆造数据"
-    },
-    {
-      "sdr": "SDR21-013",
-      "primary_swr": [
-        "SWR21-015"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "hosts.retry",
-        "ledger.task_queue",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-014",
-      "primary_swr": [
-        "SWR21-016"
-      ],
-      "supporting_swr": [
-        "SWR21-012"
-      ],
-      "modules": [
-        "hosts.session_adapter",
-        "ledger.task_queue"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "同 UID/stdio MCP 越权互读为已披露设计边界（doctor `mcp_os_sandbox`），应用层不可消除，依赖宿主/OS 沙箱"
-    },
-    {
-      "sdr": "SDR21-015",
-      "primary_swr": [
-        "SWR21-016"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "hosts.mcp_adapter",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-016",
-      "primary_swr": [
-        "SWR21-010"
-      ],
-      "supporting_swr": [
-        "SWR21-012"
-      ],
-      "modules": [
-        "ledger.db",
-        "ledger.event_store",
-        "skill/registry/events.json"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-017",
-      "primary_swr": [
-        "SWR21-012"
-      ],
-      "supporting_swr": [
-        "SWR21-013",
-        "SWR21-024"
-      ],
-      "modules": [
-        "ledger.task_queue",
-        "ledger.artifacts",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-018",
-      "primary_swr": [
-        "SWR21-011"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "ledger.locks"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-019",
-      "primary_swr": [
-        "SWR21-013"
-      ],
-      "supporting_swr": [
-        "SWR21-012"
-      ],
-      "modules": [
-        "ledger.budget",
-        "ledger.task_queue",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-020",
-      "primary_swr": [
-        "SWR21-013"
-      ],
-      "supporting_swr": [
-        "SWR21-010",
-        "SWR21-017"
-      ],
-      "modules": [
-        "ledger.event_store",
-        "ledger.artifacts",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-021",
-      "primary_swr": [
-        "SWR21-007"
-      ],
-      "supporting_swr": [
-        "SWR21-006",
-        "SWR21-009"
-      ],
-      "modules": [
-        "snapshot.collector",
-        "snapshot.manifest",
-        "inventory.reconcile"
-      ],
-      "layers": [
-        "L1",
-        "L2",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-022",
-      "primary_swr": [
-        "SWR21-008"
-      ],
-      "supporting_swr": [
-        "SWR21-014"
-      ],
-      "modules": [
-        "inventory.signals",
-        "hosts.probes"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-023",
-      "primary_swr": [
-        "SWR21-009"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "inventory.languages",
-        "inventory.signals"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-024",
-      "primary_swr": [
-        "SWR21-009"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "inventory.slicer"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-025",
-      "primary_swr": [
-        "SWR21-018"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.guards",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-026",
-      "primary_swr": [
-        "SWR21-018"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.packets",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-027",
-      "primary_swr": [
-        "SWR21-018"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.hunter",
-        "analysis.triage"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-028",
-      "primary_swr": [
-        "SWR21-019"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.connector",
-        "analysis.dedup",
-        "app.service"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-029",
-      "primary_swr": [
-        "SWR21-020"
-      ],
-      "supporting_swr": [
-        "SWR21-018"
-      ],
-      "modules": [
-        "analysis.verifier",
-        "analysis.packets",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "in-session 模式下 `heterogeneous` 仍只是路由指示，宿主是否真换模型不可检测（已披露）；driver 模式单适配器同模型已以 `second_opinion_same_driver_model` 缺口显式记录"
-    },
-    {
-      "sdr": "SDR21-030",
-      "primary_swr": [
-        "SWR21-020"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.rating",
-        "contracts.semantic_validator"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-031",
-      "primary_swr": [
-        "SWR21-021"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "analysis.prover"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "注入 `executor` 路径（嵌入方自带沙箱）为嵌入方自证、不实测；`command` 路径已 OS 级自探针实测，但其正向通过需具备 user/net namespace 的宿主（本机容器禁用 namespace，对应用例按能力跳过）；CLI 不传沙箱配置，S4 经 CLI 恒 fail-closed"
-    },
-    {
-      "sdr": "SDR21-032",
-      "primary_swr": [
-        "SWR21-022"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "knowledge.catalog"
-      ],
-      "layers": [
-        "L1",
-        "L4"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-033",
-      "primary_swr": [
-        "SWR21-022"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "knowledge.admission"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-034",
-      "primary_swr": [
-        "SWR21-022"
-      ],
-      "supporting_swr": [
-        "SWR21-024"
-      ],
-      "modules": [
-        "knowledge.admission",
-        "app.s6_metrics",
-        "skill/references/lessons-template.md"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-035",
-      "primary_swr": [
-        "SWR21-023"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "reporting.coverage"
-      ],
-      "layers": [
-        "L1",
-        "L4"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-036",
-      "primary_swr": [
-        "SWR21-024"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "reporting.generator",
-        "reporting.consolidate",
-        "app.s6_metrics",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-037",
-      "primary_swr": [
-        "SWR21-023"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "reporting.secret_masker"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-038",
-      "primary_swr": [
-        "SWR21-024"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "reporting.self_review",
-        "reporting.cost"
-      ],
-      "layers": [
-        "L1",
-        "L4"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-039",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "tests/contracts",
-        "tests/ledger",
-        "tests/cli",
-        "tests/swr"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "L1 套件全绿，但 V2.1 基线的统一出证（docs/evidence）未按 2.1.0 重新生成"
-    },
-    {
-      "sdr": "SDR21-040",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "tests/fault_injection"
-      ],
-      "layers": [
-        "L2"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "崩溃注入场景存在但 V2.1 统一出证未发生"
-    },
-    {
-      "sdr": "SDR21-041",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "tests/security",
-        "tests/hosts/test_probes.py"
-      ],
-      "layers": [
-        "L3"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "探测诱导金丝雀夹具在位，V2.1 统一出证未发生"
-    },
-    {
-      "sdr": "SDR21-042",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "tests/holdout",
-        "tests/model_eval",
-        "tests/hosts"
-      ],
-      "layers": [
-        "L4",
-        "L5"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "留出评测与双宿主矩阵需真实凭据/大型目标，外部条件未满足前保持 unknown"
-    },
-    {
-      "sdr": "SDR21-043",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "app.release",
-        "tools/generate_release_evidence.py"
-      ],
-      "layers": [
-        "L1",
-        "L2",
-        "L3",
-        "L4",
-        "L5"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "release.py unknown fail-closed 在位；V2.1 证据汇总待 M4 统一出证"
-    },
-    {
-      "sdr": "SDR21-044",
-      "primary_swr": [
-        "SWR21-006"
-      ],
-      "supporting_swr": [
-        "SWR21-010"
-      ],
-      "modules": [
-        "snapshot.collector",
-        "snapshot.manifest",
-        "ledger.db"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-045",
-      "primary_swr": [
-        "SWR21-016"
-      ],
-      "supporting_swr": [
-        "SWR21-017"
-      ],
-      "modules": [
-        "hosts",
-        "app.service"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-046",
-      "primary_swr": [
-        "SWR21-009"
-      ],
-      "supporting_swr": [
-        "SWR21-014"
-      ],
-      "modules": [
-        "inventory.slicer",
-        "inventory.languages",
-        "hosts.probes"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-047",
-      "primary_swr": [
-        "SWR21-017"
-      ],
-      "supporting_swr": [
-        "SWR21-014"
-      ],
-      "modules": [
-        "app.service",
-        "hosts.doctor"
-      ],
-      "layers": [
-        "L1",
-        "L5"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "doctor 隔离探针为单向（观测越界仅可判 mitigated/unknown，永远产出不了 enforced），探针不可豁免安全确认为设计裁决；豁免所需对宿主执行上下文的正向实测矩阵（同 S4 自探针思路）已按已披露设计边界实现（豁免矩阵为后续扩展，不影响本条 IMPLEMENTED 判定）"
-    },
-    {
-      "sdr": "SDR21-048",
-      "primary_swr": [
-        "SWR21-020"
-      ],
-      "supporting_swr": [
-        "SWR21-013"
-      ],
-      "modules": [
-        "analysis.verifier",
-        "ledger.budget"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "driver 模式下 heterogeneous 实为同模型（记 second_opinion_same_driver_model 缺口披露）；in-session 模式无法检测宿主是否真换了模型（已披露设计边界，`reverse_challenge` 策略与 `reverse_challenge_reviewed` resolution 已实现）"
-    },
-    {
-      "sdr": "SDR21-049",
-      "primary_swr": [
-        "SWR21-021"
-      ],
-      "supporting_swr": [
-        "SWR21-013"
-      ],
-      "modules": [
-        "analysis.prover",
-        "ledger.budget"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-050",
-      "primary_swr": [
-        "SWR21-013"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "ledger.budget"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-051",
-      "primary_swr": [
-        "SWR21-021"
-      ],
-      "supporting_swr": [
-        "SWR21-014"
-      ],
-      "modules": [
-        "analysis.prover",
-        "hosts.doctor"
-      ],
-      "layers": [
-        "L1",
-        "L3"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "CLI 不下发 S4 沙箱配置（CLI 下 S4 恒 fail-closed s4_sandbox_unavailable）；嵌入方注入执行器路径为嵌入方自证（os_probe.mode=executor_attested）；实测正向路径需宿主支持用户/网络命名空间（P1/P2）"
-    },
-    {
-      "sdr": "SDR21-052",
-      "primary_swr": [
-        "SWR21-012"
-      ],
-      "supporting_swr": [
-        "SWR21-016"
-      ],
-      "modules": [
-        "ledger.task_queue",
-        "hosts"
-      ],
-      "layers": [
-        "L1",
-        "L2"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": "claim_token 非身份鉴权因子；同 UID 子 Agent 可互读凭证（doctor 以 mcp_os_sandbox 披露，隔离需宿主或 OS 级子 Agent 沙箱）"
-    },
-    {
-      "sdr": "SDR21-053",
-      "primary_swr": [
-        "SWR21-009"
-      ],
-      "supporting_swr": [],
-      "modules": [
-        "inventory.slicer"
-      ],
-      "layers": [
-        "L1"
-      ],
-      "status": "IMPLEMENTED",
-      "residual_gap": ""
-    },
-    {
-      "sdr": "SDR21-054",
-      "primary_swr": [
-        "SWR21-025"
-      ],
-      "supporting_swr": [
-        "SWR21-015"
-      ],
-      "modules": [
-        "hosts",
-        "tools.generate_release_evidence"
-      ],
-      "layers": [
-        "L5"
-      ],
-      "status": "PARTIAL",
-      "residual_gap": "Codex 0.167.0 真实宿主无头探针 90s 超时未稳定通过，headless_cli 等能力保持 unknown；需在可用宿主上重跑双宿主矩阵（P1）"
-    }
-  ]
+  {
+   "sdr": "SDR21-003",
+   "primary_swr": [
+    "SWR21-003"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "skill/registry/",
+    "contracts.registry"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-004",
+   "primary_swr": [
+    "SWR21-004"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "contracts.semantic_validator",
+    "contracts.errors",
+    "contracts.types"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-005",
+   "primary_swr": [
+    "SWR21-005"
+   ],
+   "supporting_swr": [
+    "SWR21-024"
+   ],
+   "modules": [
+    "contracts.gates",
+    "contracts.dag_guard"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-006",
+   "primary_swr": [
+    "SWR21-006"
+   ],
+   "supporting_swr": [
+    "SWR21-017"
+   ],
+   "modules": [
+    "snapshot.paths",
+    "snapshot.collector"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-007",
+   "primary_swr": [
+    "SWR21-018"
+   ],
+   "supporting_swr": [
+    "SWR21-015",
+    "SWR21-001"
+   ],
+   "modules": [
+    "analysis.packets",
+    "hosts.claude_adapter",
+    "hosts.codex_adapter"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-008",
+   "primary_swr": [
+    "SWR21-023"
+   ],
+   "supporting_swr": [
+    "SWR21-012",
+    "SWR21-024"
+   ],
+   "modules": [
+    "reporting.secret_masker",
+    "ledger.task_queue",
+    "reporting.generator"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-009",
+   "primary_swr": [
+    "SWR21-014"
+   ],
+   "supporting_swr": [
+    "SWR21-017",
+    "SWR21-024"
+   ],
+   "modules": [
+    "hosts.doctor",
+    "hosts.capabilities",
+    "hosts.probes"
+   ],
+   "layers": [
+    "L1",
+    "L5"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-010",
+   "primary_swr": [
+    "SWR21-017"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "skill/SKILL.md",
+    "app.guide"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-011",
+   "primary_swr": [
+    "SWR21-017"
+   ],
+   "supporting_swr": [
+    "SWR21-012"
+   ],
+   "modules": [
+    "skill/scripts/audit.py",
+    "app.service"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-012",
+   "primary_swr": [
+    "SWR21-015"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "hosts.claude_adapter",
+    "hosts.codex_adapter",
+    "hosts.concurrency"
+   ],
+   "layers": [
+    "L1",
+    "L2",
+    "L5"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "费用/上下文窗口/子 agent 统计未采集（SDR 文本已标为后续扩展，P2，保留）：采集须先扩展权威契约 worker_result.schema `$defs/usage`（additionalProperties:false），并经真宿主核对字段名（Claude total_cost_usd/modelUsage；Codex 无费用字段），不臆造数据"
+  },
+  {
+   "sdr": "SDR21-013",
+   "primary_swr": [
+    "SWR21-015"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "hosts.retry",
+    "ledger.task_queue",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-014",
+   "primary_swr": [
+    "SWR21-016"
+   ],
+   "supporting_swr": [
+    "SWR21-012"
+   ],
+   "modules": [
+    "hosts.session_adapter",
+    "ledger.task_queue"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "同 UID/stdio MCP 越权互读为已披露设计边界（doctor `mcp_os_sandbox`），应用层不可消除，依赖宿主/OS 沙箱"
+  },
+  {
+   "sdr": "SDR21-015",
+   "primary_swr": [
+    "SWR21-016"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "hosts.mcp_adapter",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-016",
+   "primary_swr": [
+    "SWR21-010"
+   ],
+   "supporting_swr": [
+    "SWR21-012"
+   ],
+   "modules": [
+    "ledger.db",
+    "ledger.event_store",
+    "skill/registry/events.json"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-017",
+   "primary_swr": [
+    "SWR21-012"
+   ],
+   "supporting_swr": [
+    "SWR21-013",
+    "SWR21-024"
+   ],
+   "modules": [
+    "ledger.task_queue",
+    "ledger.artifacts",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-018",
+   "primary_swr": [
+    "SWR21-011"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "ledger.locks"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-019",
+   "primary_swr": [
+    "SWR21-013"
+   ],
+   "supporting_swr": [
+    "SWR21-012"
+   ],
+   "modules": [
+    "ledger.budget",
+    "ledger.task_queue",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-020",
+   "primary_swr": [
+    "SWR21-013"
+   ],
+   "supporting_swr": [
+    "SWR21-010",
+    "SWR21-017"
+   ],
+   "modules": [
+    "ledger.event_store",
+    "ledger.artifacts",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-021",
+   "primary_swr": [
+    "SWR21-007"
+   ],
+   "supporting_swr": [
+    "SWR21-006",
+    "SWR21-009"
+   ],
+   "modules": [
+    "snapshot.collector",
+    "snapshot.manifest",
+    "inventory.reconcile"
+   ],
+   "layers": [
+    "L1",
+    "L2",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-022",
+   "primary_swr": [
+    "SWR21-008"
+   ],
+   "supporting_swr": [
+    "SWR21-014"
+   ],
+   "modules": [
+    "inventory.signals",
+    "hosts.probes"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-023",
+   "primary_swr": [
+    "SWR21-009"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "inventory.languages",
+    "inventory.signals"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-024",
+   "primary_swr": [
+    "SWR21-009"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "inventory.slicer"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-025",
+   "primary_swr": [
+    "SWR21-018"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.guards",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-026",
+   "primary_swr": [
+    "SWR21-018"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.packets",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-027",
+   "primary_swr": [
+    "SWR21-018"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.hunter",
+    "analysis.triage"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-028",
+   "primary_swr": [
+    "SWR21-019"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.connector",
+    "analysis.dedup",
+    "app.service"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-029",
+   "primary_swr": [
+    "SWR21-020"
+   ],
+   "supporting_swr": [
+    "SWR21-018"
+   ],
+   "modules": [
+    "analysis.verifier",
+    "analysis.packets",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "in-session 模式下 `heterogeneous` 仍只是路由指示，宿主是否真换模型不可检测（已披露）；driver 模式单适配器同模型已以 `second_opinion_same_driver_model` 缺口显式记录"
+  },
+  {
+   "sdr": "SDR21-030",
+   "primary_swr": [
+    "SWR21-020"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.rating",
+    "contracts.semantic_validator"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-031",
+   "primary_swr": [
+    "SWR21-021"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "analysis.prover"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "注入 `executor` 路径（嵌入方自带沙箱）为嵌入方自证、不实测；`command` 路径已 OS 级自探针实测，但其正向通过需具备 user/net namespace 的宿主（本机容器禁用 namespace，对应用例按能力跳过）；CLI 不传沙箱配置，S4 经 CLI 恒 fail-closed"
+  },
+  {
+   "sdr": "SDR21-032",
+   "primary_swr": [
+    "SWR21-022"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "knowledge.catalog"
+   ],
+   "layers": [
+    "L1",
+    "L4"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-033",
+   "primary_swr": [
+    "SWR21-022"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "knowledge.admission"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-034",
+   "primary_swr": [
+    "SWR21-022"
+   ],
+   "supporting_swr": [
+    "SWR21-024"
+   ],
+   "modules": [
+    "knowledge.admission",
+    "app.s6_metrics",
+    "skill/references/lessons-template.md"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-035",
+   "primary_swr": [
+    "SWR21-023"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "reporting.coverage"
+   ],
+   "layers": [
+    "L1",
+    "L4"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-036",
+   "primary_swr": [
+    "SWR21-024"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "reporting.generator",
+    "reporting.consolidate",
+    "app.s6_metrics",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-037",
+   "primary_swr": [
+    "SWR21-023"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "reporting.secret_masker"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-038",
+   "primary_swr": [
+    "SWR21-024"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "reporting.self_review",
+    "reporting.cost"
+   ],
+   "layers": [
+    "L1",
+    "L4"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-039",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "tests/contracts",
+    "tests/ledger",
+    "tests/cli",
+    "tests/swr"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "L1 套件全绿，但 V2.1 基线的统一出证（docs/evidence）未按 2.1.0 重新生成"
+  },
+  {
+   "sdr": "SDR21-040",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "tests/fault_injection"
+   ],
+   "layers": [
+    "L2"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "崩溃注入场景存在但 V2.1 统一出证未发生"
+  },
+  {
+   "sdr": "SDR21-041",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "tests/security",
+    "tests/hosts/test_probes.py"
+   ],
+   "layers": [
+    "L3"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "探测诱导金丝雀夹具在位，V2.1 统一出证未发生"
+  },
+  {
+   "sdr": "SDR21-042",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "tests/holdout",
+    "tests/model_eval",
+    "tests/hosts"
+   ],
+   "layers": [
+    "L4",
+    "L5"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "留出评测与双宿主矩阵需真实凭据/大型目标，外部条件未满足前保持 unknown"
+  },
+  {
+   "sdr": "SDR21-043",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "app.release",
+    "tools/generate_release_evidence.py"
+   ],
+   "layers": [
+    "L1",
+    "L2",
+    "L3",
+    "L4",
+    "L5"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "release.py unknown fail-closed 在位；V2.1 证据汇总待 M4 统一出证"
+  },
+  {
+   "sdr": "SDR21-044",
+   "primary_swr": [
+    "SWR21-006"
+   ],
+   "supporting_swr": [
+    "SWR21-010"
+   ],
+   "modules": [
+    "snapshot.collector",
+    "snapshot.manifest",
+    "ledger.db"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-045",
+   "primary_swr": [
+    "SWR21-016"
+   ],
+   "supporting_swr": [
+    "SWR21-017"
+   ],
+   "modules": [
+    "hosts",
+    "app.service"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-046",
+   "primary_swr": [
+    "SWR21-009"
+   ],
+   "supporting_swr": [
+    "SWR21-014"
+   ],
+   "modules": [
+    "inventory.slicer",
+    "inventory.languages",
+    "hosts.probes"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-047",
+   "primary_swr": [
+    "SWR21-017"
+   ],
+   "supporting_swr": [
+    "SWR21-014"
+   ],
+   "modules": [
+    "app.service",
+    "hosts.doctor"
+   ],
+   "layers": [
+    "L1",
+    "L5"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "doctor 隔离探针为单向（观测越界仅可判 mitigated/unknown，永远产出不了 enforced），探针不可豁免安全确认为设计裁决；豁免所需对宿主执行上下文的正向实测矩阵（同 S4 自探针思路）已按已披露设计边界实现（豁免矩阵为后续扩展，不影响本条 IMPLEMENTED 判定）"
+  },
+  {
+   "sdr": "SDR21-048",
+   "primary_swr": [
+    "SWR21-020"
+   ],
+   "supporting_swr": [
+    "SWR21-013"
+   ],
+   "modules": [
+    "analysis.verifier",
+    "ledger.budget"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "driver 模式下 heterogeneous 实为同模型（记 second_opinion_same_driver_model 缺口披露）；in-session 模式无法检测宿主是否真换了模型（已披露设计边界，`reverse_challenge` 策略与 `reverse_challenge_reviewed` resolution 已实现）"
+  },
+  {
+   "sdr": "SDR21-049",
+   "primary_swr": [
+    "SWR21-021"
+   ],
+   "supporting_swr": [
+    "SWR21-013"
+   ],
+   "modules": [
+    "analysis.prover",
+    "ledger.budget"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-050",
+   "primary_swr": [
+    "SWR21-013"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "ledger.budget"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-051",
+   "primary_swr": [
+    "SWR21-021"
+   ],
+   "supporting_swr": [
+    "SWR21-014"
+   ],
+   "modules": [
+    "analysis.prover",
+    "hosts.doctor"
+   ],
+   "layers": [
+    "L1",
+    "L3"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "CLI 不下发 S4 沙箱配置（CLI 下 S4 恒 fail-closed s4_sandbox_unavailable）；嵌入方注入执行器路径为嵌入方自证（os_probe.mode=executor_attested）；实测正向路径需宿主支持用户/网络命名空间（P1/P2）"
+  },
+  {
+   "sdr": "SDR21-052",
+   "primary_swr": [
+    "SWR21-012"
+   ],
+   "supporting_swr": [
+    "SWR21-016"
+   ],
+   "modules": [
+    "ledger.task_queue",
+    "hosts"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": "claim_token 非身份鉴权因子；同 UID 子 Agent 可互读凭证（doctor 以 mcp_os_sandbox 披露，隔离需宿主或 OS 级子 Agent 沙箱）"
+  },
+  {
+   "sdr": "SDR21-053",
+   "primary_swr": [
+    "SWR21-009"
+   ],
+   "supporting_swr": [],
+   "modules": [
+    "inventory.slicer"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-054",
+   "primary_swr": [
+    "SWR21-025"
+   ],
+   "supporting_swr": [
+    "SWR21-015"
+   ],
+   "modules": [
+    "hosts",
+    "tools.generate_release_evidence"
+   ],
+   "layers": [
+    "L5"
+   ],
+   "status": "PARTIAL",
+   "residual_gap": "Codex 0.167.0 真实宿主无头探针 90s 超时未稳定通过，headless_cli 等能力保持 unknown；需在可用宿主上重跑双宿主矩阵（P1）"
+  },
+  {
+   "sdr": "SDR21-055",
+   "primary_swr": [
+    "SWR21-026"
+   ],
+   "supporting_swr": [
+    "SWR21-015"
+   ],
+   "modules": [
+    "hosts",
+    "app.service"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
+  }
+ ]
 }

@@ -165,6 +165,7 @@ from auditkit.contracts.semantic_validator import (
 from auditkit.hosts.capabilities import Capability
 from auditkit.hosts.driver_protocol import DriverAdapter, build_driver_adapter
 from auditkit.hosts.concurrency import ConcurrencyController
+from auditkit.hosts.concurrency_probe import probe_concurrency_limit
 from auditkit.hosts.doctor import Doctor
 from auditkit.hosts.errors import TerminationUncertainError
 from auditkit.hosts.mcp_adapter import MCPMethodNotFoundError, MCPServer
@@ -4606,6 +4607,56 @@ class AuditService:
                 return max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
         return 16000
 
+    PROBE_CACHE_TTL_SECONDS = 3600
+
+    @staticmethod
+    def _parse_concurrency(value: Any) -> Any:
+        """Parse `--concurrency`: a positive int (or digit string) or the literal 'auto'."""
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value < 1:
+                raise InvalidInputError(f"--concurrency must be >= 1, got {value}")
+            return value
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text == "auto":
+                return "auto"
+            try:
+                n = int(text)
+            except ValueError:
+                raise InvalidInputError(
+                    f"--concurrency must be an integer or 'auto', got {value!r}"
+                ) from None
+            if n < 1:
+                raise InvalidInputError(f"--concurrency must be >= 1, got {n}")
+            return n
+        raise InvalidInputError(f"--concurrency must be an integer or 'auto', got {value!r}")
+
+    @staticmethod
+    def _load_concurrency_probe(run_path: Path, ttl_seconds: int = PROBE_CACHE_TTL_SECONDS) -> Optional[Dict[str, Any]]:
+        """Fresh (mtime-based) probe summary from probes/concurrency.json, else None.
+
+        Resume cycles reuse the probed ceiling instead of re-spending probe
+        calls; stale or corrupt caches are ignored and re-probed (`sf-010`).
+        """
+        path = Path(run_path) / "probes" / "concurrency.json"
+        try:
+            age = time.time() - path.stat().st_mtime
+            if age > ttl_seconds:
+                return None
+            obj = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(obj, dict) and obj.get("ceiling") is not None:
+            return obj
+        return None
+
+    @staticmethod
+    def _save_concurrency_probe(run_path: Path, summary: Dict[str, Any]) -> None:
+        (Path(run_path) / "probes").mkdir(parents=True, exist_ok=True)
+        (Path(run_path) / "probes" / "concurrency.json").write_text(
+            json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False)
+        )
+
     @staticmethod
     def _derive_task_timeout(cfg: Any) -> int:
         """Derive the per-task time budget from the packet budget (`RUN-LESSONS sf-003`).
@@ -4659,7 +4710,7 @@ class AuditService:
         *,
         run_id: Optional[str] = None,
         host: str = "session",
-        concurrency: int = 1,
+        concurrency: int | str = 1,
         task_timeout: Optional[int] = None,
         max_tasks: Optional[int] = None,
         max_verify_tasks: Optional[int] = None,
@@ -4667,6 +4718,7 @@ class AuditService:
         s4_sandbox_cfg: Optional[Dict[str, Any]] = None,
         driver_adapter: Optional[DriverAdapter] = None,
         execute_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        probe_fn: Optional[Callable[[Any], Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Activate run and execute driver dispatch (`claude`/`codex`) or return `session` next/submit instructions.
 
@@ -4677,7 +4729,21 @@ class AuditService:
         run_path = Path(run_dir)
         self._require_events_db(run_path)
 
+        # `--concurrency N` (int) or `--concurrency auto` (`RUN-LESSONS sf-010`):
+        # auto probes the host's sustainable parallel-dispatch level with trivial
+        # prompts before the dispatch loop, seeding AIMD with a proven ceiling
+        # instead of discovering rate limits through full worker dispatches.
+        concurrency = self._parse_concurrency(concurrency)
+        auto_probe = concurrency == "auto"
+        if auto_probe:
+            concurrency = 1  # placeholder; the probe result seeds the controller
+
         if host == "session":
+            if auto_probe:
+                raise InvalidInputError(
+                    "--concurrency auto requires a headless driver host (claude/codex); "
+                    "session mode only activates the in-session next/submit loop"
+                )
             if enable_s4:
                 raise InvalidInputError(
                     "--enable-s4 requires a headless driver host (claude/codex); session mode only activates the in-session next/submit loop"
@@ -4758,6 +4824,34 @@ class AuditService:
                 reclaimed_orphans = TaskQueue(conn).reclaim_driver_orphans(eff_run_id)
 
             controller = ConcurrencyController(initial=concurrency)
+            concurrency_probe_summary: Optional[Dict[str, Any]] = None
+            if auto_probe:
+                if probe_fn is None:
+                    if driver_adapter is None:
+                        raise InvalidInputError(
+                            "--concurrency auto requires a driver host adapter (claude/codex); "
+                            "injection tests may pass probe_fn instead"
+                        )
+                    probe_fn = probe_concurrency_limit
+                concurrency_probe_summary = self._load_concurrency_probe(run_path)
+                if concurrency_probe_summary is None:
+                    try:
+                        probe_cfg = json.loads((run_path / "config.json").read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        probe_cfg = {}
+                    cap_raw = probe_cfg.get("concurrency_probe_max", 8)
+                    try:
+                        probe_cap = max(1, int(cap_raw))
+                    except (TypeError, ValueError):
+                        probe_cap = 8
+                    concurrency_probe_summary = probe_fn(driver_adapter, requested_cap=probe_cap)
+                    self._save_concurrency_probe(run_path, concurrency_probe_summary)
+                probe_ceiling = max(1, int(concurrency_probe_summary.get("ceiling") or 1))
+                probe_effective = max(1, int(concurrency_probe_summary.get("effective") or 1))
+                # AIMD keeps adapting, but only within the proven ceiling.
+                controller = ConcurrencyController(
+                    initial=probe_effective, maximum=max(probe_effective, probe_ceiling)
+                )
             eff_exec = execute_fn or self._make_driver_execute_fn(run_path, driver_adapter)
             summary = self.run_dispatch_loop(
                 eff_run_id,
@@ -4796,6 +4890,7 @@ class AuditService:
                 "s4_results": s4_results,
                 "concurrency": controller.current,
                 "task_timeout_effective": int(task_timeout) if task_timeout else None,
+                "concurrency_probe": concurrency_probe_summary,
                 "queued_tasks": queued,
                 "reclaimed_driver_orphans": len(reclaimed_orphans),
                 "dispatch": summary,

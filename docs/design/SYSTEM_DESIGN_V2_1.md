@@ -284,6 +284,7 @@ flowchart TB
 
 2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`。`submit` / `in-session` 模式下每个 attempt 至多允许 2 轮原会话修复，第 3 次拒收即判该 attempt 可重试失败、释放额度并重排任务；`driver` 模式下每次校验拒收直接按 `max_retries` 计次释放额度并重排新 attempt，可选通过 `--resume <session>` 做适配器续接）。
 3. **双流故障分类与温和熔断**：联合解析 `stderr` ∪ `stdout`（认证失败等不可重试，无明确诊断签名的异常退出默认可重试以防误隔离）；限流采取分钟级退避日程并钳制指数上界。触发连续失败熔断时，**调度器将 Run 安全置为 `paused` 并将触达任务重排回队列，绝不级联批量隔离**。
+4. **并发上限探测（〔实现细化〕2026-12-09，SDR21-055/SWR21-026）**：`run --concurrency auto` 在派发循环启动前用**廉价探测 prompt**（直调适配器 `_execute_once`，不递增熔断计数器）做阶梯并发探测——认证/限流/超时为受限信号，输出格式错误视为宿主已受理（成功）；各级中位延迟超过基线 ×比率判饱和。探测天花板 ×安全系数为 AIMD 初值，天花板为 `ConcurrencyController.maximum`（AIMD 只在已证实的上限内自适应）；结果落 `probes/concurrency.json`（mtime TTL 内的 resume 免重探）并在 run 回执 `concurrency_probe` 披露。探测消耗的调用量为 O(log cap) 级廉价调用，替代以完整 worker 任务撞限流的高代价发现路径。
 
 #### 五、 标准 API 面与机制契约注册表
 

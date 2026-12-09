@@ -7,7 +7,7 @@
     "test_traceability_doc": "SWR_STR_TRACEABILITY_V2_1.md"
   },
   "rules": {
-    "completeness": "every SWR21-xxx (25 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
+    "completeness": "every SWR21-xxx (26 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
     "no_orphans": true,
     "bidirectional": true,
     "layers_valid": [
@@ -2062,6 +2062,21 @@
       "clause": "salvage 中途崩溃滞留 salvaging 后 resume --salvage 经 salvaging→salvaging 幂等自环重入重放，仍标 salvaged_from_corrupt；salvage_run 对活跃态仍拒绝",
       "evidence": [
         "tests/ledger/test_event_replay.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-128",
+      "source_swr": [
+        "SWR21-026"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "run --concurrency auto 派发前经 probe_concurrency_limit 阶梯探测：认证/限流/超时为受限信号、格式错误为成功信号、中位延迟超基线×比率判饱和；AIMD initial=floor(ceiling×safety_factor)、maximum=ceiling；探测直调 _execute_once 不递增熔断计数器；probes/concurrency.json mtime-TTL 缓存命中免重探并在回执 concurrency_probe 披露",
+      "evidence": [
+        "tests/hosts/test_concurrency_probe.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

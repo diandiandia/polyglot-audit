@@ -59,7 +59,7 @@ flowchart LR
 
 ---
 
-## 2. 系统开发需求规范清单（`SDR21-001` ～ `SDR21-054`）
+## 2. 系统开发需求规范清单（`SDR21-001` ～ `SDR21-055`）
 
 ### 域 A · 契约、Schema、注册表与门禁框架（`CON`）
 
@@ -159,6 +159,7 @@ flowchart LR
 | **`SDR21-052`** | [§4.4/6](SYSTEM_DESIGN_V2_1.md) | `M2` / `SDR21-017` | `claim_token` 机制：绑定 `claim.json` 与账本摘要，迟到提交由 attempt 状态/`generation`/租约拒收（`StaleAttemptError`）；**如实定位其边界——非身份鉴权因子**，同 UID 子 Agent 互读凭证的风险由 `doctor` 以 `mcp_os_sandbox` 披露，隔离需宿主或 OS 级子 Agent 沙箱。 | 携带过期 `attempt_id`/旧 `generation`/错误 token 的提交被拒且不落账；`doctor` 输出含 `mcp_os_sandbox` 非沙箱披露。 |
 | **`SDR21-053`** | [§4.4/7](SYSTEM_DESIGN_V2_1.md) | `M1` / `SDR21-023` | ≥20k 粒度下限机制：Hunt 合包与 `T3` 分诊包按下限合并并做尾包重平衡；连接簇按下限聚簇、尾部残余并入 Sink Verify 附件；**计划范围本身不足 20k 时如实保留低于下限的单元并在 `risk_factors` 留痕**，禁止静默丢弃或虚报合包。 | 小仓库计划输出单元带 `risk_factors` 留痕；大仓合包/重平衡后所有派发包 ≥ 下限或带显式留痕；无静默丢单元路径。 |
 | **`SDR21-054`** | [§4.4/8](SYSTEM_DESIGN_V2_1.md) | `M4` / `SDR21-039` | 双 CLI 真实端到端披露：按明确版本号实测 Claude Code 与 Codex CLI 的 `driver`/`in-session` 认证、结构化输出、隔离开关与用量采集；**无真实宿主实测的能力一律保持 `unknown`**，禁止以 mock 通过计入真实矩阵；Codex 当前无头探针未稳定通过，其能力矩阵保持 `unknown` 并在卷宗披露。 | Codex 能力矩阵在无稳定探针时输出 `unknown` 且 `doctor` 不误标 `enforced`；证据汇总工具对 `unknown` 必需能力阻断对应支持宣称。 |
+| **`SDR21-055`** | [§3.2 四/3](SYSTEM_DESIGN_V2_1.md) | `M1` / `SDR21-013` | 并发上限探测：`run --concurrency auto` 在派发循环前用廉价探测 prompt 做阶梯并发探测（直调适配器 `_execute_once` 不递增熔断计数器；认证/限流/超时=受限信号，格式错误=成功信号；延迟饱和判停）；AIMD 初值=天花板×安全系数、maximum=天花板；结果缓存 `probes/concurrency.json`（mtime TTL）并回执披露。 | 探测阶梯按设计升级并在首个受限级停止；`--concurrency auto` 派发的 AIMD 初值/上限与探测结果一致；缓存 TTL 内 resume 不重探；探测失败不污染熔断计数器。 |
 
 ---
 

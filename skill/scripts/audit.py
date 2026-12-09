@@ -317,7 +317,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run = subparsers.add_parser("run", help="Activate run and execute headless driver loop or in-session guidance")
     p_run.add_argument("--run-dir", required=True, help="Run directory")
     p_run.add_argument("--host", choices=["claude", "codex", "session"], default="session")
-    p_run.add_argument("--concurrency", type=int, default=1)
+    p_run.add_argument(
+        "--concurrency",
+        default="1",
+        help="Worker dispatch concurrency: an integer N, or 'auto' to probe the host's sustainable parallel level first (RUN-LESSONS sf-010)",
+    )
     p_run.add_argument("--task-timeout", type=int, default=None)
     p_run.add_argument("--max-tasks", type=int, default=None)
     p_run.add_argument("--max-verify-tasks", type=int, default=None)
