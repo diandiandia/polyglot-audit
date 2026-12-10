@@ -319,6 +319,12 @@ class TestV21CLILifecycleAndFeatures(unittest.TestCase):
         # B1 top-up carries the verify sync (default verify_ratio 1.0 -> ceil(2*1.0)=2),
         # plus the explicit bucket_2_verify=3 (SD §3.4 三/2 budget_adjusted top_up_verify_sync).
         self.assertEqual(limits_after["bucket_2_verify"], limits_before["bucket_2_verify"] + 3 + 2)
+        # Per-bucket receipts disclose the coupling formula (sf-005 / STR21-135):
+        # the B1 pair carries the ceil rule, the plain B2 pair does not.
+        receipts = multi["top_up"] if isinstance(multi["top_up"], list) else [multi["top_up"]]
+        self.assertEqual(receipts[0]["bucket"], "bucket_1_hunt")
+        self.assertIn("ceil(2", receipts[0]["verify_sync_rule"])
+        self.assertIn("rate=1", receipts[0]["verify_sync_rule"])
         resumed = self.cli_ok(["resume", "--run-dir", str(self.run_dir)])
         self.assertEqual(resumed["state"], "active")
 

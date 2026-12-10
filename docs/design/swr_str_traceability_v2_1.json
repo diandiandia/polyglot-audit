@@ -1697,7 +1697,7 @@
         "L1",
         "L2"
       ],
-      "clause": "prepare 默认桶 1 配额计入 recon 续查余量；next 领批前自动回收过期 in_session 租约且在回执透出 remaining_pending/stop_reason（区分 queue_drained 与 budget_exhausted）",
+      "clause": "prepare 默认桶 1 配额按扇出估算包数计算（est_hunt_packets，冻结行宽 × 包预算贪心估算；大文件目标不按单元数低估扇出，估算超配额时回执 warnings[] 点名补救）+ recon 续查余量；next 领批前自动回收过期 in_session 租约且在回执透出 remaining_pending/stop_reason（区分 queue_drained 与 budget_exhausted）",
       "evidence": [
         "tests/cli/test_v21_fixes_regression.py"
       ],
@@ -2111,6 +2111,103 @@
       "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费",
       "evidence": [
         "tests/e2e/test_patch_holes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-131",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "超时独立计数熔断：consecutive_timeouts 与普通失败分设（阈值 = max(4, 2×连续失败阈值)），超时任务先按原超时值至多重试 1 次再计次、不与普通失败混计；熔断错误消息点名 --task-timeout/packet_max_chars",
+      "evidence": [
+        "tests/hosts/test_adapters.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-132",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "--task-timeout 未显式指定时按 max(600, min(3600, 120 + packet_max_chars//300)) 秒推导，并在 run 回执 task_timeout_effective 披露生效值",
+      "evidence": [
+        "tests/hosts/test_adapters.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-133",
+      "source_swr": [
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "repair-context 注入信任边界：被拒原始载荷摘录（≤4000 chars）与违例清单经 <untrusted_derived> 包裹并做闭合标签转义后注入重排任务的续跑包，不使用自造定界标记",
+      "evidence": [
+        "tests/cli/test_repair_context.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-134",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "COVERAGE.md 渲染覆盖维度语义图例（dimension_legend，标注区间并集口径 union of lines, not sums）与 finalize 终态值 coverage_holes 洞清单（前置于台账明细，超 50 条折叠为计数指针）",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-135",
+      "source_swr": [
+        "SWR21-013",
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "--top-up 可重复传参多桶成对应用：单短锁内逐对结算（argparse append 不丢前置旗标）、逐桶回执携带 verify_sync_rule 联动公式披露（verify_added = max(1, ceil(amount × ratio))）、不解除 paused",
+      "evidence": [
+        "tests/cli/test_cli.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-136",
+      "source_swr": [
+        "SWR21-013",
+        "SWR21-017",
+        "SWR21-018"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "包总预算三级优先（显式 packet_max_chars 16k..200k > 窗口公式 max(16k,(4k+min(50k,窗口×20%))×4) > 16000 默认；packet_continuation_budget_chars 仅切分估算）如实生效（显式 24000 不回落静默上限）；prepare 扇出估算 est_hunt_packets 与超配额 warnings[] 告警接线",
+      "evidence": [
+        "tests/analysis/test_packet_budget_precedence.py",
+        "tests/cli/test_v21_fixes_regression.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

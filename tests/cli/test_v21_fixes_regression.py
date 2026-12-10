@@ -38,6 +38,7 @@ from auditkit.contracts.errors import InvalidInputError, LedgerCorruptError  # n
 from auditkit.contracts.schema_validator import load_schema, validate  # noqa: E402
 from auditkit.ledger.budget import BudgetLedger  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
+from auditkit.ledger.event_store import EventStore  # noqa: E402
 from auditkit.ledger.locks import ControlInbox  # noqa: E402
 from auditkit.ledger.task_queue import TaskQueue  # noqa: E402
 from auditkit.reporting.cost import CostTracker  # noqa: E402
@@ -58,6 +59,7 @@ def _make_config(
     enable_s4: bool = False,
     verify_max_files: int | None = None,
     bucket_2_verify: int = 25,
+    bucket_1_hunt: int = 25,
 ) -> dict:
     cfg = {
         "schema_version": "2.1",
@@ -68,7 +70,7 @@ def _make_config(
         "enable_s4": bool(enable_s4),
         "scope": {"include": ["*.py"], "exclude": []},
         "budgets": {
-            "bucket_1_hunt": 25,
+            "bucket_1_hunt": bucket_1_hunt,
             "bucket_2_verify": bucket_2_verify,
             "bucket_3_escalate": 4,
         },
@@ -144,6 +146,34 @@ class TestV21FixesRegression(unittest.TestCase):
             still_throttled = budget.refresh_backpressure(run_id)
             self.assertFalse(still_throttled)
             self.assertFalse(budget.is_hunt_throttled(run_id))
+
+    def test_prepare_fanout_estimate_warns_and_names_knobs(self):
+        """sf-002 / STR21-136: prepare estimates hunt packet fan-out
+        (`est_hunt_packets`) and warns -- naming `packet_max_chars` and
+        `resume --top-up` -- when the fan-out exceeds the bucket 1 limit."""
+        target = self.tmp / "src_fanout"
+        run_dir = self.tmp / "run_fanout"
+        target.mkdir()
+        # ~48 KB of small functions -> several packets under the 16000-char cap.
+        big = "\n".join(
+            f"def fan_{i}(a, b):\n    return a * {i} + b\n" for i in range(1600)
+        )
+        (target / "big.py").write_text(big, encoding="utf-8")
+        (target / "v.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(
+            str(target), str(run_dir), _make_config(target, run_dir, bucket_1_hunt=1)
+        )
+        self.assertIsInstance(prep["est_hunt_packets"], int)
+        self.assertGreaterEqual(prep["est_hunt_packets"], 2)
+        self.assertTrue(prep["warnings"])
+        self.assertIn("packet_max_chars", prep["warnings"][0])
+        self.assertIn("resume --top-up", prep["warnings"][0])
+        # No warning when the explicit limit already covers the estimate.
+        run_dir2 = self.tmp / "run_fanout_ok"
+        prep2 = self.app.prepare(
+            str(target), str(run_dir2), _make_config(target, run_dir2, bucket_1_hunt=64)
+        )
+        self.assertEqual(prep2["warnings"], [])
 
     def test_pause_reclaim_releases_active_in_session_lease(self):
         target = self.tmp / "src_reclaim"
@@ -501,7 +531,23 @@ class TestV21FixesRegression(unittest.TestCase):
         for rdir in (r1, r2):
             prep = self.app.prepare(str(target), str(rdir), _make_config(target, rdir))
             run_id = prep["run_id"]
+            # sf-002 / STR21-136: the estimate keys are always disclosed.
+            self.assertIsInstance(prep["est_hunt_packets"], int)
+            self.assertIsInstance(prep["warnings"], list)
             self.app.run(rdir, run_id=run_id, host="session")
+            # A recorded coverage gap (accounting trail) -> a real hole signal
+            # (sf-004/sf-007 split): COVERAGE.md leads with it, the finalize
+            # value splits it out of `coverage_gaps`.
+            with get_db_connection(rdir / "events.db") as conn:
+                EventStore(conn).append_event(
+                    run_id,
+                    "analysis_gap_recorded",
+                    {
+                        "gap_kind": "coverage_gap",
+                        "reason": "uncovered tail after worker loss (synthetic for legend test)",
+                        "path": "app.py",
+                    },
+                )
             finding = {
                 "schema_version": "2.1",
                 "finding_id": f"F-CONS-{rdir.name}",
@@ -548,7 +594,11 @@ class TestV21FixesRegression(unittest.TestCase):
                 },
                 "provenance": {"hunt_tasks": ["H-1"], "verify_tasks": ["V-1"], "verify_attempt_id": "att-v1"},
             }
-            self.app.finalize(run_id, rdir, findings=[finding])
+            fin = self.app.finalize(run_id, rdir, findings=[finding])
+            # sf-004 signal split: the hole is in coverage_holes, the trail in coverage_gaps.
+            self.assertIn("coverage_holes", fin)
+            self.assertTrue(fin["coverage_holes"])
+            self.assertTrue(fin["coverage_gaps"])
 
         sec_single = (r1 / "report" / "SECURITY-ISSUES.md").read_text(encoding="utf-8")
         self.assertIn("F-CONS-run_c1", sec_single)
@@ -558,6 +608,14 @@ class TestV21FixesRegression(unittest.TestCase):
         lessons_single = (r1 / "report" / "lessons.md").read_text(encoding="utf-8")
         self.assertNotIn("**: \n", lessons_single)
         self.assertIn("[telemetry]", lessons_single)
+        # sf-007 / STR21-134: COVERAGE.md carries the dimension-semantics legend
+        # (union-of-lines caveat) and a coverage-holes section ahead of the ledger.
+        cov_single = (r1 / "report" / "COVERAGE.md").read_text(encoding="utf-8")
+        self.assertIn("Dimension semantics", cov_single)
+        self.assertIn("union of lines, not sums", cov_single)
+        self.assertIn("`context_supplied`: union of lines supplied to worker packets", cov_single)
+        self.assertIn("## Coverage holes", cov_single)
+        self.assertIn("app.py", cov_single)
 
         proc = _run_cli([
             "report", "--format", "json",
