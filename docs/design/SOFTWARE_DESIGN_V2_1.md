@@ -163,12 +163,13 @@ skill/schemas/        # 8 份顶层权威 Schema（已由 v1 的 22 份收敛合
 skill/registry/       # schemas.json / events.json / probes.json（已落地，由 contracts/registry.py 加载校验）
 skill/prompts/ knowledge/   # 模板与知识卡片（载荷只读）
 tests/<domain>/             # 各责任域测试独占写入
-tools/                      # 操作者/交付侧工具（7 脚本，非运行时路径）
+tools/                      # 操作者/交付侧工具（8 脚本，非运行时路径）
 ```
 
 **tools/ 责任与约束（`SWR21-024`/`SWR21-025` 交付物）**：`consolidate_runs`（跨分区合并）、
 `generate_release_evidence`（发布证据生成）、`check_payload_leak_zero`（载荷泄漏归零扫描）、
-`anonymize_evidence`、`evaluate_holdout`、`probe_isolation`、`run_all_tests`。
+`anonymize_evidence`、`evaluate_holdout`、`fidelity_report`（跨 run 分保真度披露，只读卷宗、缺值 null+原因、零排名声明）、
+`probe_isolation`、`run_all_tests`。
 规则：仅标准库 + 第一方 `auditkit`（只读入口，零第三方依赖，纳入 `test_stdlib_only` 扫描）；
 不得被 `skill/scripts` 反向导入；不参与 `dag_guard` 包间 DAG（工具是入口层，非运行时包）。
 
