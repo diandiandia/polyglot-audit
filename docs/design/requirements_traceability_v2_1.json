@@ -1014,6 +1014,25 @@
    ],
    "status": "IMPLEMENTED",
    "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-056",
+   "primary_swr": [
+    "SWR21-027"
+   ],
+   "supporting_swr": [
+    "SWR21-005",
+    "SWR21-018"
+   ],
+   "modules": [
+    "contracts.gates",
+    "app.service"
+   ],
+   "layers": [
+    "L1"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
   }
  ]
 }

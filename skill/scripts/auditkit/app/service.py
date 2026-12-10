@@ -2590,8 +2590,12 @@ class AuditService:
                 "dimension": ov.get("dimension", "unknown"),
                 "estimated_count": ov.get("estimated_count", 0),
             }
-            if ov.get("disposition") in ("queued_followup", "uncovered_tail"):
-                ov_extra["disposition"] = ov["disposition"]
+            # Worker-submitted `disposition` is deliberately NOT trusted
+            # (sf-009 audit F8: the worker is model reading untrusted code; a
+            # self-reported queued_followup could hide holes). The gap keeps
+            # reason-only form so classify_overflow_payload's conservative
+            # fallback decides; only program-side records (claim-time packet
+            # builder, service cap-gap records) carry write-time dispositions.
             self._record_gap(
                 store,
                 run_id,
@@ -2645,6 +2649,7 @@ class AuditService:
                         in_tx=in_tx,
                         task_id=claim["task_id"],
                         category=cat_gap,
+                        strong_signal=self._is_strong_signal_unexamined(f"{cat_gap} {reason_detail}"),
                     )
                 if triage_res.get("retry_specs") and skip_depth < 1:
                     orig_unit = dict(task_spec_now.get("unit") or {})
@@ -4609,6 +4614,27 @@ class AuditService:
 
     PROBE_CACHE_TTL_SECONDS = 3600
 
+    STRONG_SIGNAL_CATEGORY_MARKERS = (
+        # Security-declaring an unexamined category in these domains stays a
+        # completeness blocker (sf-009 audit F9 compensating control): a worker
+        # must not be able to declare "auth/crypto/token surface unexamined"
+        # and still reach complete. Ordinary out-of-snapshot scope stays
+        # disclosed as declared_scope_categories.
+        "auth",
+        "permission",
+        "token",
+        "secret",
+        "credential",
+        "password",
+        "crypt",
+        "verif",
+    )
+
+    @classmethod
+    def _is_strong_signal_unexamined(cls, text: str) -> bool:
+        t = (text or "").lower()
+        return any(marker in t for marker in cls.STRONG_SIGNAL_CATEGORY_MARKERS)
+
     @staticmethod
     def _parse_concurrency(value: Any) -> Any:
         """Parse `--concurrency`: a positive int (or digit string) or the literal 'auto'."""
@@ -6404,7 +6430,16 @@ class AuditService:
                     "overflow_bookkeeping": overflow_bookkeeping,
                     "unresolved_skipped_ranges": unresolved_skipped,
                     "unexamined_categories": unresolved_unexamined,
-                    "unexamined_blockers": [],  # declared scope, disclosed not blocking
+                    # F9 compensating control: strong-signal (auth/crypto/
+                    # token/verif...) declarations stay completeness blockers;
+                    # the rest are declared scope, disclosed non-blocking.
+                    # Legacy payloads without strong_signal are re-judged by
+                    # their text so old runs inherit the control too.
+                    "unexamined_blockers": [
+                        p for p in unresolved_unexamined
+                        if p.get("strong_signal")
+                        or self._is_strong_signal_unexamined(str(p.get("reason") or ""))
+                    ],
                     "declared_scope_categories": len(unresolved_unexamined),
                     "unmet_context_units": unmet_context_units,
                     "revision": current_rev,

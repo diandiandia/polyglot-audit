@@ -45,8 +45,8 @@ class TestSwrStrTraceability(unittest.TestCase):
         self.strs = self.data["strs"]
         self.swr_defined = _defined_swr_ids()
 
-    def test_upstream_document_defines_26_swr_items(self):
-        self.assertEqual(len(self.swr_defined), 26, sorted(self.swr_defined))
+    def test_upstream_document_defines_27_swr_items(self):
+        self.assertEqual(len(self.swr_defined), 27, sorted(self.swr_defined))
 
     def test_str_ids_unique_and_continuous(self):
         ids = [s["str"] for s in self.strs]

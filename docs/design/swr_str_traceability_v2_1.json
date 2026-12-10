@@ -7,7 +7,7 @@
     "test_traceability_doc": "SWR_STR_TRACEABILITY_V2_1.md"
   },
   "rules": {
-    "completeness": "every SWR21-xxx (26 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
+    "completeness": "every SWR21-xxx (27 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
     "no_orphans": true,
     "bidirectional": true,
     "layers_valid": [
@@ -616,14 +616,16 @@
     {
       "str": "STR21-037",
       "source_swr": [
-        "SWR21-018"
+        "SWR21-018",
+        "SWR21-027"
       ],
       "layers": [
         "L1"
       ],
-      "clause": "skipped_ranges 至多 1 次自动续查（走桶 1）再次跳过转 analysis_gap；unexamined_categories 零派生直接阻断；无发现回执 <=1KB",
+      "clause": "unexamined_categories 零派生；残余按 G1 gap 分类学：强信号域声明（词表命中，写时 strong_signal / 读时文本回判）阻断 complete，普通跨边界声明转 declared_scope_categories 非阻断披露（SDR21-056/SWR21-027 批改写）",
       "evidence": [
-        "tests/cli/test_v21_service_features.py"
+        "tests/cli/test_v21_service_features.py",
+        "tests/swr/test_swr_026.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2077,6 +2079,22 @@
       "clause": "run --concurrency auto 派发前经 probe_concurrency_limit 阶梯探测：认证/限流/超时为受限信号、格式错误为成功信号、中位延迟超基线×比率判饱和；AIMD initial=floor(ceiling×safety_factor)、maximum=ceiling；探测直调 _execute_once 不递增熔断计数器；probes/concurrency.json mtime-TTL 缓存命中免重探并在回执 concurrency_probe 披露",
       "evidence": [
         "tests/hosts/test_concurrency_probe.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-129",
+      "source_swr": [
+        "SWR21-027"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "classify_overflow_payload 溢出分类：程序侧写时 disposition 可信、worker 提交剥离 disposition 后按 reason 保守回判（无形态默认 uncovered_tail）；G1-2 仅强信号 unexamined_blockers 与 uncovered_tail/skipped/unmet 阻断，declared_scope_categories 非阻断披露进检查消息",
+      "evidence": [
+        "tests/swr/test_swr_026.py",
+        "tests/e2e/test_pipeline_closure.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

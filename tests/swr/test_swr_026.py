@@ -225,6 +225,29 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         self.assertTrue(g12)
         self.assertIn("declared_scope_categories=39", g12[0].message)
 
+
+    def test_f9_strong_signal_unexamined_still_blocks(self):
+        """F9 compensating control: security-domain declared categories keep
+        blocking completeness; ordinary out-of-snapshot scope stays disclosed."""
+        from auditkit.app.service import AuditService
+        is_strong = AuditService._is_strong_signal_unexamined
+        self.assertTrue(is_strong("unexamined: OIDC token validation consumers"))
+        self.assertTrue(is_strong("DataProtection key cryptography paths"))
+        self.assertTrue(is_strong("authorization policy evaluation"))
+        self.assertFalse(is_strong("call sites of SafeLibraryHandle.Open across the wider tree"))
+        self.assertFalse(is_strong("Windows-only runtime behavior of LoadLibraryEx"))
+        ctx = {
+            "total_units": 2, "completed_units": 2, "overflow_records": [],
+            "unexamined_blockers": [
+                {"gap_kind": "unexamined_categories", "reason": "token issuance flow"},
+            ],
+            "declared_scope_categories": 5, "revision": 5,
+        }
+        res = _ENGINE.evaluate("", "G1", ctx)
+        self.assertEqual(res.status, "fail")
+        self.assertIn("unexamined_blockers=1", res.reason or "")
+
+
     def test_g1_uncovered_tail_reasons(self):
         from auditkit.contracts.gates import classify_overflow_payload as clf
         self.assertEqual(clf({"disposition": "uncovered_tail", "reason": "x"}), "uncovered_tail")

@@ -84,11 +84,11 @@ class TestRequirementsTraceability(unittest.TestCase):
 
     def test_upstream_documents_define_the_full_id_ranges(self):
         self.assertEqual(
-            len(self.sdr_defined), 55,
+            len(self.sdr_defined), 56,
             f"SDR doc defines {len(self.sdr_defined)} items: {sorted(self.sdr_defined)}",
         )
         self.assertEqual(
-            len(self.swr_defined), 26,
+            len(self.swr_defined), 27,
             f"SWR doc defines {len(self.swr_defined)} items: {sorted(self.swr_defined)}",
         )
 
@@ -136,7 +136,7 @@ class TestRequirementsTraceability(unittest.TestCase):
 
     def test_modules_and_count_budgets_consistent(self):
         # The mapping count must match the ranges both documents lock in.
-        self.assertEqual(len(self.mappings), 55)
+        self.assertEqual(len(self.mappings), 56)
         # Registry-level budgets echo the same numbers (single source of counts).
         reg = json.loads(
             (REPO_ROOT / "skill" / "registry" / "schemas.json").read_text(encoding="utf-8")

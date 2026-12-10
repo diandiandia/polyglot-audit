@@ -2,7 +2,7 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游基线：[SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md)；需求基线：[SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) 与 [SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md)）。
-> - **文档地位**：系统开发需求（`SDR21-001`～`SDR21-055`）与软件开发需求（`SWR21-001`～`SWR21-026`）之间的**唯一绑定基线**。回答一个问题并机械保证它：**每个系统需求是否都被拆解为至少一个软件需求，且每个软件需求都可回溯到系统需求**。
+> - **文档地位**：系统开发需求（`SDR21-001`～`SDR21-056`）与软件开发需求（`SWR21-001`～`SWR21-027`）之间的**唯一绑定基线**。回答一个问题并机械保证它：**每个系统需求是否都被拆解为至少一个软件需求，且每个软件需求都可回溯到系统需求**。
 > - **机读同源**：本文件的矩阵内容以 [requirements_traceability_v2_1.json](requirements_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；本文件正文不得手工复制状态列。CI 校验见 `tests/contracts/test_requirements_traceability.py`。
 > - **效力与裁决**：本文件不含独立机制权力；`SDR`/`SWR` 条目冲突时以上游两份需求文档为准，需求与设计冲突时以 `SYSTEM_DESIGN_V2_1.md` 为准。
 
@@ -19,7 +19,7 @@
 
 ---
 
-## 2. 正向拆解矩阵（SDR21 → SWR21，55 条全覆盖）
+## 2. 正向拆解矩阵（SDR21 → SWR21，56 条全覆盖）
 
 > 主 = 主拆解（承载验收责任）；支 = 支撑拆解。责任域包按软件设计 §3.3。
 
@@ -80,10 +80,11 @@
 | `SDR21-053` | §4.4/7 | `SWR21-009` | — | SNP / `inventory.slicer` | L1 |
 | `SDR21-054` | §4.4/8 | `SWR21-025` | `SWR21-015` | INT+QAV / `hosts`、`tools/generate_release_evidence.py` | L5 |
 | `SDR21-055` | §3.2 四/3 | `SWR21-026` | `SWR21-015` | HOST / `hosts.concurrency_probe`、`app.service` | L1 |
+| `SDR21-056` | §3.4 四、§3.3 三/2 | `SWR21-027` | `SWR21-005`, `SWR21-018` | GATE / `contracts.gates`、`app.service` | L1 |
 
 ---
 
-## 3. 反向覆盖索引（SWR21 → SDR21，26 条无孤儿）
+## 3. 反向覆盖索引（SWR21 → SDR21，27 条无孤儿）
 
 | 软件需求 | 责任域 / 目标模块 | 覆盖的系统需求（主） | 覆盖的系统需求（支撑） |
 |---|---|---|---|
@@ -91,7 +92,7 @@
 | `SWR21-002` | CON / `schema_validator.py` | `SDR21-002` | — |
 | `SWR21-003` | CON / `skill/registry/` | `SDR21-003` | `SDR21-001` |
 | `SWR21-004` | CON / `semantic_validator.py`、`errors.py` | `SDR21-004` | — |
-| `SWR21-005` | CON / `gates.py`、`dag_guard.py` | `SDR21-005` | — |
+| `SWR21-005` | CON / `gates.py`、`dag_guard.py` | `SDR21-005` | `SDR21-056` |
 | `SWR21-006` | SNP / `paths.py`、`collector.py` | `SDR21-006`, `SDR21-044` | `SDR21-021`（快照复用挂载） |
 | `SWR21-007` | SNP / `collector.py`、`manifest.py` | `SDR21-021` | — |
 | `SWR21-008` | SNP / `signals.py`、`slicer.py` | `SDR21-022` | — |
@@ -104,7 +105,7 @@
 | `SWR21-015` | HST / 双适配器、`concurrency.py`、`retry.py` | `SDR21-012`, `SDR21-013` | `SDR21-007`（隔离 cwd）, `SDR21-054`（双宿主矩阵支撑）, `SDR21-055` |
 | `SWR21-016` | HST / `session_adapter.py`、`mcp_adapter.py` | `SDR21-014`, `SDR21-015`, `SDR21-045` | `SDR21-052`（claim_token 迟到拒收） |
 | `SWR21-017` | INT / `SKILL.md`、`audit.py`、`app/service.py` | `SDR21-010`, `SDR21-011`, `SDR21-047` | `SDR21-006`, `SDR21-009`, `SDR21-020`, `SDR21-045`（非对称双引擎） |
-| `SWR21-018` | ANA / `guards.py`、`packets.py`、`hunter.py`、`triage.py` | `SDR21-007`（双定界引擎）, `SDR21-025`, `SDR21-026`, `SDR21-027` | `SDR21-029`（Verify 包定界） |
+| `SWR21-018` | ANA / `guards.py`、`packets.py`、`hunter.py`、`triage.py` | `SDR21-007`（双定界引擎）, `SDR21-025`, `SDR21-026`, `SDR21-027` | `SDR21-029`（Verify 包定界）, `SDR21-056` |
 | `SWR21-019` | ANA / `connector.py`、`dedup.py` | `SDR21-028` | — |
 | `SWR21-020` | ANA / `verifier.py`、`rating.py` | `SDR21-029`, `SDR21-030`, `SDR21-048` | — |
 | `SWR21-021` | ANA / `prover.py` | `SDR21-031`, `SDR21-049`, `SDR21-051` | — |
@@ -113,6 +114,7 @@
 | `SWR21-024` | RPT / `generator.py`、`self_review.py`、`cost.py` | `SDR21-036`, `SDR21-038` | `SDR21-005`, `SDR21-008`, `SDR21-009`, `SDR21-017`, `SDR21-034` |
 | `SWR21-025` | INT+QAV / `app/release.py`、`tools/`、`tests/<domain>/` | `SDR21-039`, `SDR21-040`, `SDR21-041`, `SDR21-042`, `SDR21-043`, `SDR21-054` | — |
 | `SWR21-026` | HOST / `hosts.concurrency_probe`、`app.service` | `SDR21-055` | — |
+| `SWR21-027` | GATE / `contracts.gates`、`app.service` | `SDR21-056` | — |
 
 ---
 
@@ -124,7 +126,7 @@
 2. **命题 B（反向无孤儿）**：`{SWR21-001..025}` 中每一条都至少被一条映射的 `primary_swr` 或 `supporting_swr` 引用。
 3. **命题 C（引用有效性）**：矩阵中出现的每个 `SDR21-*`/`SWR21-*` 标识都能在两份上游需求文档的条目表中找到（防止编号笔误造成幽灵引用）；同时文档条目集合与矩阵集合**完全相等**（防止"文档有、矩阵漏"）。
 
-当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核 + 2026-12-09 并发探测批，见 JSON `status` 字段，实测证据口径）：55/55 覆盖、26/26 回溯、无幽灵引用；`IMPLEMENTED` 48 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
+当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核 + 2026-12-09 并发探测批 + 2026-12-10 G1 分类学回写批，见 JSON `status` 字段，实测证据口径）：56/56 覆盖、27/27 回溯、无幽灵引用；`IMPLEMENTED` 49 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
 
 > **与 STR 状态的口径差异**：当前 7 条 `PARTIAL`（`SDR21-039..043` 发布证据类 + `SDR21-051/054` §4.4 行级披露类；`SDR21-047/048` 已于 2026-12-06 改判 `IMPLEMENTED` + `residual_gap`）表示 **V2.1 统一出证尚未发生**——`docs/evidence/` 未按 `2.1.0` 重新生成（需真宿主凭据与 `doctor --probe` 实测，由 `tools/generate_release_evidence.py` 执行）；而 [`swr_str_traceability_v2_1.json`](swr_str_traceability_v2_1.json) 中对应 STR 的 `EVIDENCED` 仅表示**测试资产已存在且可执行**。两者不矛盾：STR 状态证明“能出证”，SDR 状态记录“已出证”。
 

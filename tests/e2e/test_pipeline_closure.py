@@ -480,6 +480,32 @@ class TestReconPipeline(PipelineClosureBase):
         self.assertTrue((self.run_dir / hunt_claims[0]["packet_ref"]).exists())
 
 
+    def test_worker_disposition_is_not_trusted_f8(self):
+        """F8: a worker-submitted overflow claiming queued_followup without a
+        program-side split record stays a conservative coverage hole -- the
+        gap payload must not carry the worker's disposition field."""
+        self.prepared_pyapp()
+        self.drain_recon()
+        hunt_claim = next(c for c in self.claim_all() if c["kind"] != "recon")
+        self.submit_claim(
+            hunt_claim,
+            hunt_result(
+                hunt_claim,
+                overflow=[{
+                    "dimension": "packet_capacity",
+                    "estimated_count": 3,
+                    "disposition": "queued_followup",
+                    "reason": "worker claims the tail was already covered elsewhere",
+                }],
+            ),
+            usage=usage_exact(hunt_claim["attempt_id"], 100),
+        )
+        hunter = [g for g in self.gap_events("hunter_overflow")]
+        self.assertTrue(hunter)
+        self.assertNotIn("disposition", hunter[0])
+        from auditkit.contracts.gates import classify_overflow_payload
+        self.assertEqual(classify_overflow_payload(hunter[0]), "uncovered_tail")
+
 class TestDedupAndSecondOpinion(PipelineClosureBase):
     """Fix 3 (service verify fan-out, also via MCP/in-session suites) + 4 + 5."""
 
