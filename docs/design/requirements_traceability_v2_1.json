@@ -244,7 +244,7 @@
     "L5"
    ],
    "status": "IMPLEMENTED",
-   "residual_gap": "费用/上下文窗口/子 agent 统计未采集（SDR 文本已标为后续扩展，P2，保留）：采集须先扩展权威契约 worker_result.schema `$defs/usage`（additionalProperties:false），并经真宿主核对字段名（Claude total_cost_usd/modelUsage；Codex 无费用字段），不臆造数据"
+   "residual_gap": "Codex 侧费用/上下文窗口未采集（宿主无费用字段、headless 探针未稳定通过，保持 unknown，保留）：Claude 侧已于 2026-12-10 经真宿主实测 CLI 2.1.337 字段名并接线——total_cost_usd/modelUsage.{contextWindow,maxOutputTokens,canonicalModel}/usage 缓存计数/subagent_stats 经 _enrich_verified_host_fields 进入 worker_result $defs/usage 可选键并随 attempt usage.json 落档；账本 usage_records 列不扩（避免老 run 迁移），列扩展为后续迁移批"
   },
   {
    "sdr": "SDR21-013",

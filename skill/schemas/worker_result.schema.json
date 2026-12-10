@@ -1012,6 +1012,15 @@
             }
           ]
         },
+        "cost_usd": {"type": "number", "minimum": 0},
+        "context_window_tokens": {"type": "integer", "minimum": 1},
+        "max_output_tokens": {"type": "integer", "minimum": 1},
+        "cache_read_input_tokens": {"type": "integer", "minimum": 0},
+        "cache_creation_input_tokens": {"type": "integer", "minimum": 0},
+        "model": {"type": "string", "minLength": 1},
+        "subagent_spawned": {"type": "integer", "minimum": 0},
+        "subagent_completed": {"type": "integer", "minimum": 0},
+        "subagent_failed": {"type": "integer", "minimum": 0},
         "unit": {
           "type": "string",
           "minLength": 1

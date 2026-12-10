@@ -2226,6 +2226,22 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-138",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1",
+        "L5"
+      ],
+      "clause": "usage 信封已核证遥测字段：真宿主实测字段名（total_cost_usd/modelUsage.{contextWindow,maxOutputTokens,canonicalModel}/缓存计数/subagent_stats）经 _enrich_verified_host_fields 进 worker_result $defs/usage 可选键；宿主缺即键不出现（绝不发明）、声明 unavailable 的块不部分增补、Codex 形态无 cost 键、增补后过权威 Schema 校验",
+      "evidence": [
+        "tests/hosts/test_usage_envelope_claude_fields.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

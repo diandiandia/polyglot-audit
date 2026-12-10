@@ -359,4 +359,53 @@ def build_usage_envelope(
         usage["input_tokens"] = in_tok
     if out_tok is not None:
         usage["output_tokens"] = out_tok
+    _enrich_verified_host_fields(usage, block, parsed)
     return usage
+
+
+def _enrich_verified_host_fields(usage: Dict[str, Any], block: Dict[str, Any], parsed: Any) -> None:
+    """Attach host-verified cost/context/subagent fields when the envelope carries them.
+
+    Field names verified against the real Claude Code headless JSON envelope
+    (CLI 2.1.337, 2026-12-10 live probe; `SDR21-012` closure): top-level
+    ``total_cost_usd``, per-model ``modelUsage.{canonicalModel,contextWindow,
+    maxOutputTokens,costUSD}``, usage-block cache counters and
+    ``subagent_stats.{spawned,completed,failed}``. Every key is OPTIONAL and
+    only emitted when the host supplied it -- absence stays absence (design
+    principle 8); Codex envelopes carry no cost field and must not invent one.
+    Keys are mirrored in `worker_result.schema.json` `$defs/usage`.
+    """
+    if not isinstance(parsed, dict):
+        return
+
+    cost = parsed.get("total_cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+        usage["cost_usd"] = round(float(cost), 6)
+
+    cache_read = block.get("cache_read_input_tokens")
+    if isinstance(cache_read, (int, float)) and not isinstance(cache_read, bool) and cache_read >= 0:
+        usage["cache_read_input_tokens"] = int(cache_read)
+    cache_creation = block.get("cache_creation_input_tokens")
+    if isinstance(cache_creation, (int, float)) and not isinstance(cache_creation, bool) and cache_creation >= 0:
+        usage["cache_creation_input_tokens"] = int(cache_creation)
+
+    model_usage = parsed.get("modelUsage")
+    if isinstance(model_usage, dict) and model_usage:
+        _model, stats = next(iter(model_usage.items()))
+        if isinstance(stats, dict):
+            model_name = stats.get("canonicalModel") or _model
+            if isinstance(model_name, str) and model_name:
+                usage["model"] = model_name
+            window = stats.get("contextWindow")
+            if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
+                usage["context_window_tokens"] = int(window)
+            max_out = stats.get("maxOutputTokens")
+            if isinstance(max_out, (int, float)) and not isinstance(max_out, bool) and max_out > 0:
+                usage["max_output_tokens"] = int(max_out)
+
+    subagents = parsed.get("subagent_stats")
+    if isinstance(subagents, dict):
+        for src_key, out_key in (("spawned", "subagent_spawned"), ("completed", "subagent_completed"), ("failed", "subagent_failed")):
+            value = subagents.get(src_key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                usage[out_key] = int(value)

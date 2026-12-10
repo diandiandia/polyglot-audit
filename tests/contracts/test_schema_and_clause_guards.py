@@ -72,6 +72,25 @@ SCHEMA_KEY_DOC_MANIFEST = {
         "$defs.overflow_item.estimated_count": ["SOFTWARE_DESIGN_V2_1.md"],
         "$defs.overflow_item.reason": ["SOFTWARE_DESIGN_V2_1.md"],
         "$defs.overflow_item.disposition": ["SYSTEM_DESIGN_V2_1.md", "SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.cost_usd": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.context_window_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.max_output_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.model": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.cache_read_input_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.cache_creation_input_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.subagent_spawned": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.subagent_completed": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.subagent_failed": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.input_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.output_tokens": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.dimension": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.unit": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.source": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.reason": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.value": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.attempt_id": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.availability": ["SOFTWARE_DESIGN_V2_1.md"],
+        "$defs.usage.schema_version": ["SOFTWARE_DESIGN_V2_1.md"],
     },
 }
 
@@ -97,6 +116,7 @@ class TestSchemaKeyDocCrosscheck(unittest.TestCase):
         expected = set(rc.get("properties", {}))
         expected |= set(wr.get("properties", {}))
         expected |= {"$defs.overflow_item." + k for k in wr.get("$defs", {}).get("overflow_item", {}).get("properties", {})}
+        expected |= {"$defs.usage." + k for k in wr.get("$defs", {}).get("usage", {}).get("properties", {})}
         tracked = set(SCHEMA_KEY_DOC_MANIFEST["run_config.schema.json"])
         tracked |= set(SCHEMA_KEY_DOC_MANIFEST["worker_result.schema.json"])
         self.assertEqual(
