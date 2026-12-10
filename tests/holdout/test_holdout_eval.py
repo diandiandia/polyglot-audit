@@ -73,6 +73,71 @@ class TestCorpusCompleteness(unittest.TestCase):
                     )
 
 
+REAL_HOLDOUT_DIR = ROOT_DIR / "tests" / "fixtures" / "holdout_real"
+
+
+class TestRealHoldoutCorpus(unittest.TestCase):
+    """Independent real-shape holdout (tests/fixtures/holdout_real).
+
+    Isolation discipline lives in that directory's README: results must never
+    drive signal tuning. These checks only enforce structural completeness,
+    catalog id alignment, and leak-zero -- never detection outcomes.
+    """
+
+    EXPECTED_LANGUAGES = ("php", "ruby", "csharp")
+    EXPECTED_PAIRS = 5
+
+    def test_real_holdout_present_with_balanced_pairs(self):
+        self.assertTrue(REAL_HOLDOUT_DIR.is_dir(), f"missing {REAL_HOLDOUT_DIR}")
+        corpus = discover_corpus(REAL_HOLDOUT_DIR)
+        for lang in self.EXPECTED_LANGUAGES:
+            cards_map = corpus.get(lang, {})
+            self.assertGreaterEqual(
+                len(cards_map), self.EXPECTED_PAIRS,
+                f"{lang}: real holdout has fewer than {self.EXPECTED_PAIRS} shapes",
+            )
+            for cid, entry in cards_map.items():
+                self.assertIn("vuln", entry, f"{lang}/{cid} missing vuln half")
+                self.assertIn("safe", entry, f"{lang}/{cid} missing safe half")
+
+    def test_real_holdout_card_ids_exist_in_catalog(self):
+        cards = load_cards(KNOWLEDGE_DIR)
+        catalog_ids = {(c["corpus_language"], c["id"]) for c in cards}
+        corpus = discover_corpus(REAL_HOLDOUT_DIR)
+        orphans = []
+        for lang, cards_map in corpus.items():
+            for cid in cards_map:
+                if (lang, cid) not in catalog_ids:
+                    orphans.append(f"{lang}/{cid}")
+        self.assertEqual(orphans, [], f"real holdout ids not in knowledge catalog: {orphans}")
+
+    def test_real_holdout_shape_log_covers_every_pair(self):
+        readme = (REAL_HOLDOUT_DIR / "README.md").read_text(encoding="utf-8")
+        corpus = discover_corpus(REAL_HOLDOUT_DIR)
+        for lang, cards_map in corpus.items():
+            for cid in cards_map:
+                self.assertIn(
+                    f"`{cid}`", readme,
+                    f"{lang}/{cid} has no shape log entry in holdout_real README",
+                )
+
+    def test_real_holdout_files_leak_zero_target_tokens(self):
+        forbidden = (
+            "symfony", "httpsf", "actionpack", "rails", "rack", "aspnetcore",
+            "kestrel", "httpfoundation", "maintainwise", "binaryfileresponse",
+            "requestmatcher", "kestrelserver", "msquic",
+        )
+        offenders = []
+        for p in REAL_HOLDOUT_DIR.rglob("*"):
+            if not p.is_file() or p.suffix == ".md":
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            for token in forbidden:
+                if token in text:
+                    offenders.append(f"{p.name}:{token}")
+        self.assertEqual(offenders, [], f"target-derived tokens leaked into holdout_real: {offenders}")
+
+
 class TestEvaluateTool(unittest.TestCase):
     """The evaluator must run and report denominators honestly."""
 

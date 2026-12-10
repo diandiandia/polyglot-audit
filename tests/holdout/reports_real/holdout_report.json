@@ -1,0 +1,2067 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-10T14:42:41Z",
+  "corpus_dir": "tests/fixtures/holdout_real",
+  "knowledge_dir": "/root/polyglot-audit/skill/knowledge",
+  "corpus_status": "present",
+  "totals": {
+    "denominator": 300,
+    "true_positive": 1,
+    "false_negative": 14,
+    "true_negative": 13,
+    "false_positive": 2,
+    "pending": 0,
+    "unknown_categories": 135,
+    "cards_total": 150
+  },
+  "languages": {
+    "c": {
+      "cards": {
+        "c-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "c-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "cpp": {
+      "cards": {
+        "cpp-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "cpp-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "csharp": {
+      "cards": {
+        "csharp-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "csharp-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "csharp-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 0,
+          "false_positive": 1,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            },
+            {
+              "role": "safe",
+              "signal_ids": [
+                "sig_csharp_05"
+              ]
+            }
+          ]
+        },
+        "csharp-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "csharp-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "csharp-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "csharp-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "csharp-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "csharp-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "csharp-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 5,
+      "true_negative": 4,
+      "false_positive": 1,
+      "pending": 0,
+      "unknown_cards": 5
+    },
+    "go": {
+      "cards": {
+        "go-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "go-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "java": {
+      "cards": {
+        "java-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "java-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "javascript": {
+      "cards": {
+        "js-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "js-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "kotlin": {
+      "cards": {
+        "kotlin-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "kotlin-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "php": {
+      "cards": {
+        "php-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "php-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "php-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "php-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "php-05": {
+          "denominator": 2,
+          "true_positive": 1,
+          "false_negative": 0,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 1,
+          "status": "evaluated",
+          "detail": []
+        },
+        "php-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "php-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "php-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "php-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "php-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 1,
+      "false_negative": 4,
+      "true_negative": 5,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 5
+    },
+    "python": {
+      "cards": {
+        "py-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "py-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "ruby": {
+      "cards": {
+        "ruby-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 0,
+          "false_positive": 1,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            },
+            {
+              "role": "safe",
+              "signal_ids": [
+                "guard_sanitize"
+              ]
+            }
+          ]
+        },
+        "ruby-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "ruby-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "ruby-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "ruby-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 1,
+          "true_negative": 1,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "evaluated",
+          "detail": [
+            {
+              "role": "vuln",
+              "note": "no signal hit on vulnerable example"
+            }
+          ]
+        },
+        "ruby-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ruby-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ruby-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ruby-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ruby-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 5,
+      "true_negative": 4,
+      "false_positive": 1,
+      "pending": 0,
+      "unknown_cards": 5
+    },
+    "rust": {
+      "cards": {
+        "rust-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "rust-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "scala": {
+      "cards": {
+        "scala-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "scala-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "shell": {
+      "cards": {
+        "shell-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "shell-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "swift": {
+      "cards": {
+        "swift-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "swift-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    },
+    "typescript": {
+      "cards": {
+        "ts-01": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-02": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-03": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-04": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-05": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-06": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-07": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-08": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-09": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        },
+        "ts-10": {
+          "denominator": 2,
+          "true_positive": 0,
+          "false_negative": 0,
+          "true_negative": 0,
+          "false_positive": 0,
+          "pending": 0,
+          "detected_by_card_signal": 0,
+          "status": "unknown_missing_corpus",
+          "detail": []
+        }
+      },
+      "denominator": 20,
+      "true_positive": 0,
+      "false_negative": 0,
+      "true_negative": 0,
+      "false_positive": 0,
+      "pending": 0,
+      "unknown_cards": 10
+    }
+  },
+  "unknown_categories": [
+    "c/c-01",
+    "c/c-02",
+    "c/c-03",
+    "c/c-04",
+    "c/c-05",
+    "c/c-06",
+    "c/c-07",
+    "c/c-08",
+    "c/c-09",
+    "c/c-10",
+    "cpp/cpp-01",
+    "cpp/cpp-02",
+    "cpp/cpp-03",
+    "cpp/cpp-04",
+    "cpp/cpp-05",
+    "cpp/cpp-06",
+    "cpp/cpp-07",
+    "cpp/cpp-08",
+    "cpp/cpp-09",
+    "cpp/cpp-10",
+    "csharp/csharp-06",
+    "csharp/csharp-07",
+    "csharp/csharp-08",
+    "csharp/csharp-09",
+    "csharp/csharp-10",
+    "go/go-01",
+    "go/go-02",
+    "go/go-03",
+    "go/go-04",
+    "go/go-05",
+    "go/go-06",
+    "go/go-07",
+    "go/go-08",
+    "go/go-09",
+    "go/go-10",
+    "java/java-01",
+    "java/java-02",
+    "java/java-03",
+    "java/java-04",
+    "java/java-05",
+    "java/java-06",
+    "java/java-07",
+    "java/java-08",
+    "java/java-09",
+    "java/java-10",
+    "javascript/js-01",
+    "javascript/js-02",
+    "javascript/js-03",
+    "javascript/js-04",
+    "javascript/js-05",
+    "javascript/js-06",
+    "javascript/js-07",
+    "javascript/js-08",
+    "javascript/js-09",
+    "javascript/js-10",
+    "kotlin/kotlin-01",
+    "kotlin/kotlin-02",
+    "kotlin/kotlin-03",
+    "kotlin/kotlin-04",
+    "kotlin/kotlin-05",
+    "kotlin/kotlin-06",
+    "kotlin/kotlin-07",
+    "kotlin/kotlin-08",
+    "kotlin/kotlin-09",
+    "kotlin/kotlin-10",
+    "php/php-06",
+    "php/php-07",
+    "php/php-08",
+    "php/php-09",
+    "php/php-10",
+    "python/py-01",
+    "python/py-02",
+    "python/py-03",
+    "python/py-04",
+    "python/py-05",
+    "python/py-06",
+    "python/py-07",
+    "python/py-08",
+    "python/py-09",
+    "python/py-10",
+    "ruby/ruby-06",
+    "ruby/ruby-07",
+    "ruby/ruby-08",
+    "ruby/ruby-09",
+    "ruby/ruby-10",
+    "rust/rust-01",
+    "rust/rust-02",
+    "rust/rust-03",
+    "rust/rust-04",
+    "rust/rust-05",
+    "rust/rust-06",
+    "rust/rust-07",
+    "rust/rust-08",
+    "rust/rust-09",
+    "rust/rust-10",
+    "scala/scala-01",
+    "scala/scala-02",
+    "scala/scala-03",
+    "scala/scala-04",
+    "scala/scala-05",
+    "scala/scala-06",
+    "scala/scala-07",
+    "scala/scala-08",
+    "scala/scala-09",
+    "scala/scala-10",
+    "shell/shell-01",
+    "shell/shell-02",
+    "shell/shell-03",
+    "shell/shell-04",
+    "shell/shell-05",
+    "shell/shell-06",
+    "shell/shell-07",
+    "shell/shell-08",
+    "shell/shell-09",
+    "shell/shell-10",
+    "swift/swift-01",
+    "swift/swift-02",
+    "swift/swift-03",
+    "swift/swift-04",
+    "swift/swift-05",
+    "swift/swift-06",
+    "swift/swift-07",
+    "swift/swift-08",
+    "swift/swift-09",
+    "swift/swift-10",
+    "typescript/ts-01",
+    "typescript/ts-02",
+    "typescript/ts-03",
+    "typescript/ts-04",
+    "typescript/ts-05",
+    "typescript/ts-06",
+    "typescript/ts-07",
+    "typescript/ts-08",
+    "typescript/ts-09",
+    "typescript/ts-10"
+  ],
+  "language_signal_load_errors": {},
+  "llm_worker": {
+    "status": "not_run",
+    "llm_results": "unknown",
+    "host_clis": {},
+    "note": "LLM worker dry run disabled by flag; LLM-side results are unknown"
+  },
+  "disclaimer": "本报告为开发期合成语料的接线/回归评测，不构成独立留出集结论；不得据此宣称客观排名、模型能力或全覆盖。正式留出集必须由维护者独立编写，且在评测前不得参与任何调参。",
+  "claims": {
+    "objective_ranking": false,
+    "full_coverage": false,
+    "independent_holdout": false,
+    "note": "synthetic development-time corpus; no ranking or coverage claim is made"
+  }
+}
