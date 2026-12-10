@@ -4635,6 +4635,145 @@ class AuditService:
         t = (text or "").lower()
         return any(marker in t for marker in cls.STRONG_SIGNAL_CATEGORY_MARKERS)
 
+    def _enqueue_patch_hole_tasks(
+        self, conn: Any, run_path: Path, run_id: str
+    ) -> Dict[str, int]:
+        """Reconcile plan-unit context gaps and enqueue targeted patch tasks (`RUN-LESSONS sf-011`).
+
+        The append-only ledger never turns an uncovered-tail gap into follow-up
+        work by itself; a storm-killed run (aspen wave-1: 208 true holes after
+        provider 429s) could only be remediated by a full fresh run. This
+        method recomputes each original plan unit's missing ``context_supplied``
+        segments -- the SAME reconciliation finalize's ``unmet_context_units``
+        uses -- splits them by the frozen manifest line widths (same char
+        budget as claim-time continuations) and enqueues idempotent
+        ``patch:...`` hunt tasks scoped to exactly those ranges, so a
+        remediation pass costs holes-only work instead of a full re-run.
+        """
+        plan_dict = self._load_plan(run_path)
+        dispatch_units = [
+            u
+            for u in (plan_dict.get("units") or [])
+            if isinstance(u, dict) and u.get("disposition", "inventory_only") != "inventory_only"
+        ]
+        ctx_by_path: Dict[str, List[Any]] = {}
+        for crow in conn.execute(
+            "SELECT path, start_line, end_line FROM coverage_intervals "
+            "WHERE run_id = ? AND dimension = 'context_supplied'",
+            (run_id,),
+        ).fetchall():
+            ctx_by_path.setdefault(str(crow["path"]), []).append(
+                (int(crow["start_line"]), int(crow["end_line"]))
+            )
+        from auditkit.reporting.coverage import subtract_intervals
+
+        _, budget = self._continuation_config(run_path)
+        widths = self._manifest_widths(run_path)
+        max_per_unit: Optional[int] = None
+        try:
+            cap_raw = BudgetLedger(conn).get_continuation_pricing(run_id).get("max_continuation_per_unit")
+            if cap_raw not in (None, "", 0):
+                max_per_unit = int(cap_raw)
+        except Exception:
+            max_per_unit = None
+        existing_children = conn.execute(
+            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
+            (run_id,),
+        ).fetchone()["cnt"]
+        existing_keys = {
+            str(r["task_key"])
+            for r in conn.execute(
+                "SELECT task_key FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
+                (run_id,),
+            ).fetchall()
+        }
+
+        def _est(rng: Dict[str, Any]) -> int:
+            path = str(rng.get("path") or "")
+            start = int(rng.get("line_start", 1))
+            end = int(rng.get("line_end", start))
+            nbytes, line_count = widths.get(path, (0, 0))
+            per = (max(1, nbytes // line_count) if nbytes else self._CONTINUATION_DEFAULT_CHARS_PER_LINE) + 8
+            return max(1, end - start + 1) * per
+
+        enqueued = 0
+        units_patched = 0
+        ranges_covered = 0
+        skipped_budget = 0
+        for pu in dispatch_units:
+            uid = str(pu.get("unit_id") or "")
+            if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
+                continue
+            missing: List[Dict[str, Any]] = []
+            for rng in pu.get("ranges") or []:
+                if not isinstance(rng, dict):
+                    continue
+                rpath = str(rng.get("path") or "")
+                rs, re_ = int(rng.get("line_start") or 0), int(rng.get("line_end") or 0)
+                if rpath and rs >= 1 and re_ >= rs:
+                    missing.extend(
+                        {"path": rpath, "line_start": a, "line_end": b}
+                        for a, b in subtract_intervals([(rs, re_)], ctx_by_path.get(rpath, []))
+                    )
+            if not missing:
+                continue
+            # Greedy pack missing segments into packet-budget batches.
+            batches: List[List[Dict[str, Any]]] = []
+            current: List[Dict[str, Any]] = []
+            current_est = 0
+            for rng in missing:
+                est = _est(rng)
+                if current and current_est + est > budget:
+                    batches.append(current)
+                    current, current_est = [], 0
+                current.append(rng)
+                current_est += est
+            if current:
+                batches.append(current)
+            units_patched += 1
+            ranges_covered += len(missing)
+            if max_per_unit is not None and existing_children + len(batches) > max_per_unit:
+                skipped_budget += len(batches)
+                continue
+            base_spec_unit = dict(pu)
+            for idx, batch in enumerate(batches, start=1):
+                patch_unit = dict(base_spec_unit)
+                patch_unit["unit_id"] = f"{uid}-patch{idx}"
+                patch_unit["ranges"] = batch
+                patch_unit["batch_kind"] = "continuation"
+                patch_unit["parent_unit_id"] = uid
+                spec = {
+                    "schema_version": "2.1",
+                    "task_kind": "hunt",
+                    "snapshot_id": str(plan_dict.get("snapshot_id") or ""),
+                    "unit": patch_unit,
+                }
+                try:
+                    spec = self._validated_task_spec(spec)
+                except Exception:
+                    continue
+                task_key = f"patch:{uid}:{idx}"
+                if task_key in existing_keys:
+                    continue  # idempotent re-pass: queued patch tasks already exist
+                try:
+                    TaskQueue(conn).enqueue(
+                        run_id=run_id,
+                        task_key=task_key,
+                        kind="hunt",
+                        spec=spec,
+                        priority=12,
+                    )
+                    existing_keys.add(task_key)
+                    enqueued += 1
+                except Exception:
+                    continue
+        return {
+            "units_with_holes": units_patched,
+            "missing_ranges": ranges_covered,
+            "tasks_enqueued": enqueued,
+            "skipped_budget_cap": skipped_budget,
+        }
+
     @staticmethod
     def _parse_concurrency(value: Any) -> Any:
         """Parse `--concurrency`: a positive int (or digit string) or the literal 'auto'."""
@@ -4781,6 +4920,21 @@ class AuditService:
                     if row["state"] in ("ready", "paused"):
                         self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
                         EventStore(conn).transition_state(eff_run_id, "active", reason="session_activated")
+                    elif row["state"] == "incomplete":
+                        # FSM incomplete -> active: legal only when patch-holes
+                        # queued consumable work (RUN-LESSONS sf-011, parity
+                        # with the driver branch).
+                        pending = conn.execute(
+                            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state = 'pending'",
+                            (eff_run_id,),
+                        ).fetchone()["cnt"]
+                        if pending <= 0:
+                            raise StateError(
+                                f"Run '{eff_run_id}' is incomplete with no pending work; "
+                                "run `resume --patch-holes` first to enqueue hole-targeted tasks"
+                            )
+                        self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
+                        EventStore(conn).transition_state(eff_run_id, "active", reason="session_activated_patch")
                     elif row["state"] != "active":
                         raise StateError(f"Cannot drive run '{eff_run_id}' in state '{row['state']}'")
                     run_s4_enabled = bool(row["enable_s4"])
@@ -4841,6 +4995,21 @@ class AuditService:
                 if row["state"] in ("ready", "paused"):
                     self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
                     EventStore(conn).transition_state(eff_run_id, "active", reason=f"driver_{host}")
+                elif row["state"] == "incomplete":
+                    # FSM incomplete -> active (`RUN-LESSONS sf-011`): legal only
+                    # when a patch-holes pass actually queued work to consume --
+                    # a bare re-run of an unconsumed incomplete stays refused.
+                    pending = conn.execute(
+                        "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state = 'pending'",
+                        (eff_run_id,),
+                    ).fetchone()["cnt"]
+                    if pending <= 0:
+                        raise StateError(
+                            f"Run '{eff_run_id}' is incomplete with no pending work; "
+                            "run `resume --patch-holes` first to enqueue hole-targeted tasks"
+                        )
+                    self._verify_snapshot_on_activation(conn, eff_run_id, run_path, str(row["state"]))
+                    EventStore(conn).transition_state(eff_run_id, "active", reason=f"driver_{host}_patch")
                 elif row["state"] != "active":
                     raise StateError(f"Cannot drive run '{eff_run_id}' in state '{row['state']}'")
 
@@ -5002,6 +5171,19 @@ class AuditService:
                             pa = int(pair.get("amount") or 0)
                             if pb and pa > 0:
                                 BudgetLedger(c).top_up(run_id, pb, pa)
+                    elif cmd_type == "patch-holes":
+                        # Driver-side consumer for a queued patch-holes pass
+                        # (RUN-LESSONS sf-011); refusals are recorded, the
+                        # queue is left untouched for operator re-run.
+                        try:
+                            self._enqueue_patch_hole_tasks(c, run_path, run_id)
+                        except Exception as exc:
+                            EventStore(c).append_event(
+                                run_id,
+                                "analysis_gap_recorded",
+                                {"gap_kind": "coverage_gap", "reason": f"patch-holes inbox pass failed: {exc}"[:200]},
+                                actor="inbox",
+                            )
                     elif cmd_type == "cede":
                         amount = int(payload.get("amount") or 0)
                         try:
@@ -5627,18 +5809,60 @@ class AuditService:
         salvage: bool = False,
         top_up: Optional[Any] = None,
         cede_verify: Optional[int] = None,
+        patch_holes: bool = False,
     ) -> Dict[str, Any]:
         """Verify integrity & resume paused run, `--salvage` corrupt run via replay, `--top-up` budget,
-        or `--cede-verify N` (tail bucket-2 residual -> bucket 3) (`SD §2.2`, `§3.4 三/2`)."""
+        `--cede-verify N` (tail bucket-2 residual -> bucket 3), or `--patch-holes`
+        (enqueue targeted tasks for plan-unit context gaps; the only legal
+        consumer of an `incomplete` run before `run` re-activates it)
+        (`SD §2.2`, `§3.4 三/2`)."""
         if run_dir is None:
             raise InvalidInputError("run_dir is required for resume")
         run_path = Path(run_dir)
         self._require_events_db(run_path)
 
-        if top_up is not None and cede_verify is not None:
-            raise InvalidInputError("--top-up and --cede-verify are mutually exclusive")
+        if sum(x is not None for x in (top_up, cede_verify)) + (1 if patch_holes else 0) > 1:
+            raise InvalidInputError("--top-up, --cede-verify and --patch-holes are mutually exclusive")
         top_up_pairs = self._parse_top_up(top_up) if top_up is not None else None
-        if top_up is not None or cede_verify is not None:
+        if patch_holes:
+            # Dedicated patch-holes short-lock block: enqueues targeted hole
+            # remediation tasks (`RUN-LESSONS sf-011`); legal on incomplete --
+            # the ONLY consumer that gives an incomplete run a path back to
+            # `run`-driven activity (FSM incomplete -> active).
+            allowed_states = ("incomplete", "paused", "active")
+            command = "resume --patch-holes"
+            try:
+                short_lock = RunLock(run_path, lock_kind="short", command=command)
+                short_lock.acquire()
+            except LockHeldError as lhe:
+                with contextlib.closing(self._open_run_db(run_path)) as conn:
+                    eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
+                    cur_state = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()["state"]
+                ControlInbox(run_path).deposit("patch-holes", {"run_id": eff_run_id})
+                return {
+                    "run_id": eff_run_id,
+                    "state": cur_state,
+                    "queued_to_inbox": True,
+                    "holder_pid": lhe.holder_pid,
+                }
+            try:
+                with contextlib.closing(self._open_run_db(run_path)) as conn:
+                    eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
+                    cur_state = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()["state"]
+                    if cur_state not in allowed_states:
+                        raise StateError(
+                            f"--patch-holes requires state in {allowed_states}, run '{eff_run_id}' is '{cur_state}'"
+                        )
+                    patch_summary = self._enqueue_patch_hole_tasks(conn, run_path, eff_run_id)
+                    b1 = BudgetLedger(conn).get_remaining(eff_run_id, BUCKET_1_HUNT)
+                    return {
+                        "run_id": eff_run_id,
+                        "state": cur_state,
+                        "patch_holes": {**patch_summary, "bucket_1_remaining": b1},
+                    }
+            finally:
+                short_lock.release()
+        elif top_up is not None or cede_verify is not None:
             if top_up is not None:
                 kind, command = "top-up", "resume --top-up"
                 inbox_payload: Dict[str, Any] = {

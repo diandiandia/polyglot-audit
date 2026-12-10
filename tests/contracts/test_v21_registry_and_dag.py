@@ -24,7 +24,7 @@ class TestRegistryAndDagGuard(unittest.TestCase):
         self.assertEqual(stats["event_count"], 16)
         self.assertLessEqual(stats["event_count"], 16)
         self.assertEqual(stats["state_count"], 11)
-        self.assertEqual(stats["transition_count"], 23)
+        self.assertEqual(stats["transition_count"], 24)  # 24: +incomplete->active patch-holes edge (SDR21-057)
         self.assertEqual(stats["probe_count"], 3)
 
         for ev in EXPECTED_STANDARD_EVENTS:

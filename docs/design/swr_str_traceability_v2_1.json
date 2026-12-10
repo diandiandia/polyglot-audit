@@ -7,7 +7,7 @@
     "test_traceability_doc": "SWR_STR_TRACEABILITY_V2_1.md"
   },
   "rules": {
-    "completeness": "every SWR21-xxx (27 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
+    "completeness": "every SWR21-xxx (28 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
     "no_orphans": true,
     "bidirectional": true,
     "layers_valid": [
@@ -2095,6 +2095,22 @@
       "evidence": [
         "tests/swr/test_swr_026.py",
         "tests/e2e/test_pipeline_closure.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-130",
+      "source_swr": [
+        "SWR21-028"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费",
+      "evidence": [
+        "tests/e2e/test_patch_holes.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

@@ -381,6 +381,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--run-dir", required=True, help="Run directory")
     p_res.add_argument("--salvage", action="store_true", default=False, help="Rebuild corrupt ledger via event replay")
     p_res.add_argument(
+        "--patch-holes",
+        action="store_true",
+        default=False,
+        help="Enqueue hole-targeted hunt tasks for plan-unit context gaps (the only consumer of an incomplete run); then use `run` to drive them",
+    )
+    p_res.add_argument(
         "--top-up",
         action="append",
         default=None,
@@ -583,6 +589,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "",
                 run_dir=args.run_dir,
                 salvage=args.salvage,
+                patch_holes=getattr(args, "patch_holes", False),
                 top_up=args.top_up,
                 cede_verify=args.cede_verify,
             )

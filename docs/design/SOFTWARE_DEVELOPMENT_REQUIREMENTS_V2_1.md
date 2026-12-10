@@ -17,7 +17,7 @@
 
 ---
 
-## 2. 软件开发需求清单（`SWR21-001` ～ `SWR21-027`）
+## 2. 软件开发需求清单（`SWR21-001` ～ `SWR21-028`）
 
 ### 组 1 · 契约、注册表与统一门禁（`CON`）
 
@@ -75,6 +75,7 @@
 | **`SWR21-025`** | `INT` + `QAV` / `M4` / `SWR21-001`–`024` 全量就绪 | [SD §3.3, §4.1, §9](SOFTWARE_DESIGN_V2_1.md) ← `SDR21-039..043, 054` | `auditkit/app/release.py` + `tools/generate_release_evidence.py` + `tests/<domain>/`（`改造与全套验证`） | 在不新增第 13 个用户 CLI 子命令〔实现细化〕的前提下改造 `app/release.py` 与发布脚本汇总第 1～5 层独立验证证据及能力矩阵边界（任一必需能力 `unknown` 强制阻断支持声明，明确“门禁通过 ≠ 零漏洞”）；在 `tests/` 落地全量 5 层独立套件：① L1 单测/契约交叉/`x-*` 剥离/`registry/` 必败/导入 DAG 检查；② L2 崩溃/200KB 超长行〔实现细化〕/畸形 JSON/锁排他/`control/`/硬链接侧写/`salvaging`；③ L3 穿越/逃逸/二段注入/层 B1·B2 脱敏/四项探测诱导金丝雀；④ L4 150 格防过拟合 + 隔离留出按保真度分层评测 + XL 规模；⑤ L5 Claude/Codex 双 CLI `driver`+`in-session` 实测矩阵与 SLO 核算。**验收**：全部 L1–L5 实际执行且零 skipped 断言，无实测证据不得标为已支持。 |
 | **`SWR21-026`** | `HOST` / `M1` / `SWR21-015` | [SD §3.2 四/3](SYSTEM_DESIGN_V2_1.md) ← `SDR21-055` | `auditkit/hosts/concurrency_probe.py`（`新增`）+ `app/service.py`（`改造`） | 实现 `probe_concurrency_limit` 阶梯并发上限探测与 `--concurrency auto`：探测直调适配器 `_execute_once` 不递增熔断计数器；认证/限流/超时记受限信号、输出格式错误记成功；中位延迟超基线×比率判饱和停止；AIMD 初值=`floor(ceiling×safety_factor)`、`maximum=ceiling`；结果写 `probes/concurrency.json`（mtime TTL 缓存、resume 免重探）并在 run 回执 `concurrency_probe` 披露。**验收**：探测阶梯在首个受限级停止且 `stop_reason` 准确分类；`auto` 派发的 AIMD 初值/上限与探测结果一致；缓存命中不重探；探测调用不触发熔断置 paused。 |
 | **`SWR21-027`** | `GATE` / `M1` / `SWR21-005`, `SWR21-018` | [SD §3.4 四](SOFTWARE_DESIGN_V2_1.md) ← `SDR21-056` | `auditkit/contracts/gates.py`（`改造`）+ `app/service.py`（`改造`） | 实现 `classify_overflow_payload` 溢出分类学与 G1 强信号分流：程序侧 claim-time/service 记录带写时 `disposition`，worker 提交的 `hunter_overflow` 剥离 disposition 交 reason 兜底保守回判；`unexamined_categories` 写时按词表标记 `strong_signal`、读时 legacy 载荷文本回判，仅强信号进 `unexamined_blockers` 阻断，其余以 `declared_scope_categories` 披露进 `G1-2` 检查消息。**验收**：强信号声明阻断 `complete`、普通声明披露；worker 自报 queued_followup 无拆分佐证判 `uncovered_tail`；legacy 载荷文本回判继承控制。 |
+| **`SWR21-028`** | `GATE` / `M1` / `SWR21-013`, `SWR21-015` | [SD §3.2 五](SYSTEM_DESIGN_V2_1.md) ← `SDR21-057` | `app/service.py`（`改造`：`_enqueue_patch_hole_tasks`、`resume --patch-holes`、`run` 双分支 incomplete 激活）+ `registry/events.json`（`incomplete → active` 边） | 实现补洞机制：按 `plan/plan.json` 原始单元与 `coverage_intervals(context_supplied)` 缺口求差（`subtract_intervals` 同源），缺失段按 `_continuation_config` 字符预算贪心打包入队 `patch:<unit_id>:<idx>` 幂等 hunt 任务（跳过已存在键、受 `max_continuation_per_unit` 预算上限约束，超限记 `skipped_budget_cap`）；`resume --patch-holes` 仅允许 `incomplete/paused/active`，长锁冲突走控制信箱；`run` 从 incomplete 激活须存在 pending 任务。**验收**：缺口对账、幂等重入、非法态拒绝、incomplete 激活驱动补洞任务全链路。 |
 
 ---
 

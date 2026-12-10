@@ -1033,6 +1033,26 @@
    ],
    "status": "IMPLEMENTED",
    "residual_gap": ""
+  },
+  {
+   "sdr": "SDR21-057",
+   "primary_swr": [
+    "SWR21-028"
+   ],
+   "supporting_swr": [
+    "SWR21-013",
+    "SWR21-015"
+   ],
+   "modules": [
+    "app.service",
+    "registry.events"
+   ],
+   "layers": [
+    "L1",
+    "L2"
+   ],
+   "status": "IMPLEMENTED",
+   "residual_gap": ""
   }
  ]
 }

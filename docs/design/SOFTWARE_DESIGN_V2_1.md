@@ -53,7 +53,7 @@
 | `submit` | `--attempt`、结果文件、`--dry-run`、`--status failed`（附 `--reason`〔实现细化：≤500 字符；`--no-retry` 显式声明不可重试〕，仅对 `in_flight` attempt 生效） | 成功路径：传输剥离 → 短锁事务内核验 `kind == task_kind`、attempt/摘要与语义 → 原子落账（`recon` 与 `hunt` 共享候选提取/入队；`--dry-run` 仅验不落账）；失败上报路径：同一事务记 `attempt_failed`——可重试失败任务置 `failed` 重排回队列可再领取，不可重试失败隔离并记诚实覆盖缺口 | 回执（幂等键 = `attempt_id`） | `STALE_ATTEMPT` / `CONTENT_CONFLICT` / `VALIDATION_REJECTED`（含 `task_kind_mismatch`，写 `validation.json`，可修后重交）；已提交 attempt 拒绝失败上报 |
 | `status` | run | 只读投影查询 | 阶段/覆盖分层/三桶余额/能力未知项 | run 不存在 → 明确错误 |
 | `pause` | `--run-dir`、`--reason`（默认 `user_requested`）、`--reclaim` | 零持有控制：长锁→投 `control/` 即返；无锁→短锁直写；`--reclaim` 立即失效/释放活跃 `in_session` 孤儿租约（无长锁时） | `paused` 确认 + 在途统计（`--reclaim` 附已释放租约数） | run 不存在或处于非法终态 → `StateError`（`paused` 态幂等） |
-| `resume` | run、`--salvage`、`--top-up bucket=N`、`--cede-verify N` | 取 `short` 锁，完整性核验后恢复；`--salvage` 走事件重放；`--top-up` 仅加额不改状态；`--cede-verify` 把桶 2 终局残余显式让渡桶 3，不改状态 | 可派发确认 / `salvaged_from_corrupt` 标注 / 让渡回执 | 遇活跃长锁 → 拒启（`--top-up`/`--cede-verify` 除外，投 `control/`）；同级 `short` 锁 → 有界退避；尚有桶 1/桶 2 未结任务时让渡 → `StateError`；账本损坏不可重放 → `corrupt` |
+| `resume` | run、`--salvage`、`--top-up bucket=N`（可重复，多桶成对应用〔sf-001〕）、`--cede-verify N`、`--patch-holes`（〔sf-011〕缺口对账定向入队 `patch:` 任务，仅 `incomplete/paused/active` 合法；`incomplete` 的唯一消费路径） | 取 `short` 锁，完整性核验后恢复；`--salvage` 走事件重放；`--top-up` 仅加额不改状态；`--cede-verify` 把桶 2 终局残余显式让渡桶 3，不改状态；`--patch-holes` 不改状态，入队后经 `run` 激活（`incomplete → active`）消费 | 可派发确认 / `salvaged_from_corrupt` 标注 / 让渡回执 | 遇活跃长锁 → 拒启（`--top-up`/`--cede-verify` 除外，投 `control/`）；同级 `short` 锁 → 有界退避；尚有桶 1/桶 2 未结任务时让渡 → `StateError`；账本损坏不可重放 → `corrupt` |
 | `finalize` | run、`--adjudicate` | 短锁：评 G1–G2 定目标终态 → 暂存渲染 B1（含 `SECURITY-ISSUES.md` 与自动填充 `lessons.md`）/B2 → 评 G3–G4 → `fsync` + `rename` 原子多代发布；`--adjudicate` 先整批校验再进 `adjudicating`（§5.3） | `complete` 或 `incomplete(原因)`（正常交付退码 0）+ 新代次报告 | 活跃长锁 → 拒启；G3/G4 违例/快照篡改/不可写 → 失败或 `corrupt`（不损既有完好代次）；复核载荷非法或目标非 `E1` → `InvalidInputError`，Run 保持原终态 |
 | `report` | run、`--export …`、`--merge-runs RUN_DIR...`、`--out-dir DIR` | 对卷宗只读（不取锁）；**仅显式 `--out-dir` 时**写出 `FINAL-*` 两个文件，且 `--out-dir` 解析后落在任一参与 run 的 `snapshot/` 或其审计 `target` 目录内（含相等）→ `InvalidInputError` 拒绝；`--merge-runs` 只读聚合多分区层 A/B1 卷宗生成合并报告 | 报告与结构化摘要 / 导出文件 / `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md` | 无完整代次 → 明确错误；`--out-dir` 落保护区 → `InvalidInputError`（退出码 2） |
 | `mcp` | stdio | JSON-RPC 2.0 四工具服务（`next`/`submit`/`status`/`read_artifact`） | 工具调用结果 | `read_artifact` 越权路径 → 拒绝 |
@@ -255,7 +255,7 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
               reason: str = "user_requested", *, reclaim: bool = False) -> dict: ...
     def resume(self, run_id: str, run_dir: str | Path | None = None, *,
                salvage: bool = False, top_up: Any = None,
-               cede_verify: int | None = None) -> dict: ...
+               cede_verify: int | None = None, patch_holes: bool = False) -> dict: ...
     def finalize(self, run_id: str, run_dir: str | Path | None = None,
                  findings: list[dict] | None = None, reason: str | None = None, *,
                  adjudicate: Any = None) -> dict: ...
@@ -342,7 +342,7 @@ class EventStore:
     def append_event(self, run_id, event_type, payload, actor="service",
                      payload_version="2.1", *, in_tx=False) -> int: ...   # 仅 16 个注册类型
     def transition_state(self, run_id, to_state, reason, *, actor="service",
-                         extra=None, in_tx=False) -> int: ...            # 仅 events.json 的 22 条合法边
+                         extra=None, in_tx=False) -> int: ...            # 仅 events.json 的 24 条合法边
     def replay_events(self, run_id) -> dict: ...                         # 状态/预算/任务/尝试视图由事件归约派生（--salvage）
 class TaskQueue:
     def enqueue(self, run_id, task_key, kind, spec, priority=10.0, *,

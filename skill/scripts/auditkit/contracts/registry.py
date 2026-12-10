@@ -244,8 +244,10 @@ def verify_registry_integrity(
     transitions = event_reg.get("state_transitions") or []
     if len(states) != 11:
         raise RegistryUnregisteredError(f"Expected 11 run states, got {len(states)}")
-    if len(transitions) != 23:
-        raise RegistryUnregisteredError(f"Expected 23 state transitions, got {len(transitions)}")
+    if len(transitions) != 24:
+        # 23 -> 24 (2026-12-10): `incomplete -> active` -- the patch-holes
+        # consumption path (SDR21-057/SWR21-028/STR21-130 five-layer batch).
+        raise RegistryUnregisteredError(f"Expected 24 state transitions, got {len(transitions)}")
 
     if check_code_events:
         scripts_dir = root / "scripts"
