@@ -1,5 +1,7 @@
 # polyglot-audit 系统设计规范（v2.0 架构收敛版）
 
+> **⛔ 已归档（TOMBSTONE，2026-12-10）**：本文已被 [SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md) / [SOFTWARE_DESIGN_V2_1.md](SOFTWARE_DESIGN_V2_1.md) / [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) **正式取代，不再维护，不具任何基线效力**。本节下方保留的一切『以本文件为准/单一权威』表述均已失效；任何冲突一律以 `*_V2_1` 三件套与两份追溯基线（`REQUIREMENTS_TRACEABILITY_V2_1.md`、`SWR_STR_TRACEABILITY_V2_1.md`）为准。本文仅作历史决策追溯使用（设计审计 F2 修复）。
+
 > **文档地位与阅读指引**
 >
 > 本文是 `polyglot-audit` 的**单一权威系统设计基线**，用于在现有架构骨架上统一并取代分散的早期设计（`SYSTEM_DESIGN.md`、`SOFTWARE_DESIGN.md`、`DETAILED_SOFTWARE_DESIGN.md`、`INTERFACE_CONTRACTS.md`）与事后对齐勘误（`DESIGN_ALIGNMENT_NOTES.md`）。

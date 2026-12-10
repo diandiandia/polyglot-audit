@@ -1,5 +1,7 @@
 # 软件设计规格
 
+> **⛔ 已归档（TOMBSTONE，2026-12-10）**：本文已被 [SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md) / [SOFTWARE_DESIGN_V2_1.md](SOFTWARE_DESIGN_V2_1.md) / [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) **正式取代，不再维护，不具任何基线效力**。本节下方保留的一切『以本文件为准/单一权威』表述均已失效；任何冲突一律以 `*_V2_1` 三件套与两份追溯基线（`REQUIREMENTS_TRACEABILITY_V2_1.md`、`SWR_STR_TRACEABILITY_V2_1.md`）为准。本文仅作历史决策追溯使用（设计审计 F2 修复）。
+
 > 状态：评审草案。本文对 [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) 是细化和纠错：若两者冲突，以本文件及[系统需求](./SYSTEM_REQUIREMENTS.md)为准；[设计审查](./SOFTWARE_DESIGN_REVIEW.md)列出仍需实证的门禁。本文是设计，不声称任何能力已实现。
 >
 > 并行开发的组件边界、接口与全量需求进一步细化于[详细软件设计](./DETAILED_SOFTWARE_DESIGN.md)、[接口契约](./INTERFACE_CONTRACTS.md)和[详细开发需求](./DETAILED_DEVELOPMENT_REQUIREMENTS.md)。按用户要求，先完成全量开发及测试代码，再统一执行测试；未经实测的宿主能力始终标为未知。

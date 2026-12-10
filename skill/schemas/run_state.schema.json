@@ -77,6 +77,14 @@
         "tiered"
       ]
     },
+    "est_hunt_packets": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "prepare_warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "enable_s4": {
       "type": "boolean"
     },

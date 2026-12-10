@@ -1,5 +1,7 @@
 # 通用多语言代码审计 Skill：系统设计
 
+> **⛔ 已归档（TOMBSTONE，2026-12-10）**：本文已被 [SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md) / [SOFTWARE_DESIGN_V2_1.md](SOFTWARE_DESIGN_V2_1.md) / [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) **正式取代，不再维护，不具任何基线效力**。本节下方保留的一切『以本文件为准/单一权威』表述均已失效；任何冲突一律以 `*_V2_1` 三件套与两份追溯基线（`REQUIREMENTS_TRACEABILITY_V2_1.md`、`SWR_STR_TRACEABILITY_V2_1.md`）为准。本文仅作历史决策追溯使用（设计审计 F2 修复）。
+
 > 状态：草案 v0.2（已按首轮评审修订）｜日期：2026-11-14｜工作代号：`polyglot-audit`（可更名）
 >
 > **后续需求分解说明**：本文是早期系统设计，部分实现主张已被后续审查修正，不应单独作为实现依据。正式需求编号及当前基线见[系统需求](./SYSTEM_REQUIREMENTS.md)；冲突时以[软件设计](./SOFTWARE_DESIGN.md)和[设计审查](./SOFTWARE_DESIGN_REVIEW.md)为准。原 SR-01～SR-10 仅保留为历史概括编号。

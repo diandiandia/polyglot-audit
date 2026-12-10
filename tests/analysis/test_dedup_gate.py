@@ -76,17 +76,14 @@ class TestDedupGate(unittest.TestCase):
         dedup = CandidateDeduplicator()
         cands = [_cand("c1", "a.py", "http"), _cand("c2", "b.py", "cli")]
         self.assertEqual(len(dedup.propose_deduplication(cands)), 0)
-        reps, merges = dedup.deduplicate(cands)
-        self.assertEqual(len(reps), 2)
-        self.assertEqual(len(merges), 0)
 
-    def test_deduplicate_backward_compat_still_executes(self):
-        dedup = CandidateDeduplicator()
-        cands = [_cand("c1", "a.py"), _cand("c2", "a.py")]
-        reps, merges = dedup.deduplicate(cands)
-        self.assertEqual(len(reps), 1)
-        self.assertEqual(len(merges), 1)
-        self.assertEqual(merges[0]["merged_candidate_id"], "c2")
+    def test_superseded_eager_merge_api_removed(self):
+        """Q8-5 adjudication (2026-12-10): the eager `deduplicate()` batch API
+        was deleted -- it contradicted the gated merge design (SWR21-019:
+        propose_deduplication only suggests, confirm_merge executes) and had
+        no production caller. Its distinct-source guarantee lives on in
+        propose_deduplication, asserted above."""
+        self.assertFalse(hasattr(CandidateDeduplicator, "deduplicate"))
 
     def test_v21_four_tuple_sha256_and_prior_run_snapshot_check(self):
         """SWR21-019 / SWR21-020: 64-hex 4-tuple SHA-256 fingerprint + Rating.link_prior_run_chains."""

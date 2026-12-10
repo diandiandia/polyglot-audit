@@ -269,6 +269,15 @@ def _normalize_guard_record(record: Any) -> GuardRecord:
 def evaluate_guards(candidate: Dict[str, Any], guard_records: List[Any]) -> Dict[str, Any]:
     """Evaluate a candidate against guard records and decide exemption (DSR-024).
 
+    Adjudication note (Q8-5 dead-code review, 2026-12-10): this function is
+    deliberately NOT wired into the CLI dispatch pipeline -- registration never
+    derives exemption state (see ``GuardManager``), and in-flight exemptions
+    stay limited to task-spec ``exempt_allowed`` flags backed by
+    ``falsified_verified`` evidence. It remains the executable specification of
+    the three-scenario rule for embedders and the STR evidence tests
+    (test_swr_006 / test_swr_008): any future pipeline wiring of guard-based
+    exemption must go through this function, never around it.
+
     Three scenarios must never be conflated into a global effect:
 
     1. A registered (``observed``) guard whose applicability covers the

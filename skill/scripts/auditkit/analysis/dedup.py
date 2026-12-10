@@ -170,40 +170,6 @@ class CandidateDeduplicator:
             "original_candidate": suggestion.get("merged_candidate_snapshot", {}),
         }
 
-    def deduplicate(
-        self,
-        candidates: List[Dict[str, Any]],
-    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Group candidates by fingerprint while keeping distinct sources unmerged.
-
-        Returns: (deduplicated_representatives, merge_history)
-
-        Requirements: SWR-007(同源分组,异源保留) / DSR-063(来源可回溯,support)
-        """
-        seen_keys: Dict[str, Dict[str, Any]] = {}
-        duplicates: List[Dict[str, Any]] = []
-
-        for cand in candidates:
-            fp = compute_fingerprint(cand)
-            source_path = cand.get("source", {}).get("path", "")
-            # Distinct sources for same sink are preserved separately
-            composite_key = f"{fp}:{source_path}"
-
-            if composite_key in seen_keys:
-                rep = seen_keys[composite_key]
-                # Reversibly append to provenance
-                rep.setdefault("provenance", {}).setdefault("candidates", []).append(
-                    cand.get("candidate_id", "")
-                )
-                duplicates.append({
-                    "merged_candidate_id": cand.get("candidate_id"),
-                    "representative_id": rep.get("candidate_id"),
-                    "reason": "Identical fingerprint and source origin",
-                })
-            else:
-                seen_keys[composite_key] = cand
-
-        return list(seen_keys.values()), duplicates
 
 
 Dedup = CandidateDeduplicator

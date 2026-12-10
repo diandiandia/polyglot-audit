@@ -147,6 +147,80 @@ class TestV21FixesRegression(unittest.TestCase):
             self.assertFalse(still_throttled)
             self.assertFalse(budget.is_hunt_throttled(run_id))
 
+    def test_coverage_hole_predicate_single_source(self):
+        """sf-004/sf-007 / F12: one shared predicate decides holes vs
+        bookkeeping -- coverage/termination gaps are holes; overflow-family
+        records only when program-side disposition classifies uncovered_tail."""
+        events = [
+            {"event_type": "analysis_gap_recorded", "payload": {"gap_kind": "coverage_gap", "reason": "r"}},
+            {
+                "event_type": "analysis_gap_recorded",
+                "payload": {"gap_kind": "packet_overflow", "reason": "split into chunk", "disposition": "queued_followup"},
+            },
+            {"event_type": "analysis_gap_recorded", "payload": {"gap_kind": "hunter_overflow", "reason": "cap reached"}},
+            {
+                "event_type": "analysis_gap_recorded",
+                "payload": {"gap_kind": "skipped_ranges", "reason": "retry scheduled", "disposition": "queued_followup"},
+            },
+            {"event_type": "analysis_gap_recorded", "payload": {"gap_kind": "unexamined_categories", "reason": "lib consumers"}},
+            {"event_type": "analysis_gap_recorded", "payload": None},
+        ]
+        holes = AuditAppService._coverage_hole_payloads(events)
+        self.assertEqual([h["gap_kind"] for h in holes], ["coverage_gap", "hunter_overflow"])
+
+    def test_knowledge_version_is_content_derived(self):
+        """F4 / DSR-072: `knowledge_version` derives from the knowledge tree
+        content (stable short hash), not a hardcoded constant -- editing any
+        knowledge file changes the recorded version."""
+        v1 = self.app._read_knowledge_version()
+        self.assertTrue(v1.startswith("2.1-"))
+        self.assertNotEqual(v1, "2.1.0")
+        import tempfile as _tf
+
+        with _tf.TemporaryDirectory() as td:
+            original = self.app.knowledge_dir
+            try:
+                self.app.knowledge_dir = Path(td)
+                note = Path(td) / "note.md"
+                note.write_text("x", encoding="utf-8")
+                v2 = self.app._read_knowledge_version()
+                note.write_text("y", encoding="utf-8")
+                v3 = self.app._read_knowledge_version()
+            finally:
+                self.app.knowledge_dir = original
+            self.assertNotEqual(v2, v3)
+            self.assertTrue(v2.startswith("2.1-"))
+
+    def test_multi_bucket_topup_is_atomic(self):
+        """F11: multi-bucket pairs settle in ONE transaction -- a failing later
+        pair must roll back earlier pairs entirely (no partial application)."""
+        target = self.tmp / "src_atomic"
+        run_dir = self.tmp / "run_atomic"
+        target.mkdir()
+        (target / "app.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        run_id = prep["run_id"]
+
+        def _limits():
+            with get_db_connection(run_dir / "events.db") as conn:
+                return {
+                    b["bucket_id"]: b["limit"]
+                    for b in BudgetLedger(conn).get_summary(run_id)
+                }
+
+        before = _limits()
+        with self.assertRaises(InvalidInputError):
+            self.app.resume(
+                run_id, str(run_dir), top_up=["bucket_2_verify=3", "bucket_9_bogus=1"]
+            )
+        self.assertEqual(_limits(), before)
+        # Sanity: the valid multi-bucket path still applies both pairs.
+        self.app.resume(run_id, str(run_dir), top_up=["bucket_1_hunt=2", "bucket_2_verify=3"])
+        after = _limits()
+        self.assertEqual(after["bucket_1_hunt"], before["bucket_1_hunt"] + 2)
+        # B1 top-up syncs B2 (+2) on top of the explicit +3.
+        self.assertEqual(after["bucket_2_verify"], before["bucket_2_verify"] + 3 + 2)
+
     def test_prepare_fanout_estimate_warns_and_names_knobs(self):
         """sf-002 / STR21-136: prepare estimates hunt packet fan-out
         (`est_hunt_packets`) and warns -- naming `packet_max_chars` and

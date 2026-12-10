@@ -978,6 +978,10 @@ class SemanticValidator:
         return semantic_check("finding", finding, self._ctx(ctx))
 
     def validate_run_references(self, obj: Any, current_run_id: Optional[str] = None, path: str = "obj") -> None:
+        """Public one-shot surface over `_check_run_references` (Q8-5 note: the
+        production ingestion path calls the internal helper directly inside
+        validate_worker_result/validate_finding; this wrapper exists for
+        embedders and the STR evidence tests)."""
         target_run = current_run_id if current_run_id is not None else self.current_run_id
         if not target_run:
             return
@@ -993,11 +997,19 @@ class SemanticValidator:
         *,
         require_symbol: bool = False,
     ) -> None:
+        """Public one-shot surface over `_check_anchor` (Q8-5 note: production
+        finding/worker_result validation invokes the internal checker at five
+        call sites; this wrapper is the embedder/test entry point pinning the
+        anchor semantics)."""
         violations = semantic_check("anchor", anchor, self._ctx({"require_symbol": require_symbol}))
         if violations:
             raise ValidationRejected(f"{path_prefix}: {violations[0].message}", violations=violations)
 
     def validate_rating(self, rating: Dict[str, Any], is_confirmed: bool) -> None:
+        """Public one-shot surface over `_check_rating` (Q8-5 note: the
+        production path validates rating inside finding ingestion via the same
+        internal checker; this wrapper pins the I×X enum semantics for
+        embedders/tests)."""
         violations = semantic_check("rating", rating, {"is_confirmed": is_confirmed})
         if violations:
             raise ValidationRejected(violations[0].message, violations=violations)

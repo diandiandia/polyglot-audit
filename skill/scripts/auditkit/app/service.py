@@ -449,6 +449,33 @@ class AuditService:
         return store.append_event(run_id, "analysis_gap_recorded", payload, actor=actor, in_tx=in_tx)
 
     @staticmethod
+    def _coverage_hole_payloads(accounting_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Single source of the hole-vs-bookkeeping predicate (`RUN-LESSONS sf-004`/`sf-007`).
+
+        A recorded accounting event is a REAL hole when it is a coverage/termination
+        gap, or an overflow-family record whose disposition classifies as
+        `uncovered_tail` (worker self-reported dispositions are not trusted, so
+        classification goes through `classify_overflow_payload`). Shared by the
+        COVERAGE.md rendering input and the finalize value so the two copies of
+        this predicate can never drift (F12).
+        """
+        holes: List[Dict[str, Any]] = []
+        for e in accounting_events:
+            payload = e.get("payload") or {}
+            gap_kind = payload.get("gap_kind")
+            is_hole = gap_kind in (
+                "coverage_gap", "termination_uncertain_budget_retained",
+            ) or (
+                gap_kind in (
+                    "hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges",
+                )
+                and classify_overflow_payload(payload) == "uncovered_tail"
+            )
+            if is_hole:
+                holes.append(payload)
+        return holes
+
+    @staticmethod
     def _normalize_task_spec_v21(spec: Dict[str, Any]) -> Dict[str, Any]:
         """Project legacy or V2.1 specs onto `task_spec.schema.json` cleanly."""
         out = dict(spec)
@@ -782,7 +809,7 @@ class AuditService:
                 )
 
                 skill_version = self._read_skill_version()
-                knowledge_version = "2.1.0"
+                knowledge_version = self._read_knowledge_version()
                 event_store = EventStore(conn)
                 event_store.create_run(
                     run_id,
@@ -1084,6 +1111,14 @@ class AuditService:
                     "buckets": three_bucket_state,
                     "capabilities": cap_map,
                     "gate_results": {"G0": g0_dict},
+                    # F10: the prepare-time fan-out estimate and non-blocking
+                    # warnings are part of the immutable initialization
+                    # snapshot, not just the stdout envelope -- a paused run
+                    # resumed later (or a different CLI process reading the
+                    # dossier) still sees why bucket 1 was sized the way it
+                    # was and what the prepare pass advised.
+                    "est_hunt_packets": int(est_hunt_packets),
+                    "prepare_warnings": list(prepare_warnings),
                     "report_generation_id": 0,
                     "created_at": now,
                     "updated_at": utc_now_iso(),
@@ -1153,6 +1188,34 @@ class AuditService:
             return (self.skill_dir / "VERSION").read_text(encoding="utf-8").strip()
         except OSError:
             return "unknown"
+
+    def _read_knowledge_version(self) -> str:
+        """Stable short content hash of the knowledge baseline (DSR-072).
+
+        F4 fix: `knowledge_version` used to be the hardcoded constant
+        "2.1.0" while the knowledge tree could change independently -- the
+        dossier's version record silently drifted from the content that
+        actually produced a run. The version is now `2.1-<7-hex>` derived
+        from a SHA-256 over (sorted relative paths + contents) of the
+        knowledge directory, so any knowledge edit changes the recorded
+        version and a run's dossier pins exactly which baseline it used.
+        The major component stays "2" for the fail-closed version-family
+        check (`SUPPORTED_KNOWLEDGE_VERSION_MAJOR`).
+        """
+        try:
+            hasher = hashlib.sha256()
+            files = sorted(
+                p for p in Path(self.knowledge_dir).rglob("*") if p.is_file()
+            )
+            if not files:
+                return "2.1.0"
+            for p in files:
+                hasher.update(p.relative_to(self.knowledge_dir).as_posix().encode("utf-8"))
+                hasher.update(b"\0")
+                hasher.update(p.read_bytes())
+            return f"2.1-{hasher.hexdigest()[:7]}"
+        except OSError:
+            return "2.1.0"
 
     @staticmethod
     def _load_plan(run_path: str | Path) -> Dict[str, Any]:
@@ -5166,11 +5229,24 @@ class AuditService:
                         paused_requested = True
                     elif cmd_type == "top-up":
                         pairs = payload.get("pairs") or [{"bucket": payload.get("bucket"), "amount": payload.get("amount")}]
-                        for pair in pairs:
-                            pb = str(pair.get("bucket") or "")
-                            pa = int(pair.get("amount") or 0)
-                            if pb and pa > 0:
-                                BudgetLedger(c).top_up(run_id, pb, pa)
+                        valid_pairs = [
+                            (str(pair.get("bucket") or ""), int(pair.get("amount") or 0))
+                            for pair in pairs
+                        ]
+                        valid_pairs = [(b, a) for b, a in valid_pairs if b and a > 0]
+                        if valid_pairs:
+                            # Same one-transaction settlement as the direct
+                            # resume path (F11): pairs apply atomically or not
+                            # at all.
+                            c.execute("BEGIN IMMEDIATE;")
+                            try:
+                                ledger = BudgetLedger(c)
+                                for pb, pa in valid_pairs:
+                                    ledger.top_up(run_id, pb, pa, in_tx=True)
+                                c.execute("COMMIT;")
+                            except Exception:
+                                c.execute("ROLLBACK;")
+                                raise
                     elif cmd_type == "patch-holes":
                         # Driver-side consumer for a queued patch-holes pass
                         # (RUN-LESSONS sf-011); refusals are recorded, the
@@ -5904,7 +5980,19 @@ class AuditService:
                     ledger = BudgetLedger(conn)
                     result: Dict[str, Any] = {"run_id": eff_run_id, "state": cur_state}
                     if kind == "top-up":
-                        applied = [ledger.top_up(eff_run_id, b, a) for b, a in top_up_pairs]
+                        # Multi-bucket pairs settle in ONE transaction (F11): a
+                        # crash mid-list must not leave bucket pairs partially
+                        # applied (B1 without its verify-sync companion, etc.).
+                        conn.execute("BEGIN IMMEDIATE;")
+                        try:
+                            applied = [
+                                ledger.top_up(eff_run_id, b, a, in_tx=True)
+                                for b, a in top_up_pairs
+                            ]
+                            conn.execute("COMMIT;")
+                        except Exception:
+                            conn.execute("ROLLBACK;")
+                            raise
                         # Backward-compatible shape: single spec -> dict, multiple -> list.
                         result["top_up"] = applied[0] if len(applied) == 1 else applied
                     else:
@@ -6899,14 +6987,7 @@ class AuditService:
                 ]
                 # sf-007: COVERAGE.md leads with real holes, not the full
                 # bookkeeping trail (which stays in the finalize value).
-                coverage_summary["coverage_holes"] = [
-                    e.get("payload", {}) for e in accounting_events
-                    if e.get("payload", {}).get("gap_kind") in ("coverage_gap", "termination_uncertain_budget_retained")
-                    or (
-                        e["payload"].get("gap_kind") in ("hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges")
-                        and classify_overflow_payload(e["payload"]) == "uncovered_tail"
-                    )
-                ]
+                coverage_summary["coverage_holes"] = self._coverage_hole_payloads(accounting_events)
 
                 # SR-014 / DSR-070: assemble the real run statistics and hand them to
                 # the report generator as self-review inputs. Every input below is
@@ -7242,14 +7323,8 @@ class AuditService:
                     # only real holes (uncovered-tail overflow, skipped ranges,
                     # quarantined/lost work); coverage_gaps stays the full
                     # append-only accounting trail incl. bookkeeping noise.
-                    "coverage_holes": [
-                        e["payload"] for e in accounting_events
-                        if e.get("payload", {}).get("gap_kind") in ("coverage_gap", "termination_uncertain_budget_retained")
-                        or (
-                            e["payload"].get("gap_kind") in ("hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges")
-                            and classify_overflow_payload(e["payload"]) == "uncovered_tail"
-                        )
-                    ],
+                    # Same predicate as the COVERAGE.md input (F12 single source).
+                    "coverage_holes": self._coverage_hole_payloads(accounting_events),
                     "budget_retained": [e["payload"] for e in budget_retained_events],
                 }
 

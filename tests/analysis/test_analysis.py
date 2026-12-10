@@ -155,10 +155,9 @@ class TestAnalysis(unittest.TestCase):
             {"candidate_id": "c1", "issue": "sqli", "source": {"path": "a.py", "kind": "http"}, "sink": {"path": "db.py", "symbol": "q"}},
             {"candidate_id": "c2", "issue": "sqli", "source": {"path": "b.py", "kind": "cli"}, "sink": {"path": "db.py", "symbol": "q"}},
         ]
-        reps, merges = dedup.deduplicate(cands)
-        # Both must be preserved!
-        self.assertEqual(len(reps), 2)
-        self.assertEqual(len(merges), 0)
+        # Gated merge design (SWR21-019): distinct sources are never proposed
+        # for merge; the eager batch API was removed (Q8-5 adjudication).
+        self.assertEqual(len(dedup.propose_deduplication(cands)), 0)
 
 
 if __name__ == "__main__":
