@@ -83,6 +83,12 @@ class TestConnectorDisposition(unittest.TestCase):
         self.assertEqual(gap["dimension"], "connection_budget")
         self.assertGreaterEqual(gap["estimated_count"], 1)
         self.assertIn("budget", gap["reason"].lower())
+        # X-03 (2026-12-10): the gap carries the numbers an operator needs to
+        # right-size the next pass instead of a bare "budget exhausted".
+        self.assertEqual(gap["frontiers_total"], 5)
+        self.assertEqual(gap["probes_total"], 5)
+        self.assertEqual(gap["evaluations_used"], 3)
+        self.assertIn("evaluations", gap["reason"])
 
     def test_parameter_arity_mismatch_prevents_pairing_and_records_incompatible(self):
         connector = HypothesisConnector()

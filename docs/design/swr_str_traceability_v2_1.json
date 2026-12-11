@@ -2242,6 +2242,53 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-139",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "cards_cited 引用率聚合的权威源是磁盘 tasks/<id>/result.json（X-01 修复：attempts.receipt_json 为瘦身提交记录，误读曾使 5/5 真实 run 恒报 0/150）；磁盘缺/坏时回退账本回执；去重与其他计数语义不变",
+      "evidence": [
+        "tests/cli/test_v21_service_features.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-140",
+      "source_swr": [
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "错误检测器只计真失败（X-02 修复：ERROR_EVENT_TYPES=(attempt_failed,)，analysis_gap_recorded 记账缺口归缺口/覆盖检测器与 AUTO-03）；文案改为 failure 语义；零真失败时不产生告警",
+      "evidence": [
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-141",
+      "source_swr": [
+        "SWR21-019"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "connector 配对预算自适应（X-03 修复：connector_pairing_estimate 小集精确给足、大集按规模放大至硬顶20000 而非固定 200；预算耗尽缺口携带 frontiers_total/probes_total/evaluations_used 计数；reserve→settle 只按实际评估数结算）",
+      "evidence": [
+        "tests/analysis/test_connector_disposition.py",
+        "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

@@ -324,8 +324,12 @@ class HypothesisConnector:
             gaps.append({
                 "dimension": "connection_budget",
                 "estimated_count": len(unscheduled_frontiers),
+                "frontiers_total": len(frontiers),
+                "probes_total": len(probes),
+                "evaluations_used": evaluations,
                 "reason": (
-                    f"Pairing budget {budget} exhausted; remaining frontiers "
+                    f"Pairing budget {budget} exhausted after {evaluations} evaluations "
+                    f"(frontiers={len(frontiers)}, probes={len(probes)}); remaining frontiers "
                     f"(and their probes) were not scheduled. Budget charge "
                     f"accounting remains in the LED domain."
                 ),

@@ -168,6 +168,48 @@ class TestV21FixesRegression(unittest.TestCase):
         holes = AuditAppService._coverage_hole_payloads(events)
         self.assertEqual([h["gap_kind"] for h in holes], ["coverage_gap", "hunter_overflow"])
 
+    def test_connector_pairing_estimate_scales_with_pending_set(self):
+        """X-03 (2026-12-10): the pairing budget no longer truncates real large
+        pending sets at the fixed 200 -- small sets get exact work, large sets
+        scale to the generous hard cap."""
+        from auditkit.app.service import (
+            CONNECTOR_EVALUATION_CAP,
+            CONNECTOR_EVALUATION_SCALE_CAP,
+            connector_pairing_estimate,
+        )
+
+        # Small run: the exact work, never truncated by the floor.
+        self.assertEqual(connector_pairing_estimate(10, 15), 150)
+        self.assertEqual(connector_pairing_estimate(0, 0), 0)
+        # The real incident shape (~740 frontiers x ~500 probes): no longer
+        # capped at 200.
+        self.assertEqual(connector_pairing_estimate(740, 500), CONNECTOR_EVALUATION_SCALE_CAP)
+        self.assertGreater(
+            connector_pairing_estimate(740, 500), CONNECTOR_EVALUATION_CAP
+        )
+        # Still bounded: runaway O(n^2) sets hit the hard ceiling.
+        self.assertEqual(connector_pairing_estimate(5000, 5000), CONNECTOR_EVALUATION_SCALE_CAP)
+        # Reserve never exceeds the actual work.
+        self.assertEqual(connector_pairing_estimate(3, 4), 12)
+
+    def test_error_detector_counts_true_failures_only(self):
+        """X-02 (2026-12-10): analysis accounting gaps are bookkeeping, not
+        errors -- the error detector counts only true host/task failures and
+        says so."""
+        from auditkit.app.service import ERROR_EVENT_TYPES
+        from auditkit.reporting.self_review import SelfReview
+
+        self.assertEqual(
+            ERROR_EVENT_TYPES, ("attempt_failed",),
+            "analysis_gap_recorded accounting must not feed the error count",
+        )
+        anomalies = SelfReview().detect_error({"error_events": 78})
+        self.assertEqual(len(anomalies), 1)
+        self.assertIn("failure", anomalies[0]["evidence"])
+        self.assertNotIn("error events recorded during the run", anomalies[0]["evidence"])
+        # Zero true failures -> no anomaly at all (accounting gaps elsewhere).
+        self.assertEqual(SelfReview().detect_error({"error_events": 0}), [])
+
     def test_knowledge_version_is_content_derived(self):
         """F4 / DSR-072: `knowledge_version` derives from the knowledge tree
         content (stable short hash), not a hardcoded constant -- editing any

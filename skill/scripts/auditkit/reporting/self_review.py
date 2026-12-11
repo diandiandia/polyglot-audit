@@ -350,9 +350,10 @@ class SelfReviewCollector:
         if errors:
             out.append(self._anomaly(
                 "error",
-                f"{errors} error events recorded during the run",
-                "host/storage failures may have silently dropped work units",
-                "review error events and reconcile task coverage",
+                f"{errors} host/task failure events recorded during the run",
+                "failed attempts may hide dropped work units",
+                "review attempt_failed events and reconcile task coverage; "
+                "analysis accounting gaps are reported separately (not errors)",
             ))
         return out
 

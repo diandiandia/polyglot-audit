@@ -76,22 +76,25 @@ def attempt_loss_stats(conn: Any, run_id: str, executed_states: Iterable[str]) -
     }
 
 
-def collect_cited_cards(conn: Any, run_id: str) -> Tuple[set, int]:
-    """Collect distinct cited knowledge-card ids and `other:<tag>` counts from receipts."""
+def collect_cited_cards(conn: Any, run_id: str, run_path: Any = None) -> Tuple[set, int]:
+    """Collect distinct cited knowledge-card ids and `other:<tag>` counts.
+
+    Canonical source is each task's on-disk ``result.json`` receipt (the full
+    worker result carries ``cards_cited``). The ``attempts.receipt_json`` row
+    is a lightweight COMMIT record that no longer carries the citation list --
+    aggregating from it silently yields ``0/150`` even when workers cited
+    cards on every submission (cross-run defect X-01, 2026-12-10). When
+    ``run_path`` is provided the disk receipts win; rows whose result file is
+    missing/unreadable fall back to the ledger receipt so nothing regresses
+    for headless embedders without a dossier.
+    """
     cited: set = set()
     other_tag = 0
-    for r in conn.execute(
-        "SELECT a.receipt_json AS rj FROM attempts a "
-        "JOIN tasks t ON a.task_id = t.task_id "
-        "WHERE t.run_id = ? AND a.receipt_json IS NOT NULL",
-        (run_id,),
-    ).fetchall():
-        try:
-            receipt = json.loads(r["rj"])
-        except (ValueError, TypeError):
-            continue
+
+    def _absorb(receipt: Any) -> None:
+        nonlocal other_tag
         if not isinstance(receipt, dict):
-            continue
+            return
         for c in receipt.get("cards_cited") or []:
             if not isinstance(c, str) or not c.strip():
                 continue
@@ -100,6 +103,36 @@ def collect_cited_cards(conn: Any, run_id: str) -> Tuple[set, int]:
                 other_tag += 1
             else:
                 cited.add(cid)
+
+    seen_task_ids: set = set()
+    if run_path is not None:
+        tasks_root = Path(run_path) / "tasks"
+        if tasks_root.is_dir():
+            for r in conn.execute(
+                "SELECT task_id FROM tasks WHERE run_id = ?", (run_id,)
+            ).fetchall():
+                task_id = str(r["task_id"])
+                result_path = tasks_root / task_id / "result.json"
+                try:
+                    receipt = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue  # fall back to the ledger receipt below
+                seen_task_ids.add(task_id)
+                _absorb(receipt)
+
+    for r in conn.execute(
+        "SELECT a.task_id AS task_id, a.receipt_json AS rj FROM attempts a "
+        "JOIN tasks t ON a.task_id = t.task_id "
+        "WHERE t.run_id = ? AND a.receipt_json IS NOT NULL",
+        (run_id,),
+    ).fetchall():
+        if str(r["task_id"]) in seen_task_ids:
+            continue  # the disk result already spoke for this task
+        try:
+            receipt = json.loads(r["rj"])
+        except (ValueError, TypeError):
+            continue
+        _absorb(receipt)
     return cited, other_tag
 
 
@@ -229,6 +262,7 @@ def build_run_stats(
     error_event_types: Iterable[str],
     recon_guard_event: str,
     coverage_accounting_event_types: Iterable[str],
+    run_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Assemble S6 self-review inputs from real ledger/plan/finding projections."""
     stage_tasks: Dict[str, int] = {}
@@ -268,7 +302,7 @@ def build_run_stats(
         lang for lang in detected_languages
         if lang != "unknown" and not catalog.get_language_index(lang)
     ]
-    cited_cards, cited_other_tag = collect_cited_cards(conn, run_id)
+    cited_cards, cited_other_tag = collect_cited_cards(conn, run_id, run_path=run_path)
     card_inputs = {
         "card_catalog_ids": catalog.active_card_ids(),
         "cited_card_ids": sorted(cited_cards),

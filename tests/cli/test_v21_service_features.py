@@ -1620,6 +1620,67 @@ class TestSdr2138LedgerAggregations(unittest.TestCase):
         self.assertEqual(cited, {"py-01"})
         self.assertEqual(other_tag, 1)
 
+    def test_collect_cited_cards_prefers_result_json_receipts(self):
+        """X-01 (2026-12-10): attempts.receipt_json is a slim commit record
+        without cards_cited -- aggregating from it alone reported 0/150 on
+        every real run while the on-disk result.json carried the citations.
+        The disk receipt is the canonical source; the ledger receipt is only
+        a fallback for tasks whose result file is missing."""
+        import json as _json
+        import tempfile
+        from auditkit.app import s6_metrics
+        from auditkit.ledger.db import get_db_connection, init_database
+
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        run_dir = Path(td.name)
+        db_path = run_dir / "events.db"
+        conn = get_db_connection(db_path)
+        init_database(str(db_path))
+        run_id = "run-cite-02"
+        conn.execute(
+            "INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, "
+            "knowledge_version, coverage_strategy, enable_s4, salvaged_from_corrupt, "
+            "report_generation_id, config_ref, revision, created_at, updated_at) "
+            "VALUES (?, 'snp-x', 'complete', '2.1', '2.1.0', '2.1.0', 'exhaustive', 0, 0, 0, 'run.json', 0, 'now', 'now')",
+            (run_id,),
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json) "
+            "VALUES ('t1', ?, 'k1', 'hunt', 'bucket_1_hunt', 'done', 1.0, 0, 'd', '{}')",
+            (run_id,),
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json) "
+            "VALUES ('t2', ?, 'k2', 'verify', 'bucket_2_verify', 'done', 1.0, 0, 'd', '{}')",
+            (run_id,),
+        )
+        # t1: real disk receipt with citations; its ledger commit record has none.
+        (run_dir / "tasks" / "t1").mkdir(parents=True)
+        (run_dir / "tasks" / "t1" / "result.json").write_text(
+            _json.dumps({"cards_cited": ["py-01", "py-02", "other:tagx", "py-01"]}),
+            encoding="utf-8",
+        )
+        conn.execute(
+            "INSERT INTO attempts (attempt_id, task_id, generation, mode, status, token_digest, expires_at, receipt_json) "
+            "VALUES ('a1', 't1', 1, 'driver', 'submitted', 'sha', 'driver-no-lease', ?)",
+            (_json.dumps({"attempt_id": "a1", "committed_at": "now"}),),
+        )
+        # t2: result.json unreadable/absent -> ledger receipt fallback still counts.
+        (run_dir / "tasks" / "t2").mkdir(parents=True)
+        conn.execute(
+            "INSERT INTO attempts (attempt_id, task_id, generation, mode, status, token_digest, expires_at, receipt_json) "
+            "VALUES ('a2', 't2', 1, 'driver', 'submitted', 'sha', 'driver-no-lease', ?)",
+            (_json.dumps({"cards_cited": ["py-03", "other:tagn"]}),),
+        )
+        conn.commit()
+        try:
+            cited, other_tag = s6_metrics.collect_cited_cards(conn, run_id, run_path=run_dir)
+        finally:
+            conn.close()
+        self.assertEqual(cited, {"py-01", "py-02", "py-03"})
+        self.assertEqual(other_tag, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

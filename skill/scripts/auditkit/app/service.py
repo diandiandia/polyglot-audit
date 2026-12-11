@@ -238,6 +238,25 @@ SECOND_OPINION_STRATEGY_CONTRACTS = {
 # Connector evaluation budget dimension and upper estimate cap (ANA -> LED).
 CONNECTOR_BUDGET_DIMENSION = "connector_evaluations"
 CONNECTOR_EVALUATION_CAP = 200
+# X-03 (2026-12-10): the fixed 200-evaluation cap exhausted on real large
+# runs (one pending set of ~740 frontiers x ~500 probes capped after the
+# first 200 pairings, leaving most half-chains unscheduled). The pairing
+# pass is cheap in-process name affinity, so the ceiling now scales with the
+# pending-set size up to a generous hard cap; the reserve->settle lifecycle
+# still charges only the evaluations actually performed.
+CONNECTOR_EVALUATION_SCALE_CAP = 20000
+
+
+def connector_pairing_estimate(n_frontiers: int, n_probes: int) -> int:
+    """Pairing-evaluation budget for one connector pass (X-03 single source).
+
+    Small pending sets get exactly the work they need (the old fixed 200 cap
+    used to truncate them mid-pass); large sets scale up to the generous hard
+    cap instead of the arbitrary 200.
+    """
+    pairing_work = max(0, n_frontiers) * max(0, n_probes)
+    cap = min(max(CONNECTOR_EVALUATION_CAP, pairing_work), CONNECTOR_EVALUATION_SCALE_CAP)
+    return min(pairing_work, cap)
 # DA-11 hunt dispatch priority: tier base + attack-surface adjustment. All
 # resulting values stay BELOW the verify task priority (VERIFY_TASK_PRIORITY)
 # so verification always precedes any new hunt claim.
@@ -321,8 +340,13 @@ VARIANT_SEARCH_MAX_FILES = 20
 PAUSE_REASON_MAX_LENGTH = 256
 # Error-family events counted by finalize's self-review input (DSR-070).
 ERROR_EVENT_TYPES = (
+    # True host/task failures only (X-02, 2026-12-10): analysis accounting
+    # gaps (`analysis_gap_recorded`) are bookkeeping -- connector pairing,
+    # overflow classification, coverage accounting -- and were inflating the
+    # error count by an order of magnitude (one run: 2293 "errors" of which
+    # 78 were real failures). Gaps stay visible through the coverage/
+    # analysis-gap detectors and AUTO-03; they are not errors.
     "attempt_failed",
-    "analysis_gap_recorded",
 )
 # Self-review flow accounting treats the report stage as executed work.
 REPORT_STAGE_TASKS = 1
@@ -3493,7 +3517,7 @@ class AuditService:
         # Reservations are keyed per hunt attempt and connector dimension, so
         # replays of the same attempt cannot double-charge the budget.
         reservation_key = f"{claim['attempt_id']}:connector"
-        estimate = min(len(frontiers) * len(probes), CONNECTOR_EVALUATION_CAP)
+        estimate = connector_pairing_estimate(len(frontiers), len(probes))
 
         # SDR21-028: S3a batch neighborhood connection. stitch() pairs by
         # name affinity first, then clusters the REMAINING unpaired
@@ -6996,6 +7020,7 @@ class AuditService:
                     conn, run_id, events, plan_dict, manifest_dict,
                     coverage_summary, cost_metrics, all_findings,
                     empty_receipt_bytes=empty_receipt_bytes,
+                    run_path=run_path,
                 )
 
                 # SR-012: the report language recorded at prepare time governs the
@@ -7568,6 +7593,7 @@ class AuditService:
         cost_metrics: Dict[str, Any],
         all_findings: List[Dict[str, Any]],
         empty_receipt_bytes: Optional[List[int]] = None,
+        run_path: Optional[Path] = None,
     ) -> Dict[str, Any]:
         return s6_metrics.build_run_stats(
             self.skill_dir,
@@ -7586,6 +7612,7 @@ class AuditService:
             error_event_types=ERROR_EVENT_TYPES,
             recon_guard_event=RECON_GUARD_EVENT,
             coverage_accounting_event_types=COVERAGE_ACCOUNTING_EVENT_TYPES,
+            run_path=run_path,
         )
 
 

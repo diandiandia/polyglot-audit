@@ -413,7 +413,7 @@ class PacketBuilder:   def build_packet(...) -> Packet              # 分段预�
 class Hunter:          def parse_worker_payload(self, raw_result, task_id) -> tuple  # 生产入口：候选/半链/probe/overflow
 class GuardBaseline:   def sample_falsify(self, guards=None, *, snapshot_id="default", entrypoints=None, max_samples_per_guard=3) -> list[TaskSpec]  # S1 抽样证伪
 class Triage:          def process_s2_signals(self, signals, *, dispositions=None, cards_cited=None, skipped_ranges=None, unexamined_categories=None, prior_skipped_retries=None, cleared=None) -> dict
-class Connector:       def stitch(self, frontiers, probes, graph=None, *, min_batch_tokens=20000, chars_per_token=4, max_connections=50, budget=None) -> dict
+class Connector:       def stitch(self, frontiers, probes, graph=None, *, min_batch_tokens=20000, chars_per_token=4, max_connections=50, budget=None) -> dict  # budget=None 时按 connector_pairing_estimate(frontiers, probes) 自适应（X-03：上限随待配对集规模放大至硬顶，耗尽缺口带 frontiers/probes/evaluations 计数）
 class Dedup:           def fingerprint(candidate: dict) -> str  # 静态方法；sha256 四元组 = 发现身份
                            def propose_deduplication(...)          # 自动归并键 = 指纹 + source.path；异来源路径仅记 dedup_suggested
 class Verifier:        def adjudicate(self, bundle) -> Verdict     # 四裁决 + 封闭等级组合
@@ -602,7 +602,7 @@ sequenceDiagram
    - 核心表及主键/唯一键（`ledger/db.py`）：`events(seq PK AUTOINCREMENT, event_id UNIQUE, run_id, revision, event_type, occurred_at, actor, payload_version, payload_sha256, payload_json, UNIQUE(run_id, revision))`（只追加 16 类型）；`tasks(task_id PK, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json, UNIQUE(run_id, task_key))`；`attempts(attempt_id PK, task_id, generation, mode, status, token_digest, expires_at, result_digest, …, UNIQUE(task_id, generation))`；`claims(attempt_id PK, run_id, task_id, token_sha256, generation, expires_at)`（仅存摘要与时限，绝不存明文 token，独立于 `0600` 权限 `claim.json`）；`artifacts(artifact_id PK, run_id, kind, layer, relative_path, size_bytes, report_generation_id, generation, …, UNIQUE(run_id, relative_path, report_generation_id))`；其余投影表 `runs`、`budget_dimensions`、`reservations`、`usage_records`、`coverage_intervals`、`units`、`findings`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`（控制收件箱是 `control/` 目录文件，不入库）。字段级契约一律以 8 份权威 Schema 为准；物理目录按层 A/B1/B2 隔离（`SYSTEM_DESIGN_V2_1.md` §3.4）。
 2. **可观测日志与安全监测埋点**：
    - 运行诊断轨迹：`tasks/<id>/validation.json`（保留被拒原始 JSON 与校验故障明细）、`tasks/<id>/usage.json`（仅记录实测/信封遥测，缺则 `null`）、`report/AUDIT-TRAIL.md`（Run 到 Finding 全链路溯源）；
-   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。
+   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。〔实现细化 2026-12-10，跨 run 教训 X-01/X-02 修复〕卡片引用率（`cards_cited`）聚合的**权威数据源是磁盘 `tasks/<id>/result.json`**（账本 `attempts.receipt_json` 是不含引用列表的瘦身提交记录，仅作缺盘回退）——此前误读账本曾使真实 run 的引用率恒报 `0/150`；错误检测器**只计真失败事件**（`attempt_failed`），`analysis_gap_recorded` 记账缺口走覆盖/缺口检测器与 `AUTO-03`，不计入错误数。
 
 ---
 
