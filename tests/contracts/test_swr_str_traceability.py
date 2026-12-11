@@ -119,7 +119,15 @@ class TestSwrStrTraceability(unittest.TestCase):
                 self.assertEqual(cells[6], entry["status"])
                 stems = {Path(e).stem for e in entry["evidence"]}
                 cited = [re.sub(r"\(.*?\)", "", t).strip() for t in cells[5].split(",") if t.strip()]
-                self.assertTrue(cited and set(cited) <= stems, f"§2 evidence {cited} vs JSON {sorted(stems)}")
+                # Exact-set equality (2026-12-11 external review): the old
+                # subset check silently tolerated an MD row that cited FEWER
+                # evidence files than the JSON carries, masking drift between
+                # the human table and the machine baseline.
+                self.assertTrue(cited, f"§2 evidence empty for {sid}")
+                self.assertEqual(
+                    sorted(set(cited)), sorted(stems),
+                    f"§2 evidence {sorted(set(cited))} vs JSON {sorted(stems)} for {sid}",
+                )
 
         forward: dict = {}
         for s in self.strs:

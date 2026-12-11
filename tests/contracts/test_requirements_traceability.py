@@ -1,7 +1,7 @@
 """Requirements traceability integrity checks (REQUIREMENTS_TRACEABILITY_V2_1.md §4).
 
-Mechanically guarantees the binding between the 54 system requirements
-(``SDR21-001..054``) and the 25 software requirements (``SWR21-001..025``):
+Mechanically guarantees the binding between the 57 system requirements
+(``SDR21-001..057``) and the 28 software requirements (``SWR21-001..028``):
 
 - Proposition A (forward completeness): every SDR has >= 1 primary SWR mapping.
 - Proposition B (no orphan SWR): every SWR is referenced by >= 1 mapping.
@@ -201,5 +201,47 @@ class TestRequirementsTraceability(unittest.TestCase):
         )
 
 
+class TestCrossDocCountConsistency(unittest.TestCase):
+    """2026-12-11 external review: stale prose counts survived because no
+    guard compared the DOC-side counters against the machine baselines."""
+
+    def test_binding_rule_counts_match_json_matrix_size(self):
+        json_map = json.loads(TRACE_JSON.read_text(encoding="utf-8"))["mappings"]
+        sdr_ids = {m["sdr"] for m in json_map}
+        swr_ids = {s for m in json_map for s in m["primary_swr"]}
+        swr_ids |= {s for m in json_map for s in m.get("supporting_swr") or []}
+        text = TRACE_DOC.read_text(encoding="utf-8")
+        m1 = re.search(r"`SDR21-001`～`SDR21-(\d+)` 共 (\d+) 条系统需求", text)
+        m2 = re.search(r"`SWR21-001`～`SWR21-(\d+)` 共 (\d+) 条软件需求", text)
+        self.assertIsNotNone(m1, "TRACE doc rule 1 must state the SDR range and count")
+        self.assertIsNotNone(m2, "TRACE doc rule 2 must state the SWR range and count")
+        self.assertEqual(int(m1.group(2)), len(sdr_ids))
+        self.assertEqual(int(m1.group(1)), max(int(s.split("-")[1]) for s in sdr_ids))
+        self.assertEqual(int(m2.group(2)), len(swr_ids))
+        self.assertEqual(int(m2.group(1)), max(int(s.split("-")[1]) for s in swr_ids))
+
+    def test_json_rules_text_counts_match_matrix_size(self):
+        raw = TRACE_JSON.read_text(encoding="utf-8")
+        json_map = json.loads(raw)["mappings"]
+        n_sdr = len({m["sdr"] for m in json_map})
+        m = re.search(r"every SDR21-xxx \((\d+) items\)", raw)
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(1)), n_sdr)
+
+    def test_no_stale_fsm_edge_counts_in_design_docs(self):
+        """The registry events.json transition list is the single source; the
+        old 22-edge prose predated the incomplete -> active edge."""
+        registry = json.loads(
+            (REPO_ROOT / "skill" / "registry" / "events.json").read_text(encoding="utf-8")
+        )
+        n_edges = len(registry["state_transitions"])
+        self.assertEqual(n_edges, 24, "registry FSM edge count changed; update this guard")
+        for md in DESIGN_DIR.glob("*.md"):
+            text = md.read_text(encoding="utf-8")
+            self.assertNotIn("22 边", text, f"{md.name} still carries the stale 22-edge count")
+            self.assertNotIn("16 事件/22", text, f"{md.name} still carries the stale event/edge pair")
+
+
 if __name__ == "__main__":
+
     unittest.main()

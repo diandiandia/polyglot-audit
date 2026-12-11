@@ -126,3 +126,81 @@ class TestDeadContractWiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRemainingSchemaWiring(unittest.TestCase):
+    """2026-12-11 external review: the wiring guard only pinned 2 of the 8
+    authoritative schemas. Every schema with a real producer now gets a
+    producer-side positive validation here."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="schema-wiring-"))
+        self.app = AuditAppService(SKILL_DIR)
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _prepare(self) -> Path:
+        run_dir = self.tmp / "run"
+        self.app.prepare(FIXTURE_APP, run_dir, _make_config(FIXTURE_APP, run_dir))
+        return run_dir
+
+    def test_run_config_conforms_to_schema(self):
+        run_dir = self._prepare()
+        cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+        violations = SchemaValidator(load_schema("run_config")).validate(cfg)
+        self.assertEqual(violations, [], f"persisted run_config violates schema: {violations[:3]}")
+
+    def test_run_state_conforms_to_schema(self):
+        run_dir = self._prepare()
+        state = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        violations = SchemaValidator(load_schema("run_state")).validate(state)
+        self.assertEqual(violations, [], f"published run.json violates schema: {violations[:3]}")
+
+    def test_enqueued_task_specs_conform_to_schema(self):
+        from auditkit.ledger.db import get_db_connection
+
+        run_dir = self._prepare()
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            rows = conn.execute("SELECT spec_json FROM tasks").fetchall()
+        finally:
+            conn.close()
+        self.assertTrue(rows, "prepare must enqueue at least the recon task")
+        validator = SchemaValidator(load_schema("task_spec"))
+        for r in rows:
+            spec = json.loads(r["spec_json"])
+            violations = validator.validate(spec)
+            self.assertEqual(
+                violations, [],
+                f"enqueued spec violates task_spec schema: {violations[:3]}",
+            )
+
+    def test_worker_result_fixture_conforms_to_schema(self):
+        from tests.e2e.test_pipeline_closure import candidate_record, hunt_result
+
+        claim = {"task_id": "t-w", "attempt_id": "att-w"}
+        result = hunt_result(claim, [candidate_record(claim)])
+        violations = SchemaValidator(load_schema("worker_result")).validate(result)
+        self.assertEqual(violations, [], f"worker result violates schema: {violations[:3]}")
+
+    def test_derived_finding_conforms_to_schema(self):
+        from auditkit.analysis.verifier import Verifier
+        from tests.e2e.test_pipeline_closure import candidate_record
+
+        claim = {"task_id": "t-f", "attempt_id": "att-f"}
+        finding = Verifier().create_finding_from_candidate(
+            candidate_record(claim),
+            "confirmed",
+            "vt-wiring-1",
+            verify_attempt_id="att-verify-wiring",
+            hunt_attempt_id="att-f",
+        )
+        violations = SchemaValidator(load_schema("finding")).validate(finding)
+        self.assertEqual(violations, [], f"derived finding violates schema: {violations[:3]}")
+
+
+if __name__ == "__main__":
+    unittest.main()

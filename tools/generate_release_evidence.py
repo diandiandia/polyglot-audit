@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Release evidence generator — one command, unified-test evidence into docs/evidence/
-(DSR-051 / SR-029).
+(SDR21-039..043 / SWR21-025; v1 ancestors: DSR-051 / SR-029).
 
 Runs the automated evidence collectors as independent subprocess steps and
 normalizes their outputs into per-gate JSON evidence files, then drives
@@ -28,7 +28,7 @@ conclusion:
 7. ``ReleaseGateEvaluator.evaluate_all(evidence)`` -> release_gate_summary.json
    (per-GATE pass/fail/unknown + release_allowed conclusion).
 
-Design constraints (DSR-051 / SR-029 / design principle 8):
+Design constraints (SDR21-039..043 / SWR21-025, ex DSR-051 / SR-029 / design principle 8):
 - Every step runs in its own try: a failing step never blocks the remaining
   evidence collection; the failed step records ``error`` + ``status: unknown``
   instead of invented data.
@@ -1177,7 +1177,7 @@ def collect_evidence(
     summary_payload = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "tool": "tools/generate_release_evidence.py",
-        "requirement": "DSR-051 / SR-029 / SWR-026",
+        "requirement": "SDR21-039..043 / SWR21-025 (v1: DSR-051 / SR-029 / SWR-026)",
         "run_id": f"ev-{uuid.uuid4().hex[:8]}",
         "generated_at": utc_now(),
         "environment": env,
@@ -1232,7 +1232,7 @@ def collect_evidence(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="DSR-051/SR-029 release evidence generator (docs/evidence/)"
+        description="SDR21-039..043/SWR21-025 release evidence generator (docs/evidence/)"
     )
     parser.add_argument("--out", default=str(DEFAULT_OUT_DIR), help="evidence output directory")
     parser.add_argument(

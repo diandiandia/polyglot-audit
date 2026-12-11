@@ -355,5 +355,31 @@ class TestDesignDocConsistency(unittest.TestCase):
         self.assertEqual(len(seen), 28)
 
 
+class TestControlInboxKindGuard(unittest.TestCase):
+    """2026-12-11 external review: the SWD ControlInbox signature listed the
+    deposit kinds as prose while locks.py enforced CONTROL_KINDS -- the two
+    drifted apart (patch-holes was missing from both) and the mismatch caused
+    a real crash. The SWD line is now pinned to the code constant."""
+
+    def test_swd_control_inbox_kinds_match_locks_constant(self):
+        import sys as _sys
+
+        if str(REPO_ROOT / "skill" / "scripts") not in _sys.path:
+            _sys.path.insert(0, str(REPO_ROOT / "skill" / "scripts"))
+        from auditkit.ledger.locks import CONTROL_KINDS
+
+        swd = (REPO_ROOT / "docs" / "design" / "SOFTWARE_DESIGN_V2_1.md").read_text(
+            encoding="utf-8"
+        )
+        m = re.search(
+            r'class ControlInbox: deposit\(kind: ([^)]*)\)',
+            swd,
+        )
+        self.assertIsNotNone(m, "SWD must document the ControlInbox deposit signature")
+        doc_kinds = sorted(re.findall(r'"([a-z-]+)"', m.group(1)))
+        self.assertEqual(doc_kinds, sorted(CONTROL_KINDS))
+
+
 if __name__ == "__main__":
+
     unittest.main()
