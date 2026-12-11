@@ -240,6 +240,9 @@
             "minimum": 0
           }
         },
+        "coverage": {
+          "$ref": "#/$defs/portable_coverage"
+        },
         "injection_alerts": {
           "type": "array",
           "items": {
@@ -260,6 +263,33 @@
               }
             }
           }
+        }
+      }
+    },
+    "portable_coverage": {
+      "type": "object",
+      "description": "Aggregate coverage statistics for cross-partition merge (numbers only; missing stays null, never fabricated 0).",
+      "additionalProperties": false,
+      "properties": {
+        "context_coverage_ratio": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cards_cited_distinct": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }

@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from auditkit.contracts.errors import InvalidInputError, LockHeldError
 
 LOCK_KINDS = ("long", "short")
-CONTROL_KINDS = ("pause", "top-up", "cede")
+CONTROL_KINDS = ("pause", "top-up", "cede", "patch-holes")
 
 
 def _is_pid_alive(pid: Optional[int]) -> bool:
@@ -207,7 +207,7 @@ class ControlInbox:
         self.processed_dir = self.inbox_dir / "processed"
 
     def deposit(self, kind: str, payload: Optional[Dict[str, Any]] = None) -> Path:
-        """Atomically deposit a `pause`, `top-up` or `cede` control message without acquiring the run lock."""
+        """Atomically deposit a CONTROL_KINDS control message without acquiring the run lock."""
         if kind not in CONTROL_KINDS:
             raise InvalidInputError(f"Unsupported control message kind '{kind}'; must be one of {CONTROL_KINDS}")
         self.inbox_dir.mkdir(parents=True, exist_ok=True)

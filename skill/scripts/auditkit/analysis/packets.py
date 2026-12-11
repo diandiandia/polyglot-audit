@@ -379,7 +379,9 @@ def split_ranges_by_manifest_width(
             continue
         p = str(mf.get("path") or "")
         lc = int(mf.get("line_count") or 0)
-        sb = int(mf.get("size_bytes") or 0)
+        # Key must match snapshot_manifest.schema.json ($defs/snapshot_file):
+        # the collector stores byte size under "bytes" (NOT "size_bytes").
+        sb = int(mf.get("bytes") or 0)
         if p and lc > 0 and sb > 0:
             width_by_path[p] = max(1, (sb + lc - 1) // lc + 8)
 

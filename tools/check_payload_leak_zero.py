@@ -79,7 +79,7 @@ def terms_from_lessons(lessons_path: Path) -> list:
     terms: list = []
     for span in re.findall(r"`([^`\n]+)`", text):
         tok = span.strip()
-        if len(tok) >= 5 and re.fullmatch(r"[A-Za-z0-9_.:/\\-]+", tok) and "_" in tok or "." in tok or "/" in tok:
+        if len(tok) >= 5 and re.fullmatch(r"[A-Za-z0-9_.:/\\-]+", tok) and ("_" in tok or "." in tok or "/" in tok):
             terms.append(tok)
     return sorted(set(terms))
 

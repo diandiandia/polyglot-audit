@@ -1191,6 +1191,66 @@ class TestV21FixesRegression(unittest.TestCase):
             self.app.run(str(run_dir), run_id=run_id, host="session")
         self.assertEqual(self.app.status(run_id, run_dir)["state"], "corrupt")
 
+    def test_usage_record_passthrough_of_verified_host_fields(self):
+        """SDR21-012 artifact side (2026-12-11 external review fix): the nine
+        host-verified fields survive build_usage into the usage.json record
+        when the envelope carries them -- the ledger usage_records COLUMN
+        stays slim by design, but the artifact must not silently drop them."""
+        envelope = {
+            "availability": "exact",
+            "value": 12360,
+            "input_tokens": 12346,
+            "output_tokens": 14,
+            "cost_usd": 0.049664,
+            "context_window_tokens": 1000000,
+            "max_output_tokens": 128000,
+            "cache_read_input_tokens": 4096,
+            "cache_creation_input_tokens": 512,
+            "model": "claude-opus-5-5",
+            "subagent_spawned": 2,
+            "subagent_completed": 2,
+            "subagent_failed": 0,
+        }
+        record = self.app.build_usage(envelope, "att-1")
+        self.assertEqual(record["cost_usd"], 0.049664)
+        self.assertEqual(record["context_window_tokens"], 1000000)
+        self.assertEqual(record["max_output_tokens"], 128000)
+        self.assertEqual(record["model"], "claude-opus-5-5")
+        self.assertEqual(record["cache_read_input_tokens"], 4096)
+        self.assertEqual(record["cache_creation_input_tokens"], 512)
+        self.assertEqual(record["subagent_spawned"], 2)
+        self.assertEqual(record["subagent_completed"], 2)
+        self.assertEqual(record["subagent_failed"], 0)
+        # Absence stays absence: a plain token-only envelope grows none of them.
+        bare = self.app.build_usage({"availability": "exact", "value": 20, "input_tokens": 15, "output_tokens": 5}, "att-2")
+        for key in ("cost_usd", "model", "context_window_tokens", "subagent_spawned"):
+            self.assertNotIn(key, bare)
+
+    def test_manifest_width_keys_feed_continuation_packer(self):
+        """Regression (2026-12-11 external review): the collector stores byte
+        size under ``bytes`` (snapshot_manifest $defs/snapshot_file), but the
+        continuation packer read ``size_bytes`` -- every width lookup missed
+        and packing degraded to its constant chars-per-line fallback."""
+        from auditkit.analysis.packets import split_ranges_by_manifest_width
+
+        ranges = [
+            {"path": "big.py", "line_start": 1, "line_end": 100},
+            {"path": "big.py", "line_start": 101, "line_end": 200},
+        ]
+        # Manifest entry in the SCHEMA's key vocabulary: 1,000,000 bytes over
+        # 100 lines -> ~10008 chars/line (huge lines), NOT the 88 fallback.
+        manifest = [{"path": "big.py", "bytes": 1000000, "line_count": 100}]
+        batches, omitted = split_ranges_by_manifest_width(
+            ranges, manifest, max_chunk_chars=20000
+        )
+        self.assertEqual(omitted, 0)
+        self.assertGreaterEqual(len(batches), 2)
+        self.assertGreater(batches[0]["estimated_chars"], 100000)
+
+        # Same ranges WITHOUT the manifest fall back to the constant width.
+        batches_fb, _ = split_ranges_by_manifest_width(ranges, None, max_chunk_chars=20000)
+        self.assertLess(batches_fb[0]["estimated_chars"], 20000)
+
 
 if __name__ == "__main__":
     unittest.main()

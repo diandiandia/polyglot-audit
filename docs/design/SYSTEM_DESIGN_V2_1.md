@@ -241,7 +241,7 @@ flowchart TB
 |---|---|---|---|
 | **层 A：本地原始过程卷宗** | `run.json`、`events.db`、`lock`、`control/`、`snapshot/`、`inventory/`、`plan/`、`recon/`、`tasks/`、`candidates/`、`findings/`、`prove/` | 原样保留代码锚点与调试事实；**除 per-attempt `claim.json`（唯一明文凭证落点，权限 `0600`，见 §3.2 二）外，严禁写入 `claim_token` 或宿主认证凭据；账本与凭证投影仅存 SHA-256 摘要** | 校验工件完整与哈希一致，不做脱敏误杀 |
 | **层 B1：项目交付与本地复盘** | `report/*`（`REPORT.md`、`SECURITY-ISSUES.md`、`findings.json`、`NEEDS-VALIDATION.md`、`COVERAGE.md`/`coverage.csv`、`AUDIT-TRAIL.md`、`COST.md`、`lessons.md`）+ `skill-review/SKILL-REVIEW.md`（以及跨分区 `report --merge-runs` 产出的 `FINAL-SECURITY-ISSUES.md` / `FINAL-LESSONS.md`） | **允许合法保留目标仓库路径、类名与符号**（否则报告失去修复指引价值）；强制遮蔽明文密钥/Token 字面值；`lessons.md`、`FINAL-LESSONS.md` 与 `SKILL-REVIEW.md` 禁止进入跨仓导出 | 仅检验**无未脱敏密钥字面值残留**（不因存在目标文件路径报错） |
-| **层 B2：跨仓可移植导出** | `skill-review/portable.json`（及 `report --export portable`） | 每次结束运行**始终生成并落盘**，内容严格限定为固定枚举、统计数字与“高基数私有名词元过滤 + 通用安全词白名单（保留 `auth`/`sql`/`token` 等）”脱敏后的短标签；文件内置 `"export_locked": true` 默认禁止跨仓自动导入（须经受控人工复核解锁），`report --export portable` 仅只读输出该已脱敏 JSON | 严格校验**完整落盘 ∧ 无秘密 ∧ 无目标私有名 ∧ 无自由文本 ∧ `export_locked=true`** |
+| **层 B2：跨仓可移植导出** | `skill-review/portable.json`（及 `report --export portable`） | 每次结束运行**始终生成并落盘**，内容严格限定为固定枚举、统计数字与“高基数私有名词元过滤 + 通用安全词白名单（保留 `auth`/`sql`/`token` 等）”脱敏后的短标签；含跨分区合并消费的 `coverage` 聚合统计对象（仅 `context_coverage_ratio` 与 `cards_cited_distinct` 两个数字键，缺则 `null` 不伪造，2026-12-11 外审修复补齐）；文件内置 `"export_locked": true` 默认禁止跨仓自动导入（须经受控人工复核解锁），`report --export portable` 仅只读输出该已脱敏 JSON | 严格校验**完整落盘 ∧ 无秘密 ∧ 无目标私有名 ∧ 无自由文本 ∧ `export_locked=true`** |
 
 ---
 
@@ -268,7 +268,7 @@ flowchart TB
 - **锁载体**：`<run-dir>/lock` 使用 OS `flock(LOCK_EX|LOCK_NB)` 并写入 `holder PID + 启动时间 + 持锁类型（long / short）`，加锁前经 `kill(pid, 0)` 自动清理崩溃残留的陈锁。
 - **级 1 · `long` 排他长锁（仅 `run` 调度循环）**：凡遭遇活跃 `long` 锁的 `run`、`resume`、`resume --salvage` 一律非阻塞立即拒启（防止双调度循环损坏状态）；`finalize` 遇长锁同样拒启。
 - **级 2 · `short` 事务短锁（`finalize`/`resume`〔含 `--salvage`，无长锁时〕/`in-session` 的 `next`/`submit`）**：持锁窗口严格对齐 `BEGIN IMMEDIATE` 事务期；遇同级别 `short` 锁时执行与 SQLite `busy_timeout` 对齐的有界短退避重试，避免并发提交出现偶发碰撞拒启。
-- **级 3 · 零持有控制收件箱（`pause`、`resume --top-up bucket=N` 与 `resume --cede-verify N`）**：若存在活跃 `long` 锁，命令**直接向 `<run-dir>/control/` 原子投递控制请求文件并立即返回**，由当前唯一的 `driver` 调度主体在下一个派发 tick 事务内消费执行；若无长锁，则获取 `short` 锁直写账本。只读命令（`status`/`report`/`guide`/`doctor`）永不取锁。**全系统铁律：账本写入永远只发生在当前锁持有者的事务内。**
+- **级 3 · 零持有控制收件箱（`pause`、`resume --top-up bucket=N`、`resume --cede-verify N` 与 `resume --patch-holes`）**：若存在活跃 `long` 锁，命令**直接向 `<run-dir>/control/` 原子投递控制请求文件并立即返回**，由当前唯一的 `driver` 调度主体在下一个派发 tick 事务内消费执行；若无长锁，则获取 `short` 锁直写账本。只读命令（`status`/`report`/`guide`/`doctor`）永不取锁。**全系统铁律：账本写入永远只发生在当前锁持有者的事务内。**
 
 #### 四、 宿主适配、传输提取与安全熔断
 1. **标准流封闭与基线参数**：`driver` 拉起的无头进程禁止继承调度器自身交互 `stdin`，大体积提示包经专用写入管道写入后立即关闭 EOF（极小探针绑定 `DEVNULL`）。“只读与目录隔离”行是**适配器默认且每次调用必下发的参数**（`ClaudeDriverAdapter` 默认 `--tools Read,Grep,Glob`、`--permission-mode dontAsk`、`--setting-sources user`；`CodexDriverAdapter` 默认 `--sandbox read-only` 并始终带 `-C`）；其余行为按需参数。参数下发不等于强制生效，能力等级仍须经 `doctor` 实测方可标 `enforced`：

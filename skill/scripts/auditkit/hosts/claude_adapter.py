@@ -281,7 +281,13 @@ class ClaudeDriverAdapter:
 
             usage = None
             if envelope_usage_block is not None:
-                usage = build_usage_envelope({"usage": envelope_usage_block}, attempt_id, source=type(self).__name__)
+                # Pass the FULL envelope, not just its usage block: the usage
+                # locator consumes the named "usage" container, while the
+                # verified-host-field enrichment (SDR21-012) reads the
+                # envelope's TOP-LEVEL total_cost_usd / modelUsage /
+                # subagent_stats. Wrapping only the usage block here silently
+                # dropped every verified field in driver mode.
+                usage = build_usage_envelope(envelope, attempt_id, source=type(self).__name__)
             if usage is None:
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage

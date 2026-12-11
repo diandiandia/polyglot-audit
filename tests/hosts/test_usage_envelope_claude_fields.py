@@ -131,5 +131,45 @@ class TestUsageEnvelopeClaudeFields(unittest.TestCase):
         self.assertNotIn("cost_usd", envelope, "unavailable block must not be partially enriched")
 
 
+class TestAdapterWiringFullEnvelope(unittest.TestCase):
+    """Regression (2026-12-11 external review): the adapter wrapped ONLY the
+    usage block (``{"usage": ...}``) when calling build_usage_envelope, so the
+    enrichment reading the envelope's TOP-LEVEL ``total_cost_usd`` /
+    ``modelUsage`` / ``subagent_stats`` never fired in driver mode -- the
+    envelope unit tests above passed because they fed the full envelope
+    directly. The fake host pins the adapter wiring end to end."""
+
+    def test_execute_worker_usage_envelope_carries_verified_fields(self):
+        import shutil
+        import tempfile
+
+        from auditkit.hosts.claude_adapter import ClaudeDriverAdapter
+        from tests.hosts import fake_hosts
+
+        envelope = dict(CLAUDE_ENVELOPE)
+        envelope["result"] = json.dumps({"status": "done"})
+        temp_dir = tempfile.mkdtemp(prefix="adapter-envelope-")
+        try:
+            binary = fake_hosts.create_fake_host(
+                temp_dir, "claude", headless_stdout=json.dumps(envelope)
+            )
+            adapter = ClaudeDriverAdapter(claude_binary=binary)
+            parsed, usage = adapter.execute_worker("prompt")
+            self.assertEqual(parsed.get("status"), "done")
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage["availability"], "exact")
+            self.assertAlmostEqual(usage["cost_usd"], 0.049664, places=6)
+            self.assertEqual(usage["context_window_tokens"], 1000000)
+            self.assertEqual(usage["max_output_tokens"], 128000)
+            self.assertEqual(usage["model"], "claude-opus-5-5")
+            self.assertEqual(usage["cache_read_input_tokens"], 4096)
+            self.assertEqual(usage["cache_creation_input_tokens"], 512)
+            self.assertEqual(usage["subagent_spawned"], 2)
+            self.assertEqual(usage["subagent_completed"], 2)
+            self.assertEqual(usage["subagent_failed"], 0)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

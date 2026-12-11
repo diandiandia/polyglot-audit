@@ -110,6 +110,28 @@ class TestPatchHoles(PipelineClosureBase):
         with self.assertRaises(StateError):
             self.app.run(self.run_dir, run_id=self.run_id, host="session")
 
+    def test_patch_holes_long_lock_deposits_inbox_message(self):
+        """Regression (2026-12-11 external review): with an active driver
+        ``long`` lock held, ``resume --patch-holes`` must queue through the
+        control inbox. ``deposit()`` validates kinds against CONTROL_KINDS,
+        which lacked ``patch-holes`` -- the deposit raised InvalidInputError
+        instead of queueing. The deposited message must be a legal, consumable
+        control message."""
+        from auditkit.ledger.locks import CONTROL_KINDS, ControlInbox, RunLock
+
+        self.assertIn("patch-holes", CONTROL_KINDS)
+        self._incomplete_run_with_hole(self.TARGET_PATH)
+        lock = RunLock(self.run_dir, lock_kind="long", command="run")
+        lock.acquire()
+        try:
+            res = self.app.resume(self.run_id, self.run_dir, patch_holes=True)
+            self.assertTrue(res.get("queued_to_inbox"))
+            self.assertEqual(res.get("state"), "incomplete")
+        finally:
+            lock.release()
+        consumed = ControlInbox(self.run_dir).consume_once()
+        self.assertEqual([m["kind"] for m in consumed], ["patch-holes"])
+
 
 if __name__ == "__main__":
     unittest.main()

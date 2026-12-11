@@ -78,7 +78,7 @@ _logger = logging.getLogger("auditkit.reporting.generator")
 # Anything outside these key sets must be rejected, never silently exported.
 # V2.1 schema (dossier_export.schema.json #/$defs/portable_review): replaces
 # the legacy run_summary/anomaly_categories structure with structured
-# languages/metrics/findings_summary/injection_alerts fields.
+# languages/metrics/findings_summary/coverage/injection_alerts fields.
 SKILL_REVIEW_EXPORT_ALLOWED_ROOT_KEYS = {
     "schema_version",
     "export_kind",
@@ -92,6 +92,7 @@ SKILL_REVIEW_EXPORT_ALLOWED_ROOT_KEYS = {
     "languages",
     "metrics",
     "findings_summary",
+    "coverage",
     "injection_alerts",
 }
 # language_stat item keys (dossier_export.schema.json #/$defs/language_stat)
@@ -1136,7 +1137,7 @@ class ReportGenerator:
             render_security_issues_sections,
         )
 
-        is_zh = getattr(self._lang, "lang", "en") == "zh"
+        is_zh = getattr(self._lang, "language", "en") == "zh"
         confirmed, needs_val, unverified = partition_and_sort_findings(findings)
         lines: List[str] = [
             f"# {'信息安全问题总览报告 (Security Issues)' if is_zh else 'Security Issues Summary Report'}",
@@ -1526,11 +1527,48 @@ class ReportGenerator:
             "languages": languages,
             "metrics": metrics,
             "findings_summary": findings_summary,
+            "coverage": self._derive_portable_coverage(coverage_summary or {}, base),
             "injection_alerts": injection_alerts,
         }
         portable_export = self._masker.sanitize_layer_b2(portable_export, lock_export=True)
         self._enforce_export_whitelist(portable_export)
         return portable_export
+
+    @staticmethod
+    def _derive_portable_coverage(
+        coverage_summary: Dict[str, Any],
+        base: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Two B2-safe aggregate coverage statistics for cross-partition merge.
+
+        - ``context_coverage_ratio``: context_supplied / inventoried lines
+          (same semantics as SelfReview SLO ``context_coverage_ratio``),
+          recomputed from the live coverage summary; a previously exported
+          base value wins when the summary lacks the inputs.
+        - ``cards_cited_distinct``: passed through from the finalize-produced
+          base document (only the SelfReview stage can count cited cards).
+
+        Missing inputs stay ``None`` -- never fabricated 0 (design principle 8).
+        """
+        base_cov = base.get("coverage") if isinstance(base.get("coverage"), dict) else {}
+        totals = coverage_summary.get("dimension_covered_lines") or {}
+        inv_lines = totals.get("inventoried")
+        ctx_lines = totals.get("context_supplied")
+        ratio: Any = None
+        if (
+            isinstance(inv_lines, (int, float))
+            and not isinstance(inv_lines, bool)
+            and isinstance(ctx_lines, (int, float))
+            and not isinstance(ctx_lines, bool)
+            and inv_lines > 0
+        ):
+            ratio = round(float(ctx_lines) / float(inv_lines), 4)
+        base_ratio = base_cov.get("context_coverage_ratio")
+        cards = base_cov.get("cards_cited_distinct")
+        return {
+            "context_coverage_ratio": base_ratio if base_ratio is not None else ratio,
+            "cards_cited_distinct": cards if isinstance(cards, int) and not isinstance(cards, bool) else None,
+        }
 
     @staticmethod
     def _derive_portable_language_stats(

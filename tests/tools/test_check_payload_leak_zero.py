@@ -91,6 +91,34 @@ class TestPayloadLeakZeroAutomation(unittest.TestCase):
             self.assertTrue(any("acme" in t for t in terms))
             self.assertNotIn("tok", terms)
 
+    def test_terms_from_lessons_operator_precedence(self):
+        """Regression (2026-12-11 external review): the charset/length guard
+        and the special-character test were joined by an unparenthesized
+        ``or`` -- any span containing ``.`` or ``/`` bypassed the length AND
+        charset checks entirely (e.g. ``a.b`` became a scan term)."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "check_payload_leak_zero", str(TOOL)
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            lessons = Path(td) / "lessons.md"
+            lessons.write_text(
+                "# Lessons\n"
+                "short dotted `a.b` and slashed `x/y` must stay excluded\n"
+                "legit dotted `acme.core.handler` and slashed `var/acme/log` stay included\n"
+                "bad charset `acme;rm -rf` stays excluded\n",
+                encoding="utf-8",
+            )
+            terms = mod.terms_from_lessons(lessons)
+            self.assertNotIn("a.b", terms)
+            self.assertNotIn("x/y", terms)
+            self.assertNotIn("acme;rm -rf", terms)
+            self.assertIn("acme.core.handler", terms)
+            self.assertIn("var/acme/log", terms)
+
 
 if __name__ == "__main__":
     unittest.main()

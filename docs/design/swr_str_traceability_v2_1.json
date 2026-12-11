@@ -2108,7 +2108,7 @@
         "L1",
         "L2"
       ],
-      "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费",
+      "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费；遇活跃 long 锁经 control/ 收件箱投递 patch-holes 消息且由 driver 消费（CONTROL_KINDS 白名单，2026-12-11 外审修复）",
       "evidence": [
         "tests/e2e/test_patch_holes.py"
       ],
@@ -2236,7 +2236,7 @@
         "L1",
         "L5"
       ],
-      "clause": "usage 信封已核证遥测字段：真宿主实测字段名（total_cost_usd/modelUsage.{contextWindow,maxOutputTokens,canonicalModel}/缓存计数/subagent_stats）经 _enrich_verified_host_fields 进 worker_result $defs/usage 可选键；宿主缺即键不出现（绝不发明）、声明 unavailable 的块不部分增补、Codex 形态无 cost 键、增补后过权威 Schema 校验",
+      "clause": "usage 信封已核证遥测字段：真宿主实测字段名（total_cost_usd/modelUsage.{contextWindow,maxOutputTokens,canonicalModel}/缓存计数/subagent_stats）经 _enrich_verified_host_fields 进 worker_result $defs/usage 可选键；宿主缺即键不出现（绝不发明）、声明 unavailable 的块不部分增补、Codex 形态无 cost 键、增补后过权威 Schema 校验；适配器传入完整宿主信封（非仅 usage 块）并经 build_usage 九字段透传 usage.json（2026-12-11 外审修复）",
       "evidence": [
         "tests/hosts/test_usage_envelope_claude_fields.py"
       ],

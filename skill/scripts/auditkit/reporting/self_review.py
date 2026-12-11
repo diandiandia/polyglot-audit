@@ -658,6 +658,18 @@ class SelfReviewCollector:
         # by the ReportGenerator, which owns the generation context.
         raw_portable: Dict[str, Any] = {
             "export_locked": True,
+            # Aggregate coverage statistics consumed by consolidate_runs /
+            # report --merge-runs (numbers only; missing stays null). Without
+            # this key every merged partition reported coverage ratio None
+            # and zero-cited detection never fired.
+            "coverage": {
+                "context_coverage_ratio": slos["context_coverage_ratio"].get("value"),
+                "cards_cited_distinct": (
+                    len(stats.get("cited_card_ids"))
+                    if isinstance(stats.get("cited_card_ids"), list)
+                    else None
+                ),
+            },
             "metrics": {
                 k: (
                     {"value": v.get("value"), **({"reason": str(v["reason"])} if v.get("reason") else {})}

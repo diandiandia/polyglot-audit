@@ -813,7 +813,7 @@ class AuditService:
                 plan_denoms = dict(plan_out["denominators"])
                 recon_unit = self._build_recon_unit(units, snapshot_id)
                 mf_widths = {
-                    str(f.get("path") or ""): (int(f.get("size_bytes") or 0), max(1, int(f.get("lines") or 1)))
+                    str(f.get("path") or ""): (int(f.get("bytes") or 0), max(1, int(f.get("line_count") or 1)))
                     for f in (manifest.files or [])
                     if isinstance(f, dict) and f.get("path")
                 }
@@ -1551,6 +1551,13 @@ class AuditService:
 
         file_contents = self._read_packet_files(run_path, unit)
         guard_summary = self._load_guard_summary(conn, run_id)
+        # Frozen manifest widths feed the continuation packer: without these
+        # the packer degrades to its constant chars-per-line fallback and
+        # mis-sizes parallel continuation batches (sf-002 fan-out honesty).
+        manifest_files = [
+            {"path": p, "bytes": b, "line_count": lc}
+            for p, (b, lc) in self._manifest_widths(run_path).items()
+        ]
 
         def _effective_unit_language(u: Dict[str, Any]) -> str:
             u_lang = str((u or {}).get("language") or "").strip().lower()
@@ -1595,6 +1602,7 @@ class AuditService:
                 guard_summary=guard_summary,
                 language_index=recon_lang_idx,
                 base_language_index=recon_base_idx,
+                manifest_files=manifest_files,
             )
         elif kind == "verify":
             # SDR21-029①: the verify packet MUST carry the complete structure
@@ -1717,6 +1725,7 @@ class AuditService:
                 guard_summary=guard_summary,
                 language_index=primary_index,
                 base_language_index=base_index,
+                manifest_files=manifest_files,
                 # SWR21-018: deliver the S1 falsification directive inside
                 # <untrusted_derived> so the worker knows exactly which
                 # unproven guard claim to attack on the edge entrypoints.
@@ -4565,6 +4574,27 @@ class AuditService:
             record["input_tokens"] = usage["input_tokens"]
         if isinstance(usage.get("output_tokens"), int) and not isinstance(usage.get("output_tokens"), bool):
             record["output_tokens"] = usage["output_tokens"]
+        # SDR21-012 verified-host fields: pass through into the usage.json
+        # record when the envelope carried them (absence stays absence). The
+        # LEDGER usage_records COLUMN stays slim by design (migration batch is
+        # a documented follow-up); this passthrough closes the artifact side.
+        for key in (
+            "cost_usd",
+            "context_window_tokens",
+            "max_output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "model",
+            "subagent_spawned",
+            "subagent_completed",
+            "subagent_failed",
+        ):
+            val = usage.get(key)
+            if key == "model":
+                if isinstance(val, str) and val:
+                    record[key] = val
+            elif isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                record[key] = val
         return record
 
     # ------------------------------------------------------------------

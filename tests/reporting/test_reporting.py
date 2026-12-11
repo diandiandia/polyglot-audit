@@ -339,6 +339,21 @@ class TestReporting(ReportingTestBase):
         self.assertIn("klingon", report)  # fallback recorded in the report header
         self.assertIn("zh", report)
 
+    def test_security_issues_md_follows_report_language_zh(self):
+        """Regression (2026-12-11 external review): the zh branch keyed the
+        language off ``self._lang.lang`` (attribute is ``language``), so
+        getattr's default pinned SECURITY-ISSUES.md to English regardless of
+        report_language."""
+        self.generate(generator=self.make_generator(language="zh"))
+        text = self.read("report/SECURITY-ISSUES.md")
+        self.assertIn("信息安全问题总览报告", text)
+        self.assertNotIn("Security Issues Summary Report", text)
+
+    def test_security_issues_md_english_default(self):
+        self.generate()
+        text = self.read("report/SECURITY-ISSUES.md")
+        self.assertIn("Security Issues Summary Report", text)
+
     def test_generation_id_in_all_attached_reports(self):
         gen_id = self.generate()
         for fname in (

@@ -63,6 +63,21 @@ class TestConsolidateOutDirValidation(unittest.TestCase):
         self.assertTrue((out / "FINAL-LESSONS.md").is_file())
         self.assertTrue(merged.get("written_files") or merged.get("final_security_issues_md") or True)
 
+    def test_merge_reads_portable_coverage_aggregates(self):
+        """Regression (2026-12-11 external review): consolidate read a
+        top-level ``coverage`` key that portable.json never carried, so every
+        partition showed coverage ``unknown`` and zero-cited detection never
+        fired. The B2 export now carries the two aggregate statistics."""
+        portable = {"coverage": {"context_coverage_ratio": 0.42, "cards_cited_distinct": 0}}
+        (self.rdir / "skill-review" / "portable.json").write_text(
+            json.dumps(portable), encoding="utf-8"
+        )
+        out = self.tmp / "final-out-cov"
+        merged = consolidate_runs([self.rdir], output_dir=out)
+        lessons = merged.get("consolidated_lessons_md") or ""
+        self.assertIn("0.4200", lessons)  # ratio rendered, not "unknown"
+        self.assertIn("card_coverage", lessons)  # zero-cited detection fired
+
 
 if __name__ == "__main__":
     unittest.main()

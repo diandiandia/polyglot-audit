@@ -158,7 +158,7 @@
 | 故障恢复 | `STR21-127` | SWR21-013 | L1 | salvage 中断滞留 salvaging 后幂等重入重放并保持 salvaged_from_corrupt | test_event_replay | EVIDENCED |
 | 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断 | test_concurrency_probe | EVIDENCED |
 | 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 阻断、普通披露进检查消息 | test_swr_026, test_pipeline_closure | EVIDENCED |
-| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞 | test_patch_holes | EVIDENCED |
+| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes） | test_patch_holes | EVIDENCED |
 | 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters | EVIDENCED |
 | 宿主 | `STR21-132` | SWR21-017 | L1 | `--task-timeout` 未指定时按 max(600, min(3600, 120 + packet_max_chars//300)) 推导并在 run 回执 `task_timeout_effective` 披露 | test_adapters | EVIDENCED |
 | 流水线 | `STR21-133` | SWR21-018 | L1 | repair-context 注入信任边界：被拒载荷摘录（≤4000 chars）经 `<untrusted_derived>` 包裹 + 闭合标签转义进续跑包 | test_repair_context | EVIDENCED |
@@ -166,7 +166,7 @@
 | 入口 | `STR21-135` | SWR21-013, SWR21-017 | L1, L2 | `--top-up` 可重复多桶成对应用（单短锁逐对结算）、逐桶回执含 `verify_sync_rule` 公式披露、不解除 paused | test_cli | EVIDENCED |
 | 流水线 | `STR21-136` | SWR21-013, SWR21-017, SWR21-018 | L1, L2 | 包预算三级优先（packet_max_chars > 窗口公式 > 16000）如实生效（24000 配置不回落）；prepare 扇出估算 est_hunt_packets/warnings 告警接线 | test_packet_budget_precedence, test_v21_fixes_regression | EVIDENCED |
 | 报告 | `STR21-137` | SWR21-024 | L1 | fidelity_report 跨 run 分保真度披露：卷宗只读、按语言×保真层聚合裁决计数、缺失 null+原因、零排名声明 | test_fidelity_report | EVIDENCED |
-| 宿主 | `STR21-138` | SWR21-015 | L1, L5 | usage 信封已核证遥测字段（cost/上下文窗口/模型/缓存/子代理）：宿主缺即键不出现、unavailable 不增补、Codex 无 cost、过权威 Schema | test_usage_envelope_claude_fields | EVIDENCED |
+| 宿主 | `STR21-138` | SWR21-015 | L1, L5 | usage 信封已核证遥测字段（cost/上下文窗口/模型/缓存/子代理）：宿主缺即键不出现、unavailable 不增补、Codex 无 cost、过权威 Schema；适配器整封传入 + `build_usage` 九字段透传 usage.json | test_usage_envelope_claude_fields | EVIDENCED |
 | 报告 | `STR21-139` | SWR21-024 | L1 | cards_cited 引用率权威源=磁盘 result.json（X-01：账本回执瘦身曾致 5/5 run 恒 0/150）；缺盘回退账本回执 | test_v21_service_features | EVIDENCED |
 | 报告 | `STR21-140` | SWR21-024 | L1 | 错误检测器只计真失败 attempt_failed（X-02：记账缺口归 AUTO-03），文案 failure 语义、零失败无告警 | test_v21_fixes_regression | EVIDENCED |
 | 流水线 | `STR21-141` | SWR21-019 | L1, L2 | connector 配对预算自适应 connector_pairing_estimate（X-03：大集放大至硬顶 20000 非固定 200），缺口带 frontiers/probes/evaluations 计数 | test_connector_disposition, test_v21_fixes_regression | EVIDENCED |
