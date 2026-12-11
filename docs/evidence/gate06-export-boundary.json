@@ -18,10 +18,10 @@
       "mask"
     ],
     "exit_code": 0,
-    "unittest_summary": "Ran 12 tests in 0.242s",
+    "unittest_summary": "Ran 14 tests in 0.498s",
     "unittest_result": "OK"
   },
-  "generated_at": "2026-11-18T13:49:57Z",
+  "generated_at": "2026-12-11T15:21:15Z",
   "environment": {
     "python_version": "3.14.4",
     "platform": "Linux-7.0.12-linuxkit-aarch64-with-glibc2.43",
@@ -32,15 +32,15 @@
     "memory_total_bytes": 17007304704
   },
   "status": "pass",
-  "summary": "导出边界定向测试通过: passed=12, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 12 项断言。",
+  "summary": "导出边界定向测试通过: passed=13, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 13 项断言。",
   "counts": {
-    "passed": 12,
+    "passed": 13,
     "failed": 0,
     "errors": 0,
     "skipped": 0,
     "expected_failures": 0,
     "unexpected_successes": 0,
-    "total": 12
+    "total": 13
   },
   "key_assertions": [
     {
@@ -99,7 +99,12 @@
       "detail": null
     },
     {
-      "test_id": "tests.swr.test_swr_031.TestSWR031LessonsArchive.test_complete_run_archives_lessons_md_per_template",
+      "test_id": "tests.reporting.test_reporting.TestV21ReportingContracts.test_dual_layer_secret_masker_b1_preserves_paths_and_b2_filters_private_tokens",
+      "outcome": "ok",
+      "detail": null
+    },
+    {
+      "test_id": "tests.reporting.test_reporting.TestV21ReportingContracts.test_stage_and_publish_dashboard_offload_exports_and_salvaged_lock",
       "outcome": "ok",
       "detail": null
     }

@@ -9,7 +9,7 @@
     "orchestrator_exit_code": 0,
     "orchestrator_result": "NO FAILURES OR ERRORS (missing/skipped categories remain honestly unclaimed)"
   },
-  "generated_at": "2026-11-18T13:48:25Z",
+  "generated_at": "2026-12-11T15:18:59Z",
   "environment": {
     "python_version": "3.14.4",
     "platform": "Linux-7.0.12-linuxkit-aarch64-with-glibc2.43",
@@ -20,75 +20,81 @@
     "memory_total_bytes": 17007304704
   },
   "status": "pass",
-  "summary": "类别 deterministic: tests=915 fail=0 error=0 skipped=0 耗时 29.3s",
+  "summary": "类别 deterministic: tests=1284 fail=0 error=0 skipped=1 耗时 89.4s（1 项跳过，单列不计入通过分母）",
   "counts": {
-    "tests": 915,
+    "tests": 1284,
     "fail": 0,
     "error": 0,
-    "skipped": 0,
+    "skipped": 1,
     "missing_suites": 0
   },
-  "duration_seconds": 29.3,
-  "skipped_or_missing_suites": [],
+  "duration_seconds": 89.4,
+  "skipped_or_missing_suites": [
+    {
+      "suite": "Analysis, Verifier, & Rating",
+      "skipped": 1,
+      "status": "PASS"
+    }
+  ],
   "suites": [
     {
       "category": "deterministic",
       "suite": "Contracts & Schemas",
-      "tests": 31,
+      "tests": 73,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.0,
+      "duration_seconds": 1.5,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Snapshot & Paths",
-      "tests": 81,
+      "tests": 98,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.1,
+      "duration_seconds": 0.2,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Ledger, Tasks, & Budget",
-      "tests": 41,
+      "tests": 44,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.8,
+      "duration_seconds": 4.0,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Analysis, Verifier, & Rating",
-      "tests": 118,
+      "tests": 155,
       "fail": 0,
       "error": 0,
-      "skipped": 0,
-      "duration_seconds": 0.0,
+      "skipped": 1,
+      "duration_seconds": 0.1,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Knowledge Catalog & 150 Cards",
-      "tests": 21,
+      "tests": 27,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.0,
+      "duration_seconds": 0.6,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Reporting & Coverage",
-      "tests": 40,
+      "tests": 78,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.3,
+      "duration_seconds": 0.7,
       "status": "PASS"
     },
     {
@@ -98,13 +104,13 @@
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 0.3,
+      "duration_seconds": 0.8,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Holdout Wiring (synthetic corpus)",
-      "tests": 12,
+      "tests": 16,
       "fail": 0,
       "error": 0,
       "skipped": 0,
@@ -114,41 +120,51 @@
     {
       "category": "deterministic",
       "suite": "End-to-End Synthetics",
-      "tests": 81,
+      "tests": 118,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 4.7,
+      "duration_seconds": 24.9,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "SWR Acceptance (per-SWR tests/swr)",
-      "tests": 320,
+      "tests": 325,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 2.3,
+      "duration_seconds": 8.9,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "CLI Determinism",
-      "tests": 59,
+      "tests": 121,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 6.6,
+      "duration_seconds": 21.2,
       "status": "PASS"
     },
     {
       "category": "deterministic",
       "suite": "Host Adapters (mock)",
-      "tests": 103,
+      "tests": 171,
       "fail": 0,
       "error": 0,
       "skipped": 0,
-      "duration_seconds": 14.2,
+      "duration_seconds": 26.4,
+      "status": "PASS"
+    },
+    {
+      "category": "deterministic",
+      "suite": "Tools & Release Evidence",
+      "tests": 50,
+      "fail": 0,
+      "error": 0,
+      "skipped": 0,
+      "duration_seconds": 0.1,
       "status": "PASS"
     }
   ],

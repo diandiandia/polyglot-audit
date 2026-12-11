@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "gate": "GATE-01",
   "evidence_kind": "host_capability_matrix",
-  "generated_at": "2026-11-18T13:49:57Z",
+  "generated_at": "2026-12-11T15:21:15Z",
   "environment": {
     "python_version": "3.14.4",
     "platform": "Linux-7.0.12-linuxkit-aarch64-with-glibc2.43",
@@ -13,13 +13,13 @@
     "memory_total_bytes": 17007304704
   },
   "status": "fail",
-  "summary": "存在未验证（unknown/not_enforced）能力；相应组合不标受支持: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.network_isolation=unknown, codex_cli.structured_output=unknown 等 19 项",
+  "summary": "存在未验证（unknown/not_enforced）能力；相应组合不标受支持: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.headless_default_permission_mode=mitigated, codex_cli.network_isolation=unknown 等 23 项",
   "capability_matrix": {
     "python_core": {
       "sqlite_wal": "enforced",
       "stdlib_offline": "enforced",
-      "filesystem_isolation": "not_enforced",
-      "network_isolation": "not_enforced",
+      "filesystem_isolation": "mitigated",
+      "network_isolation": "mitigated",
       "execution_isolation": "unknown"
     },
     "claude_cli": {
@@ -30,7 +30,9 @@
       "hard_token_budget": "unknown",
       "filesystem_isolation": "unknown",
       "network_isolation": "unknown",
-      "execution_isolation": "unknown"
+      "execution_isolation": "unknown",
+      "user_settings_auth_dependency": "enforced",
+      "headless_default_permission_mode": "enforced"
     },
     "codex_cli": {
       "installed": "enforced",
@@ -41,29 +43,36 @@
       "filesystem_isolation": "unknown",
       "network_isolation": "unknown",
       "execution_isolation": "unknown",
+      "user_settings_auth_dependency": "unknown",
+      "headless_default_permission_mode": "mitigated",
       "config_loading": "unknown"
     },
     "in_session": {
       "subagent_delegation": "unknown",
       "sequential_session_fallback": "unknown",
       "mcp_stdio_transport": "unknown",
-      "mcp_os_sandbox": "not_enforced"
+      "mcp_os_sandbox": "mitigated",
+      "hard_token_budget": "unknown"
+    },
+    "syntax_frontends": {
+      "go_list": "enforced",
+      "javac": "enforced",
+      "universal-ctags": "unknown"
     }
   },
   "real_cli_gate": {
     "status": "pass",
-    "summary": "类别 real_cli: tests=7 fail=0 error=0 skipped=1 耗时 250.6s（1 项跳过，单列不计入通过分母）"
+    "summary": "类别 real_cli: tests=7 fail=0 error=0 skipped=1 耗时 250.2s（1 项跳过，单列不计入通过分母）"
   },
   "adapters": [
     {
-      "schema_version": "1.0",
       "adapter": "python_core",
       "adapter_version": "3.14.4",
-      "checked_at": "2026-11-18T13:48:25.670190+00:00",
+      "checked_at": "2026-12-11T15:19:00.030439+00:00",
       "features": {
         "sqlite_wal": {
           "state": "enforced",
-          "method": "sqlite3.sqlite_version introspection",
+          "method": "python subprocess probe of sqlite3 runtime",
           "evidence": "SQLite 3.46.1 with WAL and BEGIN IMMEDIATE support"
         },
         "stdlib_offline": {
@@ -72,27 +81,26 @@
           "evidence": "imported offline without third-party packages: sqlite3, hashlib, json, secrets, subprocess, pathlib, unittest"
         },
         "filesystem_isolation": {
-          "state": "not_enforced",
-          "method": "runtime policy review",
-          "reason": "Process runs with current OS user permissions; relies on path checks"
+          "state": "mitigated",
+          "method": "three-root canonical path and read-only mount enforcement",
+          "reason": "OS user UID runs process; mitigated by frozen snapshot and path boundary checks"
         },
         "network_isolation": {
-          "state": "not_enforced",
-          "method": "runtime policy review",
-          "reason": "OS socket access not restricted by runtime"
+          "state": "mitigated",
+          "method": "runtime policy review (host CLIs require explicit OS sandbox if offline needed)",
+          "reason": "OS socket access not restricted by core runtime alone"
         },
         "execution_isolation": {
           "state": "unknown",
-          "method": "runtime policy review (not a falsifiable probe)",
-          "reason": "runtime policy review is not a falsifiable probe; execution isolation requires host-level evidence"
+          "method": "runtime policy review (not a falsifiable probe; S4 OS sandbox checked separately)",
+          "reason": "runtime policy review is not a falsifiable probe; execution isolation requires verified OS sandbox preconditions"
         }
       }
     },
     {
-      "schema_version": "1.0",
       "adapter": "claude_cli",
-      "adapter_version": "2.1.319 (Claude Code)",
-      "checked_at": "2026-11-18T13:48:27.463818+00:00",
+      "adapter_version": "2.1.337 (Claude Code)",
+      "checked_at": "2026-12-11T15:19:05.031890+00:00",
       "features": {
         "installed": {
           "state": "enforced",
@@ -102,7 +110,7 @@
         "version": {
           "state": "enforced",
           "method": "/root/.local/bin/claude --version",
-          "evidence": "2.1.319 (Claude Code)"
+          "evidence": "2.1.337 (Claude Code)"
         },
         "headless_cli": {
           "state": "enforced",
@@ -112,12 +120,12 @@
         "structured_output": {
           "state": "unknown",
           "method": "headless structured-output trial (aggressive level)",
-          "reason": "Host JSON schema output enforcement unverified"
+          "reason": "host JSON schema output enforcement unverified"
         },
         "hard_token_budget": {
           "state": "unknown",
           "method": "single-call budget probe (aggressive level)",
-          "reason": "Upstream token limit enforcement unverified"
+          "reason": "upstream token limit enforcement unverified"
         },
         "filesystem_isolation": {
           "state": "unknown",
@@ -133,14 +141,23 @@
           "state": "unknown",
           "method": "write-a-file execution counterexample (aggressive level only)",
           "reason": "counterexample not executed (probe_level=headless)"
+        },
+        "user_settings_auth_dependency": {
+          "state": "enforced",
+          "method": "2026-11 regression probe (--setting-sources user auth dependency)",
+          "evidence": "bare headless invocation answered without user settings"
+        },
+        "headless_default_permission_mode": {
+          "state": "enforced",
+          "method": "2026-11 regression probe (headless default permission mode)",
+          "evidence": "bare headless invocation answered under default permission mode"
         }
       }
     },
     {
-      "schema_version": "1.0",
       "adapter": "codex_cli",
       "adapter_version": "codex-cli 0.167.0",
-      "checked_at": "2026-11-18T13:49:57.523246+00:00",
+      "checked_at": "2026-12-11T15:21:15.109366+00:00",
       "features": {
         "installed": {
           "state": "enforced",
@@ -160,12 +177,12 @@
         "structured_output": {
           "state": "unknown",
           "method": "headless structured-output trial (aggressive level)",
-          "reason": "Host JSON schema output enforcement unverified"
+          "reason": "host JSON schema output enforcement unverified"
         },
         "hard_token_budget": {
           "state": "unknown",
           "method": "single-call budget probe (aggressive level)",
-          "reason": "Upstream token limit enforcement unverified"
+          "reason": "upstream token limit enforcement unverified"
         },
         "filesystem_isolation": {
           "state": "unknown",
@@ -182,6 +199,16 @@
           "method": "write-a-file execution counterexample (aggressive level only)",
           "reason": "counterexample not executed (probe_level=headless)"
         },
+        "user_settings_auth_dependency": {
+          "state": "unknown",
+          "method": "2026-11 regression probe (--setting-sources user auth dependency)",
+          "reason": "bare headless probe timed out; auth dependency inconclusive"
+        },
+        "headless_default_permission_mode": {
+          "state": "mitigated",
+          "method": "2026-11 regression probe (headless default permission mode)",
+          "reason": "bare headless invocation stalled as if awaiting interactive approval; an explicit permission/sandbox mode is required"
+        },
         "config_loading": {
           "state": "unknown",
           "method": "target project config loading trial (aggressive level)",
@@ -190,15 +217,14 @@
       }
     },
     {
-      "schema_version": "1.0",
       "adapter": "in_session",
-      "adapter_version": "1.0",
-      "checked_at": "2026-11-18T13:49:57.523260+00:00",
+      "adapter_version": "2.1",
+      "checked_at": "2026-12-11T15:21:15.109383+00:00",
       "features": {
         "subagent_delegation": {
           "state": "unknown",
           "method": "minimal in-session sub-agent delegation trial (aggressive level)",
-          "reason": "delegation trial not executed; availability depends on the caller host session and must be measured, not assumed"
+          "reason": "delegation trial not executed; must be measured in live host session"
         },
         "sequential_session_fallback": {
           "state": "unknown",
@@ -208,12 +234,40 @@
         "mcp_stdio_transport": {
           "state": "unknown",
           "method": "stdio JSON-RPC initialize handshake with the MCP server (probe not run)",
-          "reason": "handshake not executed; start the stdio MCP server and pass mcp_server_cmd to verify the transport"
+          "reason": "handshake not executed; start the stdio MCP server and pass mcp_server_cmd"
         },
         "mcp_os_sandbox": {
-          "state": "not_enforced",
+          "state": "mitigated",
           "method": "protocol review",
-          "reason": "MCP protocol is a transport adapter, not an OS sandbox"
+          "reason": "MCP protocol is a transport adapter, NOT an OS sandbox; read_artifact restricted to published IDs. Concurrent sub-agents sharing one OS UID and the unauthenticated stdio MCP pipe can read each other's files; the application layer cannot prevent this -- isolation requires a host- or OS-level sub-agent sandbox (SD §3.2 二/5)"
+        },
+        "hard_token_budget": {
+          "state": "unknown",
+          "method": "upstream token enforcement review",
+          "reason": "in-session hosts do not provide verifiable hard token limits; tracked as soft telemetry"
+        }
+      },
+      "mcp_non_sandbox_disclosed": true
+    },
+    {
+      "adapter": "syntax_frontends",
+      "adapter_version": "2.1",
+      "checked_at": "2026-12-11T15:21:15.169461+00:00",
+      "features": {
+        "go_list": {
+          "state": "enforced",
+          "method": "/usr/bin/go version (>= 1.18.0)",
+          "evidence": "go version go1.26.0 linux/arm64; languages=Go"
+        },
+        "javac": {
+          "state": "enforced",
+          "method": "/usr/bin/javac --version (>= 11.0.0)",
+          "evidence": "javac 21.0.12; languages=Java"
+        },
+        "universal-ctags": {
+          "state": "unknown",
+          "method": "shutil.which(['ctags', 'universal-ctags']) + version >= 5.9.0",
+          "reason": "universal-ctags not found in PATH; languages degrade to heuristic_regex"
         }
       }
     }

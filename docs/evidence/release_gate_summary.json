@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0",
   "tool": "tools/generate_release_evidence.py",
-  "requirement": "DSR-051 / SR-029 / SWR-026",
-  "run_id": "ev-ad550f2c",
-  "generated_at": "2026-11-18T13:49:57Z",
+  "requirement": "SDR21-039..043 / SWR21-025 (v1: DSR-051 / SR-029 / SWR-026)",
+  "run_id": "ev-8a9f0ade",
+  "generated_at": "2026-12-11T15:21:15Z",
   "environment": {
     "python_version": "3.14.4",
     "platform": "Linux-7.0.12-linuxkit-aarch64-with-glibc2.43",
@@ -16,12 +16,37 @@
   "verdict": "release_blocked",
   "release_allowed": false,
   "release_gate": {
-    "schema_version": "1.0",
+    "schema_version": "2.1",
     "verdict": "release_blocked",
     "release_allowed": false,
+    "support_claims_blocked": true,
+    "blocked_capabilities": [
+      "claude_cli.execution_isolation=unknown",
+      "claude_cli.filesystem_isolation=unknown",
+      "claude_cli.hard_token_budget=unknown",
+      "claude_cli.network_isolation=unknown",
+      "claude_cli.structured_output=unknown",
+      "codex_cli.config_loading=unknown",
+      "codex_cli.execution_isolation=unknown",
+      "codex_cli.filesystem_isolation=unknown",
+      "codex_cli.hard_token_budget=unknown",
+      "codex_cli.headless_cli=unknown",
+      "codex_cli.headless_default_permission_mode=mitigated",
+      "codex_cli.network_isolation=unknown",
+      "codex_cli.structured_output=unknown",
+      "codex_cli.user_settings_auth_dependency=unknown",
+      "in_session.hard_token_budget=unknown",
+      "in_session.mcp_os_sandbox=mitigated",
+      "in_session.mcp_stdio_transport=unknown",
+      "in_session.sequential_session_fallback=unknown",
+      "in_session.subagent_delegation=unknown",
+      "python_core.execution_isolation=unknown",
+      "python_core.filesystem_isolation=mitigated",
+      "python_core.network_isolation=mitigated",
+      "syntax_frontends.universal-ctags=unknown"
+    ],
     "gates": [
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-01",
         "status": "fail",
         "checks": [
@@ -29,14 +54,13 @@
             "check_id": "GATE-01-b",
             "name": "Real-host capability verification",
             "status": "fail",
-            "message": "必需能力未在真实宿主验证（unknown 不标支持）: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.network_isolation=unknown, codex_cli.structured_output=unknown, in_session.mcp_os_sandbox=not_enforced, in_session.mcp_stdio_transport=unknown, in_session.sequential_session_fallback=unknown, in_session.subagent_delegation=unknown, python_core.execution_isolation=unknown, python_core.filesystem_isolation=not_enforced, python_core.network_isolation=not_enforced"
+            "message": "必需能力未在真实宿主验证（unknown 不标支持）: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.headless_default_permission_mode=mitigated, codex_cli.network_isolation=unknown, codex_cli.structured_output=unknown, codex_cli.user_settings_auth_dependency=unknown, in_session.hard_token_budget=unknown, in_session.mcp_os_sandbox=mitigated, in_session.mcp_stdio_transport=unknown, in_session.sequential_session_fallback=unknown, in_session.subagent_delegation=unknown, python_core.execution_isolation=unknown, python_core.filesystem_isolation=mitigated, python_core.network_isolation=mitigated, syntax_frontends.universal-ctags=unknown"
           }
         ],
         "revision": 0,
         "reason": "存在 unknown/unverified 必需能力"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-02",
         "status": "pass",
         "checks": [
@@ -44,14 +68,13 @@
             "check_id": "GATE-02-a",
             "name": "用并发/崩溃/迟到提交及快照竞态夹具验证一致性，给出文件系统适用范围。",
             "status": "pass",
-            "message": "类别 fault_injection: tests=7 fail=0 error=0 skipped=0 耗时 0.1s"
+            "message": "类别 fault_injection: tests=10 fail=0 error=0 skipped=0 耗时 1.3s"
           }
         ],
         "revision": 0,
-        "reason": "类别 fault_injection: tests=7 fail=0 error=0 skipped=0 耗时 0.1s"
+        "reason": "类别 fault_injection: tests=10 fail=0 error=0 skipped=0 耗时 1.3s"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-03",
         "status": "fail",
         "checks": [
@@ -66,7 +89,6 @@
         "reason": "用量遥测已实测不可用并诚实降级归档（attempts_total=26, availability={'unavailable': 26}）；按 SD §5.2 只能以明确的软预算/任务预算模式发布，发布说明为关闭前置（release_note_required=True）——token/费用硬预算主张仍无证据，未经发布说明与设计审查确认不得放行发布。"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-04",
         "status": "fail",
         "checks": [
@@ -74,14 +96,13 @@
             "check_id": "GATE-04-a",
             "name": "逐语言评审 150 类的公开依据、适用性和正反例，实际测量跨单元与留出语料。",
             "status": "fail",
-            "message": "已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=37, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
+            "message": "已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=23, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
           }
         ],
         "revision": 0,
-        "reason": "已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=37, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
+        "reason": "已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=23, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-05",
         "status": "pass",
         "checks": [
@@ -89,14 +110,13 @@
             "check_id": "GATE-05-a",
             "name": "在规定机器、文件分布、预算及统计口径下测量性能、成本与覆盖；公布缺失数据。",
             "status": "pass",
-            "message": "类别 scale: tests=19 fail=0 error=0 skipped=1 耗时 5.5s（1 项跳过，单列不计入通过分母）"
+            "message": "类别 scale: tests=23 fail=0 error=0 skipped=1 耗时 5.6s（1 项跳过，单列不计入通过分母）"
           }
         ],
         "revision": 0,
-        "reason": "类别 scale: tests=19 fail=0 error=0 skipped=1 耗时 5.5s（1 项跳过，单列不计入通过分母）"
+        "reason": "类别 scale: tests=23 fail=0 error=0 skipped=1 耗时 5.6s（1 项跳过，单列不计入通过分母）"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-06",
         "status": "pass",
         "checks": [
@@ -104,14 +124,13 @@
             "check_id": "GATE-06-a",
             "name": "明确导出字段、敏感性、人工审核责任和失败关闭行为；以合成反例测试。",
             "status": "pass",
-            "message": "导出边界定向测试通过: passed=12, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 12 项断言。"
+            "message": "导出边界定向测试通过: passed=13, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 13 项断言。"
           }
         ],
         "revision": 0,
-        "reason": "导出边界定向测试通过: passed=12, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 12 项断言。"
+        "reason": "导出边界定向测试通过: passed=13, skipped=0（跳过单列不计入通过分母）；覆盖白名单失败关闭/默认不导出/秘密脱敏/lessons 不导出共 13 项断言。"
       },
       {
-        "schema_version": "1.0",
         "gate_id": "GATE-07",
         "status": "pass",
         "checks": [
@@ -119,96 +138,98 @@
             "check_id": "GATE-07-a",
             "name": "Python 下限 / Schema 子集 / CLI+MCP 接口版本",
             "status": "pass",
-            "message": "类别 deterministic: tests=915 fail=0 error=0 skipped=0 耗时 29.3s"
+            "message": "类别 deterministic: tests=1284 fail=0 error=0 skipped=1 耗时 89.4s（1 项跳过，单列不计入通过分母）"
           },
           {
             "check_id": "GATE-07-b",
             "name": "Compatibility test suite",
             "status": "pass",
-            "message": "确定性套件代理口径（contracts/snapshot/ledger/analysis/knowledge/reporting/security/holdout-wiring/e2e/swr/CLI 确定性/宿主 mock）: 类别 deterministic: tests=915 fail=0 error=0 skipped=0 耗时 29.3s；stdlib-only 环境检查随 GATE-05 类别运行。"
+            "message": "确定性套件代理口径（contracts/snapshot/ledger/analysis/knowledge/reporting/security/holdout-wiring/e2e/swr/CLI 确定性/宿主 mock）: 类别 deterministic: tests=1284 fail=0 error=0 skipped=1 耗时 89.4s（1 项跳过，单列不计入通过分母）；stdlib-only 环境检查随 GATE-05 类别运行。"
           }
         ],
         "revision": 0,
-        "reason": "类别 deterministic: tests=915 fail=0 error=0 skipped=0 耗时 29.3s"
+        "reason": "类别 deterministic: tests=1284 fail=0 error=0 skipped=1 耗时 89.4s（1 项跳过，单列不计入通过分母）"
       }
     ],
+    "l1_l5_summary": {},
     "blocking": [
-      "GATE-01: fail — 存在 unknown/unverified 必需能力 — 必需能力未在真实宿主验证（unknown 不标支持）: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.network_isolation=unknown, codex_cli.structured_output=unknown, in_session.mcp_os_sandbox=not_enforced, in_session.mcp_stdio_transport=unknown, in_session.sequential_session_fallback=unknown, in_session.subagent_delegation=unknown, python_core.execution_isolation=unknown, python_core.filesystem_isolation=not_enforced, python_core.network_isolation=not_enforced",
+      "GATE-01: fail — 存在 unknown/unverified 必需能力 — 必需能力未在真实宿主验证（unknown 不标支持）: claude_cli.execution_isolation=unknown, claude_cli.filesystem_isolation=unknown, claude_cli.hard_token_budget=unknown, claude_cli.network_isolation=unknown, claude_cli.structured_output=unknown, codex_cli.config_loading=unknown, codex_cli.execution_isolation=unknown, codex_cli.filesystem_isolation=unknown, codex_cli.hard_token_budget=unknown, codex_cli.headless_cli=unknown, codex_cli.headless_default_permission_mode=mitigated, codex_cli.network_isolation=unknown, codex_cli.structured_output=unknown, codex_cli.user_settings_auth_dependency=unknown, in_session.hard_token_budget=unknown, in_session.mcp_os_sandbox=mitigated, in_session.mcp_stdio_transport=unknown, in_session.sequential_session_fallback=unknown, in_session.subagent_delegation=unknown, python_core.execution_isolation=unknown, python_core.filesystem_isolation=mitigated, python_core.network_isolation=mitigated, syntax_frontends.universal-ctags=unknown",
       "GATE-03: fail — 用量遥测已实测不可用并诚实降级归档（attempts_total=26, availability={'unavailable': 26}）；按 SD §5.2 只能以明确的软预算/任务预算模式发布，发布说明为关闭前置（release_note_required=True）——token/费用硬预算主张仍无证据，未经发布说明与设计审查确认不得放行发布。 — 用量遥测已实测不可用并诚实降级归档（attempts_total=26, availability={'unavailable': 26}）；按 SD §5.2 只能以明确的软预算/任务预算模式发布，发布说明为关闭前置（release_note_required=True）——token/费用硬预算主张仍无证据，未经发布说明与设计审查确认不得放行发布。",
-      "GATE-04: fail — 已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=37, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。 — 已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=37, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
+      "GATE-04: fail — 已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=23, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。 — 已自动化：信号级留出语料接线评测（分母=300, 检出 tp=150, 漏报 fn=0, 误报 fp=23, 未决 pending=0, unknown 类别=0/150）。未自动化（保持 unknown）：LLM 在线评测（llm_results=unknown）、独立留出集、150 类逐语言专家评审。"
     ],
+    "disclaimer": "门禁通过仅证明流程完整与账实自洽，不构成零漏洞证明或安全合规认证（gate pass != zero bugs）；任何必需能力或验证层级未实测（unknown）时强制阻断对应支持声明。",
     "conclusion": "发布被阻止：存在 fail/unknown 门禁或未验证（unknown）必需能力；相应组合不标受支持。"
   },
   "orchestrator": {
     "exit_code": 0,
     "total": {
-      "tests": 959,
+      "tests": 1335,
       "fail": 0,
       "error": 0,
-      "skipped": 2,
+      "skipped": 3,
       "missing_suites": 0,
-      "duration_seconds": 376.9
+      "duration_seconds": 437.8
     },
     "result_line": "NO FAILURES OR ERRORS (missing/skipped categories remain honestly unclaimed)",
     "suites": [
       {
         "category": "deterministic",
         "suite": "Contracts & Schemas",
-        "tests": 31,
+        "tests": 73,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.0,
+        "duration_seconds": 1.5,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Snapshot & Paths",
-        "tests": 81,
+        "tests": 98,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.1,
+        "duration_seconds": 0.2,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Ledger, Tasks, & Budget",
-        "tests": 41,
+        "tests": 44,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.8,
+        "duration_seconds": 4.0,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Analysis, Verifier, & Rating",
-        "tests": 118,
+        "tests": 155,
         "fail": 0,
         "error": 0,
-        "skipped": 0,
-        "duration_seconds": 0.0,
+        "skipped": 1,
+        "duration_seconds": 0.1,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Knowledge Catalog & 150 Cards",
-        "tests": 21,
+        "tests": 27,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.0,
+        "duration_seconds": 0.6,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Reporting & Coverage",
-        "tests": 40,
+        "tests": 78,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.3,
+        "duration_seconds": 0.7,
         "status": "PASS"
       },
       {
@@ -218,13 +239,13 @@
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.3,
+        "duration_seconds": 0.8,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Holdout Wiring (synthetic corpus)",
-        "tests": 12,
+        "tests": 16,
         "fail": 0,
         "error": 0,
         "skipped": 0,
@@ -234,41 +255,51 @@
       {
         "category": "deterministic",
         "suite": "End-to-End Synthetics",
-        "tests": 81,
+        "tests": 118,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 4.7,
+        "duration_seconds": 24.9,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "SWR Acceptance (per-SWR tests/swr)",
-        "tests": 320,
+        "tests": 325,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 2.3,
+        "duration_seconds": 8.9,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "CLI Determinism",
-        "tests": 59,
+        "tests": 121,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 6.6,
+        "duration_seconds": 21.2,
         "status": "PASS"
       },
       {
         "category": "deterministic",
         "suite": "Host Adapters (mock)",
-        "tests": 103,
+        "tests": 171,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 14.2,
+        "duration_seconds": 26.4,
+        "status": "PASS"
+      },
+      {
+        "category": "deterministic",
+        "suite": "Tools & Release Evidence",
+        "tests": 50,
+        "fail": 0,
+        "error": 0,
+        "skipped": 0,
+        "duration_seconds": 0.1,
         "status": "PASS"
       },
       {
@@ -278,7 +309,7 @@
         "fail": 0,
         "error": 0,
         "skipped": 1,
-        "duration_seconds": 250.6,
+        "duration_seconds": 250.2,
         "status": "PASS"
       },
       {
@@ -288,27 +319,27 @@
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 91.4,
+        "duration_seconds": 91.3,
         "status": "PASS"
       },
       {
         "category": "fault_injection",
         "suite": "Fault Injection",
-        "tests": 7,
+        "tests": 10,
         "fail": 0,
         "error": 0,
         "skipped": 0,
-        "duration_seconds": 0.1,
+        "duration_seconds": 1.3,
         "status": "PASS"
       },
       {
         "category": "scale",
         "suite": "Performance & Scale",
-        "tests": 19,
+        "tests": 23,
         "fail": 0,
         "error": 0,
         "skipped": 1,
-        "duration_seconds": 5.5,
+        "duration_seconds": 5.6,
         "status": "PASS"
       }
     ]
@@ -327,7 +358,7 @@
   "evidence_inline": {
     "compatibility_tests": {
       "status": "pass",
-      "summary": "确定性套件代理口径（contracts/snapshot/ledger/analysis/knowledge/reporting/security/holdout-wiring/e2e/swr/CLI 确定性/宿主 mock）: 类别 deterministic: tests=915 fail=0 error=0 skipped=0 耗时 29.3s；stdlib-only 环境检查随 GATE-05 类别运行。"
+      "summary": "确定性套件代理口径（contracts/snapshot/ledger/analysis/knowledge/reporting/security/holdout-wiring/e2e/swr/CLI 确定性/宿主 mock）: 类别 deterministic: tests=1284 fail=0 error=0 skipped=1 耗时 89.4s（1 项跳过，单列不计入通过分母）；stdlib-only 环境检查随 GATE-05 类别运行。"
     },
     "gate03_usage": {
       "source_file": "/root/polyglot-audit/docs/evidence/gate03-usage-unavailable.json",
@@ -343,13 +374,13 @@
     "gate06_export_boundary": {
       "status": "pass",
       "counts": {
-        "passed": 12,
+        "passed": 13,
         "failed": 0,
         "errors": 0,
         "skipped": 0,
         "expected_failures": 0,
         "unexpected_successes": 0,
-        "total": 12
+        "total": 13
       },
       "manual_review": {
         "status": "pending",
@@ -371,7 +402,7 @@
       "ok": true,
       "exit_code": 0,
       "status": "ok",
-      "duration_seconds": 377.0
+      "duration_seconds": 437.9
     },
     {
       "step": "evaluate_holdout",
@@ -383,7 +414,7 @@
         "--knowledge",
         "/root/polyglot-audit/skill/knowledge",
         "--out",
-        "/tmp/evidence-holdout-97b0wf_u"
+        "/tmp/evidence-holdout-5462tuqa"
       ],
       "ok": true,
       "exit_code": 0,
@@ -396,12 +427,12 @@
         "/usr/bin/python3",
         "/root/polyglot-audit/tools/probe_isolation.py",
         "--out",
-        "/tmp/evidence-isolation-voidfkvs"
+        "/tmp/evidence-isolation-g3dnm5o8"
       ],
       "ok": true,
       "exit_code": 0,
       "status": "ok",
-      "duration_seconds": 0.1
+      "duration_seconds": 0.0
     },
     {
       "step": "doctor_probe",
@@ -416,7 +447,7 @@
       "ok": true,
       "exit_code": 0,
       "status": "ok",
-      "duration_seconds": 91.9
+      "duration_seconds": 135.2
     },
     {
       "step": "gate03_usage_evidence",
@@ -450,7 +481,7 @@
       "ok": true,
       "exit_code": 0,
       "status": "ok",
-      "duration_seconds": 0.3
+      "duration_seconds": 0.6
     }
   ],
   "manual_pending": [
