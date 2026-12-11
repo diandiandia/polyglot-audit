@@ -242,6 +242,26 @@ class TestCrossDocCountConsistency(unittest.TestCase):
             self.assertNotIn("16 事件/22", text, f"{md.name} still carries the stale event/edge pair")
 
 
+class TestSelfReviewVocabularySync(unittest.TestCase):
+    """knowledge/ is a DAG leaf and must keep its anomaly-category set as a
+    literal; this guard pins the literal to the single source in
+    contracts.types so the two can never drift."""
+
+    def test_admission_categories_match_contracts_source(self):
+        import sys as _sys
+
+        if str(REPO_ROOT / "skill" / "scripts") not in _sys.path:
+            _sys.path.insert(0, str(REPO_ROOT / "skill" / "scripts"))
+        from auditkit.contracts.types import SELF_REVIEW_ANOMALY_CATEGORIES as SOURCE
+        from auditkit.knowledge.admission import CardAdmissionChecker
+
+        self.assertEqual(
+            frozenset(CardAdmissionChecker.SELF_REVIEW_ANOMALY_CATEGORIES),
+            frozenset(SOURCE),
+        )
+
+
 if __name__ == "__main__":
+
 
     unittest.main()

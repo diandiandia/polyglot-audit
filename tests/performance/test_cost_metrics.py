@@ -52,7 +52,9 @@ class TestExactTelemetry(unittest.TestCase):
 
         self.assertEqual(metrics["total_tasks"], 11)
         self.assertEqual(metrics["retries"], 2)
-        self.assertEqual(metrics["stage_tasks"], {"recon": 3, "hunt": 5, "verify": 2, "report": 1})
+        self.assertEqual(
+            metrics["stage_tasks"], {"recon": 3, "hunt": 5, "verify": 2, "prove": 0, "report": 1}
+        )
         # sum of stage tasks == total_tasks (internal consistency)
         self.assertEqual(sum(metrics["stage_tasks"].values()), metrics["total_tasks"])
         self.assertEqual(metrics["tasks_per_kloc"], round(11 / 10.0, 2))
@@ -126,7 +128,7 @@ class TestMissingRateScenarios(unittest.TestCase):
         # The unrecorded stages remain visible as zeros (recorded-as-zero is
         # honest here: absence of a recorded task IS a zero count of tasks),
         # while token absence (unobservable value) stays None.
-        self.assertEqual(len(zero_stages), 3)
+        self.assertEqual(len(zero_stages), 4)  # recon/hunt/verify/report + prove now tracked
         self.assertIsNone(metrics["total_tokens"])
 
     def test_retry_numerator_separable_from_base_count(self):
