@@ -60,7 +60,7 @@ class CostTracker:
         self.candidate_count: Optional[int] = None
         self.usage_covered: Optional[int] = None
         self.usage_total: Optional[int] = None
-        self.stage_tasks: Dict[str, int] = {"recon": 0, "hunt": 0, "verify": 0, "report": 0}
+        self.stage_tasks: Dict[str, int] = {"recon": 0, "hunt": 0, "verify": 0, "prove": 0, "report": 0}
         # O-03: executed tasks per stage (settled done / quarantined / failed
         # work actually processed), recorded by the LED wiring. Empty until a
         # caller records them; only then do the rates use the executed

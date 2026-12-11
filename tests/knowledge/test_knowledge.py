@@ -207,10 +207,12 @@ class TestKnowledge(unittest.TestCase):
         self.assertEqual(len(ts_primary), len(self.catalog.get_language_index("typescript")))
         self.assertTrue(any("[JAVASCRIPT]" in b for b in ts_base))
 
-        # C++ includes C
+        # C++ includes C only on C-interface signal evidence (SDR21-023)
         cpp_primary, cpp_base = self.catalog.get_applicable_indices("cpp")
         self.assertEqual(len(cpp_primary), len(self.catalog.get_language_index("cpp")))
-        self.assertTrue(any("[C]" in b for b in cpp_base))
+        self.assertEqual([b for b in cpp_base if b.startswith("- [C]")], [])
+        _, cpp_base_sig = self.catalog.get_applicable_indices("cpp", has_c_interface=True)
+        self.assertTrue(any("[C]" in b for b in cpp_base_sig))
 
         # Kotlin on JVM includes Java
         kt_primary, kt_base = self.catalog.get_applicable_indices("kotlin", is_jvm=True)

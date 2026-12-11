@@ -145,7 +145,10 @@ class ArtifactManager:
             "artifact_id": artifact_id,
             "run_id": run_id,
             "kind": kind,
-            "layer": layer,
+            # The PERSISTED layer is the path-derived artifact_layer (also what
+            # the event payload carries); returning the raw `layer` argument
+            # here used to report None even after derivation.
+            "layer": artifact_layer,
             "relative_path": rel,
             "sha256": sha256_hex,
             "size_bytes": size_bytes,

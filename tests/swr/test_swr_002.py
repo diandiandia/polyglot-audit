@@ -280,11 +280,26 @@ class TestSWR002(unittest.TestCase):
             len(base), len(self.catalog.get_language_index("javascript")), "TS expands the full JS index"
         )
 
-    def test_cpp_always_includes_c_base(self):
-        self.assertEqual(get_base_languages("cpp"), ["c"])
-        _, base = self.catalog.get_applicable_indices("cpp")
-        self.assertEqual(len(base), len(self.catalog.get_language_index("c")))
-        self.assertTrue(all(line.startswith("- [C]") for line in base))
+    def test_cpp_c_base_is_conditional_on_interface_signals(self):
+        """SDR21-023 / SD §4.4: C++ -> C only on C-interface/memory signal
+        evidence -- identical discipline to the JVM conditioning. The
+        catalog stayed unconditional here (drift vs the resolver), pinned
+        by an assertion named `always` until the 2026-12-11 external
+        review caught it."""
+        # No evidence -> no C base, neither in the helper nor the catalog.
+        self.assertEqual(get_base_languages("cpp"), [])
+        self.assertEqual(get_base_languages("cpp", cpp_c_signals=False), [])
+        primary, base = self.catalog.get_applicable_indices("cpp")
+        self.assertEqual(primary, self.catalog.get_applicable_indices("cpp")[0])
+        self.assertEqual([l for l in base if l.startswith("- [C]")], [])
+        self.assertTrue(
+            any("C BASE NOT LOADED" in line for line in base), base
+        )
+        # With signal evidence the C index expands under the [C] marker.
+        self.assertEqual(get_base_languages("cpp", cpp_c_signals=True), ["c"])
+        _, base_sig = self.catalog.get_applicable_indices("cpp", has_c_interface=True)
+        self.assertEqual(len(base_sig), len(self.catalog.get_language_index("c")))
+        self.assertTrue(all(line.startswith("- [C]") for line in base_sig))
 
     def test_kotlin_jvm_condition_mapping(self):
         """Kotlin's Java base is conditional on the JVM platform (SR-003)."""

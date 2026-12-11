@@ -177,7 +177,11 @@ from auditkit.inventory.components import (
     detect_components,
     find_build_manifest_paths,
 )
-from auditkit.inventory.languages import detect_language
+from auditkit.inventory.languages import (
+    C_INTERFACE_RE as _C_INTERFACE_RE,
+    detect_jvm_build_evidence_files as _detect_jvm_build_evidence_files,
+    detect_language,
+)
 from auditkit.inventory.reconcile import reconcile as reconcile_inventory
 from auditkit.inventory.rules import ExclusionRules
 from auditkit.inventory.slicer import plan_run
@@ -363,19 +367,10 @@ CHAIN_CONNECTED_EVENT = "chain_connected"
 RECON_GUARD_EVENT = "recon_guard_recorded"
 FINDING_ADJUDICATED_EVENT = "finding_adjudicated"
 UNVERIFIED_SYNTHETIC_REASON = "verification_not_completed_before_finalize"
-# SR-003 / SD-02 (platform conditioning): JVM build-evidence markers scanned
-# from the snapshot manifest. Kotlin/Scala targets without any of these
-# markers are NOT assumed to be JVM targets (honest unknown instead).
-JVM_BUILD_FILE_MARKERS = (
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "settings.gradle",
-    "settings.gradle.kts",
-)
-JVM_BUILD_SUFFIX_MARKERS = (".sbt",)
-JVM_BUILD_PATH_PREFIX_MARKERS = (".mvn/",)
-ANDROID_PLATFORM_MARKERS = ("AndroidManifest.xml",)
+# SR-003 / SD-02 (platform conditioning): the JVM build-evidence vocabulary and
+# the detector live single-sourced in inventory.languages (SDR21-023). Kotlin/
+# Scala targets without JVM markers are NOT assumed JVM (honest unknown); C++
+# targets without C-interface signals do NOT get the C knowledge base.
 JVM_CONDITIONAL_LANGUAGES = ("kotlin", "scala")
 # --- Design §10.1 dossier layout (path-B alignment) -------------------------
 RUN_METADATA_ARTIFACT_KIND = "run_metadata"
@@ -392,34 +387,15 @@ FINDING_TRANSITION_EVENT_TYPES = ("finding_adjudicated",)
 
 
 def detect_jvm_build_evidence_files(paths: List[str]) -> List[str]:
-    """Return the snapshot paths that carry a JVM build marker (SR-003 / SD-02).
+    """Re-exported single-source detector (see auditkit.inventory.languages).
 
-    Markers: pom.xml, Gradle build/settings scripts, .sbt build files and the
-    .mvn/ directory. An empty result means NO JVM build evidence was found —
-    the caller must then keep the platform unknown for Kotlin/Scala targets
-    instead of assuming JVM.
-
-    The build-manifest scan is shared with component detection (DA-03):
-    ``find_build_manifest_paths`` discovers pom/gradle-family manifests once
-    and this filter keeps only the JVM-relevant subset plus the .sbt/.mvn
-    markers that are not manifest files.
-
-    Requirements: SWR-003(JVM证据判定) / DSR-042(平台未知不继承)
+    Kept importable from this module for compatibility with existing callers
+    (`auditkit.app.service.detect_jvm_build_evidence_files`); the
+    implementation -- including the .sbt / .mvn/ / Android markers -- lives in
+    inventory.languages together with the rest of the platform-evidence
+    vocabulary (SR-003 / SDR21-023).
     """
-    build_manifests = set(find_build_manifest_paths(paths))
-    evidence: List[str] = []
-    for p in sorted(set(paths)):
-        normalized = p[2:] if p.startswith("./") else p
-        name = normalized.rsplit("/", 1)[-1]
-        if normalized in build_manifests and name in JVM_BUILD_FILE_MARKERS:
-            evidence.append(p)
-        elif normalized.startswith(JVM_BUILD_PATH_PREFIX_MARKERS):
-            evidence.append(p)
-        elif name.endswith(JVM_BUILD_SUFFIX_MARKERS):
-            evidence.append(p)
-        elif name in ANDROID_PLATFORM_MARKERS:
-            evidence.append(p)
-    return sorted(evidence)
+    return _detect_jvm_build_evidence_files(paths)
 
 
 class AuditService:
@@ -435,6 +411,7 @@ class AuditService:
         self._run_config_validator: Optional[SchemaValidator] = None
         self._run_state_validator: Optional[SchemaValidator] = None
         self._manifest_lang_cache: Dict[str, Dict[str, str]] = {}
+        self._snapshot_c_interface_cache: Dict[str, bool] = {}
 
     @staticmethod
     def _target_identity_tokens(run_path: Path) -> Tuple[str, ...]:
@@ -905,6 +882,10 @@ class AuditService:
                 )
                 jvm_evidence_files = detect_jvm_build_evidence_files([f["path"] for f in manifest.files])
                 platform_is_jvm: Optional[bool] = True if jvm_evidence_files else None
+                # SDR21-023: C-interface evidence gates the C knowledge base for
+                # C++ targets, exactly like JVM evidence gates Java for Kotlin/
+                # Scala. Disclosed in plan metadata; consumed at packet build.
+                has_c_interface = self._snapshot_has_c_interface(Path(run_dir))
 
                 plan_summary = {
                     "schema_version": "2.1",
@@ -926,6 +907,7 @@ class AuditService:
                     "platform_evidence": {
                         "is_jvm": platform_is_jvm,
                         "build_marker_files": jvm_evidence_files,
+                        "has_c_interface": has_c_interface,
                     },
                     "component_detection": {
                         "roots": component_root_records,
@@ -1018,7 +1000,9 @@ class AuditService:
 
                 catalog = knowledge_catalog
                 recon_primary_index, recon_base_index = catalog.get_applicable_indices(
-                    recon_unit.get("language", "unknown"), is_jvm=platform_is_jvm
+                    recon_unit.get("language", "unknown"),
+                    is_jvm=platform_is_jvm,
+                    has_c_interface=has_c_interface,
                 )
                 recon_task_id = task_queue.enqueue(
                     run_id=run_id,
@@ -1594,6 +1578,7 @@ class AuditService:
                 recon_lang_idx, recon_base_idx = catalog.get_applicable_indices(
                     _effective_unit_language(unit),
                     is_jvm=self._snapshot_platform_is_jvm(run_path),
+                has_c_interface=self._snapshot_has_c_interface(run_path),
                 )
             packet, _digest, overflow = builder.build_recon_packet(
                 snapshot_id,
@@ -1678,6 +1663,7 @@ class AuditService:
                 verify_lang_idx, verify_base_idx = catalog.get_applicable_indices(
                     v_lang,
                     is_jvm=self._snapshot_platform_is_jvm(run_path),
+                has_c_interface=self._snapshot_has_c_interface(run_path),
                 )
             packet = builder.render_verify({
                 "snapshot_id": snapshot_id,
@@ -1716,6 +1702,7 @@ class AuditService:
             primary_index, base_index = catalog.get_applicable_indices(
                 _effective_unit_language(unit),
                 is_jvm=self._snapshot_platform_is_jvm(run_path),
+                has_c_interface=self._snapshot_has_c_interface(run_path),
             )
             falsification = spec.get("falsification")
             packet, _digest, overflow = builder.build_hunt_packet(
@@ -2301,6 +2288,47 @@ class AuditService:
         if detect_jvm_build_evidence_files([f.get("path", "") for f in files if isinstance(f, dict)]):
             return True
         return None
+
+    def _snapshot_has_c_interface(self, run_path: Path) -> bool:
+        """Scan the frozen snapshot for C-interface/memory signals (SDR21-023).
+
+        True only when a C++ source or ``.h`` header actually matches
+        ``C_INTERFACE_RE``; False otherwise (no signal -> the C knowledge base
+        is NOT loaded for C++ targets, mirroring the JVM honest-unknown
+        discipline). Results are cached per run: the packet builder calls this
+        once per packet and the scan reads snapshot file bodies.
+
+        Requirements: SDR21-023(平台条件化) / SWR-003
+        """
+        cache_key = os.path.realpath(run_path)
+        cached = self._snapshot_c_interface_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        manifest_path = run_path / "snapshot" / "manifest.json"
+        snapshot_root = run_path / "snapshot"
+        found = False
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                files = json.load(f).get("files", [])
+        except (OSError, ValueError):
+            self._snapshot_c_interface_cache[cache_key] = False
+            return False
+        for entry in files:
+            if not isinstance(entry, dict) or entry.get("is_binary"):
+                continue
+            rel = str(entry.get("path") or "")
+            lang = str(entry.get("language") or "").lower()
+            if lang != "cpp" and not rel.endswith(".h"):
+                continue
+            try:
+                text = (snapshot_root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if re.search(_C_INTERFACE_RE, text):
+                found = True
+                break
+        self._snapshot_c_interface_cache[cache_key] = found
+        return found
 
     def _load_guard_summary(self, conn: Any, run_id: str) -> str:
         """Read the guard baseline summary from registered `recon_guard_recorded` events."""
@@ -3371,6 +3399,7 @@ class AuditService:
         pool = prior + candidates
 
         merged_ids: set = set()
+        pool_by_id = {c.get("candidate_id"): c for c in pool if c.get("candidate_id")}
         for suggestion in deduplicator.propose_deduplication(pool):
             if suggestion["merged_candidate_id"] not in new_ids:
                 continue
@@ -3378,6 +3407,28 @@ class AuditService:
                 dict(suggestion), confirmed_by="pipeline:exact-duplicate"
             )
             merged_ids.add(merge["merged_candidate_id"])
+            # SWD ledger invariant: CANDIDATE 合并保留全量来源 ID -- the merged
+            # duplicate's id is recorded on the representative so the persisted
+            # candidate pool keeps full provenance instead of silently dropping
+            # the merged record (the analysis_gap event alone is not enough:
+            # the pool artifact is what downstream merges and chain exports read).
+            rep = pool_by_id.get(merge["representative_id"])
+            mid = merge["merged_candidate_id"]
+            if rep is not None and merge["representative_id"] in new_ids:
+                # Representative enqueued from THIS batch: mutate the dict that
+                # _enqueue_verify_tasks will embed into the verify spec.
+                merged_sources = rep.setdefault("merged_source_ids", [])
+                if mid not in merged_sources:
+                    merged_sources.append(mid)
+            else:
+                # Representative was already enqueued in an earlier submission
+                # (prior verified pool): enrich the persisted verify-task
+                # projection in the same transaction. The durable linkage is
+                # the candidate_deduplicated event (replayed by salvage) and
+                # candidates/final.json's dedup_records.
+                self._patch_verify_spec_with_merged_source(
+                    conn, run_id, merge["representative_id"], mid, in_tx=in_tx
+                )
             self._record_gap(
                 store,
                 run_id,
@@ -3411,6 +3462,44 @@ class AuditService:
                 )
 
         return [c for c in candidates if c.get("candidate_id", "") not in merged_ids]
+
+    def _patch_verify_spec_with_merged_source(
+        self,
+        conn: Any,
+        run_id: str,
+        representative_id: str,
+        merged_candidate_id: str,
+        *,
+        in_tx: bool = False,
+    ) -> None:
+        """Record a merged duplicate on an already-enqueued representative's verify spec.
+
+        SWD ledger invariant: CANDIDATE 合并保留全量来源 ID. When the
+        representative candidate was enqueued by an EARLIER submission, its
+        verify task spec is the persisted carrier of the candidate record -- it
+        is enriched here (same transaction as the candidate_deduplicated event).
+        """
+        rows = conn.execute(
+            "SELECT task_id, spec_json FROM tasks WHERE run_id = ? AND kind = 'verify'",
+            (run_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                spec = json.loads(row["spec_json"])
+            except (ValueError, TypeError):
+                continue
+            spec_input = spec.get("input") if isinstance(spec.get("input"), dict) else {}
+            cand = spec_input.get("candidate")
+            if not isinstance(cand, dict) or cand.get("candidate_id") != representative_id:
+                continue
+            merged_sources = cand.setdefault("merged_source_ids", [])
+            if merged_candidate_id not in merged_sources:
+                merged_sources.append(merged_candidate_id)
+                conn.execute(
+                    "UPDATE tasks SET spec_json = ? WHERE task_id = ?",
+                    (json.dumps(spec, ensure_ascii=False), row["task_id"]),
+                )
+            break
 
     def _enqueue_verify_tasks(
         self,
@@ -7423,7 +7512,7 @@ class AuditService:
                 arow = conn.execute(
                     """
                     SELECT generation FROM artifacts
-                    WHERE run_id = ? AND kind = 'report' AND relative_path = 'report/REPORT.md'
+                    WHERE run_id = ? AND kind = 'report_md' AND relative_path = 'report/REPORT.md'
                     ORDER BY report_generation_id DESC, rowid DESC LIMIT 1
                     """,
                     (eff_run_id,),

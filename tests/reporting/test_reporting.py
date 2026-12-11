@@ -623,6 +623,14 @@ class TestCoverageUnknown(unittest.TestCase):
 class TestV21ReportingContracts(ReportingTestBase):
     """SWR21-023 / SWR21-024: pure coverage(), dual-layer SecretMasker, cost 6.10, stage_and_publish."""
 
+    def test_unknown_percentages_render_unknown_not_none(self):
+        """Regression (2026-12-11 external review): a None percentage (missing
+        observed_read telemetry or empty plan scope) rendered as "None%" in
+        COVERAGE.md -- claiming a measurement that was never taken."""
+        self.generate(generator=self.make_generator(language="en"))
+        coverage_md = self.read("report/COVERAGE.md")
+        self.assertNotIn("None%", coverage_md)
+
     def test_pure_coverage_union_dual_denominators_gaps_unknown_and_components(self):
         from auditkit.reporting.coverage import coverage
 

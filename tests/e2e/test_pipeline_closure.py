@@ -565,6 +565,14 @@ class TestDedupAndSecondOpinion(PipelineClosureBase):
         finally:
             conn.close()
         self.assertEqual({s.get("candidate_id") for s in specs}, {"cand-dup-a"})
+        # SWD invariant: CANDIDATE 合并保留全量来源 ID -- the representative
+        # carries the merged duplicate's id so the persisted pool keeps full
+        # provenance (collect_final_candidates reads exactly this spec).
+        rep_spec = next(s for s in specs if s.get("candidate_id") == "cand-dup-a")
+        self.assertEqual(
+            rep_spec["input"]["candidate"].get("merged_source_ids"),
+            ["cand-dup-b"],
+        )
         self.assertEqual(self.gap_events("dedup_suggested"), [])
 
     def test_distinct_source_duplicates_suggested_but_not_merged(self):

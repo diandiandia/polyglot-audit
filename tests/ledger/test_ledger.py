@@ -323,6 +323,12 @@ class TestLedgerV21(unittest.TestCase):
             (self.run_id,),
         ).fetchall()
         self.assertEqual({row["relative_path"]: row["layer"] for row in rows}, paths)
+        # The RETURN VALUE carries the path-derived layer too (2026-12-11
+        # external review: it used to return the raw None argument).
+        derived = mgr.publish_artifact(self.run_id, "test", "tasks/task-2/usage.json", b"{}")
+        self.assertEqual(derived["layer"], "A")
+        explicit = mgr.publish_artifact(self.run_id, "test", "report/X.md", b"{}", layer="B1")
+        self.assertEqual(explicit["layer"], "B1")
 
     def test_nullable_usage_validation_and_attempt_mismatch(self):
         u_ok = parse_usage(

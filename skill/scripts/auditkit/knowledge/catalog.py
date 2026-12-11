@@ -34,16 +34,27 @@ OTHER_CATEGORY_PREFIX = "other:"
 
 BASE_LANGUAGE_MAP: Dict[str, List[str]] = {
     "typescript": ["javascript"],
-    "cpp": ["c"],
 }
 JVM_CONDITIONAL_LANGUAGES: Set[str] = {"kotlin", "scala"}
+# C++ -> C is CONDITIONAL (SDR21-023 / SD §4.4: only when C-interface/memory
+# signals were detected in the snapshot). The catalog stays evidence-free
+# (no `inventory` import: acyclic DAG) -- the CALLER passes scan evidence via
+# ``has_c_interface``; without evidence the C base index is NOT loaded and the
+# omission is disclosed, never silently assumed.
+CPP_CONDITIONAL_BASE = "c"
 
 
-def _resolve_base_languages(lang: str, platform_is_jvm: Optional[bool] = None) -> List[str]:
+def _resolve_base_languages(
+    lang: str,
+    platform_is_jvm: Optional[bool] = None,
+    has_c_interface: Optional[bool] = None,
+) -> List[str]:
     """Resolve base languages without importing `inventory` (preserves §3.3 acyclic DAG)."""
     low = (lang or "").strip().lower()
     if low in BASE_LANGUAGE_MAP:
         return list(BASE_LANGUAGE_MAP[low])
+    if low == "cpp":
+        return [CPP_CONDITIONAL_BASE] if has_c_interface else []
     if low in JVM_CONDITIONAL_LANGUAGES:
         return ["java"] if platform_is_jvm else []
     return []
@@ -220,6 +231,7 @@ class KnowledgeCatalog:
         is_jvm: Optional[bool] = None,
         include_deprecated: bool = False,
         enabled_extensions: Optional[Iterable[str]] = None,
+        has_c_interface: Optional[bool] = None,
     ) -> Tuple[List[str], List[str]]:
         """Return primary language lines and base language lines for prompt packet.
 
@@ -230,6 +242,10 @@ class KnowledgeCatalog:
         - None (default, unknown): the Java base index is NOT expanded and the
           returned packet lines carry an explicit "platform unknown" note, so
           the omission is disclosed instead of silently assumed.
+
+        ``has_c_interface`` mirrors that discipline for C++ (SDR21-023: C++ -> C
+        only on C-interface/memory signals): True expands the C base index; any
+        other value leaves it unloaded with an explicit disclosure note.
         """
         primary_items = self.get_language_index(lang, include_deprecated=include_deprecated)
         primary_lines = [
@@ -259,8 +275,18 @@ class KnowledgeCatalog:
                 "NOT loaded. Java-runtime risks may therefore be missed for this "
                 "target and are explicitly not claimed (SR-003 / SD-02)."
             )
+        elif str(lang or "").strip().lower() == "cpp" and not has_c_interface:
+            base_lines.append(
+                "- [C BASE NOT LOADED] No C-interface/memory signal (extern \"C\" / "
+                "malloc-family / string.h-style calls) was detected in this snapshot's "
+                "C++ sources or .h headers, so the C base-language index is NOT loaded "
+                "for this C++ target (SDR21-023 platform conditioning). C-runtime "
+                "risks may therefore be missed and are explicitly not claimed."
+            )
         else:
-            base_langs = _resolve_base_languages(lang, platform_is_jvm=bool(is_jvm))
+            base_langs = _resolve_base_languages(
+                lang, platform_is_jvm=bool(is_jvm), has_c_interface=bool(has_c_interface)
+            )
             for base in base_langs:
                 base_items = self.get_language_index(
                     base, include_deprecated=include_deprecated

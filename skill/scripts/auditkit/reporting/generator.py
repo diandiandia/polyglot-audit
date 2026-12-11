@@ -1183,7 +1183,11 @@ class ReportGenerator:
         pcts = coverage_summary.get("dimension_percentages", {})
         totals = coverage_summary.get("dimension_covered_lines", {})
         for dim, pct in pcts.items():
-            lines.append(f"| `{dim}` | {totals.get(dim, 0)} | {pct}% |")
+            # Unknown stays unknown (design principle 8): missing observed_read
+            # telemetry or an empty plan scope yields pct=None -- rendering
+            # "None%" claimed a measurement that was never taken.
+            pct_str = f"{pct}%" if isinstance(pct, (int, float)) and not isinstance(pct, bool) else "unknown"
+            lines.append(f"| `{dim}` | {totals.get(dim, 0)} | {pct_str} |")
         legend = coverage_summary.get("dimension_legend") or {}
         if legend:
             lines.append("")

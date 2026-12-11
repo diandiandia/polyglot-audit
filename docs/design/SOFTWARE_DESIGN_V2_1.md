@@ -333,7 +333,7 @@ def plan_run(manifest, probe_caps: dict | None, knowledge,
 # components / boundaries / reconcile：组件归属识别、跨语言边界归并（boundary_units），以及 snapshot_total / plan_scoped_total 双分母对账
 ```
 
-机制要点：由 `app` 将 `hosts.probes` 探测到的 `probe_caps` 与探针执行回调 `tool_executor` 一并注入 `inventory`（`inventory` 零 `hosts` 导入、**零子进程构造**——探测子进程由 `hosts.probes` 按 `probes.json` 安全档独占构造与执行，回调仅回传产物）并写 `run.json`；`plan_run` 先经 `_filter_files_by_scope` 按 `scope`（`include`/`exclude`/`languages`）过滤复用快照清单后再划定 `plan_scoped_total` 与切片，使 `--snapshot-from` 分区切片范围自洽；`probes.json` 安全档独占构造 argv/env，校验不过降级 `heuristic_regex`；`components.py` 归纳目录/服务组件归属并输出组件索引，`boundaries.py` 将跨语言 FFI/HTTP/RPC 绑定尽量归并至边界分析单元（`boundary_units`）；S0 阶段的 `T3 ≥ 20k` 批量分诊切分与 `sub-20k` 合包及大文件重叠 ~40 行切块均在 `slicer` 内完成并写入 `unit.schema` 映射——单元硬上限 `compute_unit_hard_cap` = `min(窗口×20%, 50k)`（窗口未知按 35k；算得 <20k 即 `InvalidInputError` fail-closed），Hunt 深审合包与 T3 合批的尾组若 <20k 由 `_rebalance_tail_group` 并入前组或在 `[20k, cap]` 内二分，仍无法满足时把残余写入 `unit.risk_factors`（连接簇不经此路径：`Connector.stitch` 把尾部残余并入 Sink Verify 附件，见 §4.7）（Recon、Verify、Prove 与 `continuation` 不受此下限约束）；信号只排序不下结论；`prepare --link-prior-run` 的跨运行同源衔接机制见 §4.7（`Rating.link_prior_run_chains`）。失败语义：索引构建失败 → 该语言降级并如实披露，不中断全仓。
+机制要点：由 `app` 将 `hosts.probes` 探测到的 `probe_caps` 与探针执行回调 `tool_executor` 一并注入 `inventory`（`inventory` 零 `hosts` 导入、**零子进程构造**——探测子进程由 `hosts.probes` 按 `probes.json` 安全档独占构造与执行，回调仅回传产物）并写 `run.json`；`probes.json` 的 `resource_caps` 当前**强制执行 `timeout_seconds`**，`max_memory_mb` 为已声明未强制的**已披露残余**（2026-12-11 外审核实）：driver 进程内多线程环境下 `preexec_fn` 设 `RLIMIT_AS` 非线程安全，探测子进程轻量短命（≤90s、固定 argv/env），内存上限执行留待 probes 独立进程化后接线——在接线前任何 probe 不允许声明超过实际执行的资源约束语义；`plan_run` 先经 `_filter_files_by_scope` 按 `scope`（`include`/`exclude`/`languages`）过滤复用快照清单后再划定 `plan_scoped_total` 与切片，使 `--snapshot-from` 分区切片范围自洽；`probes.json` 安全档独占构造 argv/env，校验不过降级 `heuristic_regex`；`components.py` 归纳目录/服务组件归属并输出组件索引，`boundaries.py` 将跨语言 FFI/HTTP/RPC 绑定尽量归并至边界分析单元（`boundary_units`）；S0 阶段的 `T3 ≥ 20k` 批量分诊切分与 `sub-20k` 合包及大文件重叠 ~40 行切块均在 `slicer` 内完成并写入 `unit.schema` 映射——单元硬上限 `compute_unit_hard_cap` = `min(窗口×20%, 50k)`（窗口未知按 35k；算得 <20k 即 `InvalidInputError` fail-closed），Hunt 深审合包与 T3 合批的尾组若 <20k 由 `_rebalance_tail_group` 并入前组或在 `[20k, cap]` 内二分，仍无法满足时把残余写入 `unit.risk_factors`（连接簇不经此路径：`Connector.stitch` 把尾部残余并入 Sink Verify 附件，见 §4.7）（Recon、Verify、Prove 与 `continuation` 不受此下限约束）；信号只排序不下结论；`prepare --link-prior-run` 的跨运行同源衔接机制见 §4.7（`Rating.link_prior_run_chains`）。失败语义：索引构建失败 → 该语言降级并如实披露，不中断全仓。
 
 ### 4.5 `ledger/` — 账本、锁、预算与工件（LED）
 
@@ -433,7 +433,8 @@ class KnowledgeCatalog:
     def active_card_ids(self) -> list[str]: ...
     def get_applicable_indices(self, lang: str, is_jvm: bool | None = None,
                                include_deprecated: bool = False,
-                               enabled_extensions: Iterable[str] | None = None) -> tuple[list[str], list[str]]: ...
+                               enabled_extensions: Iterable[str] | None = None,
+                               has_c_interface: bool | None = None) -> tuple[list[str], list[str]]: ...
     def get_signals_for_language(self, lang: str, include_deprecated: bool = False,
                                  include_extensions: bool = False) -> list[dict]: ...
 class CardAdmissionChecker:

@@ -126,14 +126,19 @@ def detect_language(path: str, header_bytes: bytes = b"") -> str:
 
 def get_base_languages(
     language: str,
-    platform_is_jvm: Optional[bool] = True,
-    cpp_c_signals: bool = True,
+    platform_is_jvm: Optional[bool] = None,
+    cpp_c_signals: bool = False,
 ) -> List[str]:
     """Return applicable base languages for a given primary language.
 
+    Honest defaults (design principle 8 / SR-003): without evidence flags the
+    conditional bases are NOT loaded.
+
     - TypeScript always includes JavaScript.
-    - C++ includes C only when C/raw-memory interface signals are present.
-    - Kotlin and Scala include Java only when JVM build evidence is present.
+    - C++ includes C only when C/raw-memory interface signals are present
+      (SDR21-023); the default is NO evidence -> no C base.
+    - Kotlin and Scala include Java only when JVM build evidence is present;
+      the default is unknown -> no Java base.
     """
     low = (language or "").strip().lower()
     if low == "typescript":
@@ -145,11 +150,55 @@ def get_base_languages(
     return []
 
 
+C_INTERFACE_RE = r'(extern\s+"C"|malloc\s*\(|calloc\s*\(|realloc\s*\(|strcpy\s*\(|memcpy\s*\()'
+# --- Single-source platform-evidence vocabulary (SR-003 / SDR21-023) --------
+# The FULL JVM build-evidence vocabulary (including the .sbt / .mvn/ markers
+# and the Android platform marker that only the service-side detector used to
+# know) and the C-interface signal regex live HERE; LanguageResolver.resolve,
+# the service detector and any other consumer import from this module so the
+# two copies can never drift again.
+JVM_BUILD_FILE_MARKERS = (
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+)
+JVM_BUILD_SUFFIX_MARKERS = (".sbt",)
+JVM_BUILD_PATH_PREFIX_MARKERS = (".mvn/",)
+ANDROID_PLATFORM_MARKERS = ("AndroidManifest.xml",)
+
+
+def detect_jvm_build_evidence_files(paths) -> List[str]:
+    """Return the snapshot paths that carry a JVM build marker (SR-003 / SD-02).
+
+    Markers: pom.xml, Gradle build/settings scripts, .sbt build files, the
+    .mvn/ directory and the Android platform marker. An empty result means NO
+    JVM build evidence was found — the caller must then keep the platform
+    unknown for Kotlin/Scala targets instead of assuming JVM.
+
+    Requirements: SWR-003(JVM证据判定) / DSR-042(平台未知不继承)
+    """
+    evidence: List[str] = []
+    for p in sorted(set(paths)):
+        normalized = p[2:] if p.startswith("./") else p
+        name = normalized.rsplit("/", 1)[-1]
+        if name in JVM_BUILD_FILE_MARKERS:
+            evidence.append(p)
+        elif normalized.startswith(JVM_BUILD_PATH_PREFIX_MARKERS):
+            evidence.append(p)
+        elif name.endswith(JVM_BUILD_SUFFIX_MARKERS):
+            evidence.append(p)
+        elif name in ANDROID_PLATFORM_MARKERS:
+            evidence.append(p)
+    return sorted(evidence)
+
 class LanguageResolver:
     """Resolves conditional platform matrices per S0 manifest and build evidence (SWR21-009)."""
 
     JVM_BUILD_FILES = frozenset({"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"})
-    C_INTERFACE_RE = r'(extern\s+"C"|malloc\s*\(|calloc\s*\(|realloc\s*\(|strcpy\s*\(|memcpy\s*\()'
+    C_INTERFACE_RE = C_INTERFACE_RE  # single source: module-level constant above
+
 
     def resolve(
         self,
@@ -174,6 +223,11 @@ class LanguageResolver:
             p = str(f.get("path") or "")
             base = os.path.basename(p)
             if base in self.JVM_BUILD_FILES or str(f.get("language", "")).lower() == "java":
+                has_jvm_evidence = True
+            elif base in ANDROID_PLATFORM_MARKERS or p.endswith(JVM_BUILD_SUFFIX_MARKERS) or p.startswith(JVM_BUILD_PATH_PREFIX_MARKERS):
+                # Full single-source vocabulary (SDR21-023): .sbt builds, .mvn/
+                # wrapper trees and the Android platform marker are JVM build
+                # evidence exactly like the pom/gradle filenames above.
                 has_jvm_evidence = True
             scan_for_c = f.get("language") == "cpp" or p.endswith(".h")
             if "cpp" in langs_present and snapshot_root and not f.get("is_binary") and scan_for_c:

@@ -41,7 +41,9 @@ SKILL_SCRIPTS = ROOT_DIR / "skill" / "scripts"
 FIRST_PARTY = {"auditkit"}
 
 # Declared minimum Python version for the skill runtime (compatibility matrix).
-MINIMUM_PYTHON = (3, 9)
+# V2.1 baseline: Python >= 3.10 (SKILL.md / SD §1.3); the old (3, 9) gate
+# predated the V2.1 contract and silently allowed a weaker floor.
+MINIMUM_PYTHON = (3, 10)
 
 
 def _iter_skill_modules():
@@ -238,7 +240,7 @@ class TestSWR024(unittest.TestCase):
         )
 
     def test_all_modules_parse_under_minimum_feature_version(self):
-        """feature_version=(3,9) 语法门：不存在超过最低版本的语法。"""
+        """feature_version=(3,10) 语法门：不存在超过 V2.1 最低版本的语法。"""
         if sys.version_info[:2] < MINIMUM_PYTHON:
             self.skipTest("interpreter below minimum; syntax gate cannot run")
         errors = []

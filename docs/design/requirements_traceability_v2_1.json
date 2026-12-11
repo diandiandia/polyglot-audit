@@ -8,7 +8,7 @@
   "traceability_doc": "REQUIREMENTS_TRACEABILITY_V2_1.md"
  },
  "rules": {
-  "completeness": "every SDR21-xxx (54 items) maps to at least one primary SWR21-yyy; every SWR21-yyy (25 items) traces back to at least one SDR21-xxx",
+  "completeness": "every SDR21-xxx (57 items) maps to at least one primary SWR21-yyy; every SWR21-yyy (28 items) traces back to at least one SDR21-xxx",
   "no_orphans": true,
   "bidirectional": true,
   "layers_valid": [

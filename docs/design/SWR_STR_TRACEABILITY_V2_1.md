@@ -32,7 +32,7 @@
 | 契约 | `STR21-001` | SWR21-001 | L1 | 8 份 Schema 锁定；缺必填/越界拒收 | test_schema_fixtures, test_contracts | EVIDENCED |
 | 契约 | `STR21-002` | SWR21-001 | L1 | 每份 Schema 有真实生产校验链（死契约探测） | test_schema_fixtures | EVIDENCED |
 | 契约 | `STR21-003` | SWR21-002 | L1 | x-* 剥离黄金一致；未知关键字拒载 | test_schema_fixtures, test_contracts | EVIDENCED |
-| 契约 | `STR21-004` | SWR21-003 | L1 | registry 硬卡计数（16 事件/22 边）；未登记一票否决 | test_v21_registry_and_dag, test_ledger | EVIDENCED |
+| 契约 | `STR21-004` | SWR21-003 | L1 | registry 硬卡计数（16 事件/24 边）；未登记一票否决 | test_v21_registry_and_dag, test_ledger | EVIDENCED |
 | 契约 | `STR21-005` | SWR21-004 | L1 | 非法裁决×等级全谱必败 | test_contracts | EVIDENCED |
 | 契约 | `STR21-006` | SWR21-004 | L1 | 统一错误类全集 + 退出码 1–5 | test_contracts, test_missing_run_dir | EVIDENCED |
 | 门禁 | `STR21-007` | SWR21-005 | L1 | G0–G4 正反夹具 | test_contracts, test_service_finalize | EVIDENCED |

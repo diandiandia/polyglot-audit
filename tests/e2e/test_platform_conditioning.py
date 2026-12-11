@@ -119,11 +119,18 @@ class TestPlatformConditioning(unittest.TestCase):
         self.assertIn("PLATFORM UNKNOWN", unknown_base[0])
         self.assertNotIn("[JAVA]", unknown_base[0])
 
-        # Platform conditioning never affects TS->JS and C++->C.
+        # Platform conditioning never affects TS->JS; C++->C follows the same
+        # evidence-gated discipline (SDR21-023): no signal -> no C base, with
+        # an explicit disclosure line; signal -> the C index expands.
         _, ts_base = catalog.get_applicable_indices("typescript", is_jvm=None)
         self.assertTrue(any("[JAVASCRIPT]" in b for b in ts_base))
         _, cpp_base = catalog.get_applicable_indices("cpp", is_jvm=None)
-        self.assertTrue(any("[C]" in b for b in cpp_base))
+        self.assertEqual([b for b in cpp_base if b.startswith("- [C]")], [])
+        self.assertTrue(any("C BASE NOT LOADED" in b for b in cpp_base))
+        _, cpp_base_sig = catalog.get_applicable_indices(
+            "cpp", is_jvm=None, has_c_interface=True
+        )
+        self.assertTrue(any("[C]" in b for b in cpp_base_sig))
 
         # Default is the honest unknown (SR-003: never assume JVM).
         _, kotlin_default = catalog.get_applicable_indices("kotlin")
