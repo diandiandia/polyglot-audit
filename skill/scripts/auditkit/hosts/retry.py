@@ -409,3 +409,7 @@ def _enrich_verified_host_fields(usage: Dict[str, Any], block: Dict[str, Any], p
             value = subagents.get(src_key)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
                 usage[out_key] = int(value)
+
+
+def _usage_from_block(parsed: Any, attempt_id: Optional[str], source: str) -> Optional[Dict[str, Any]]:
+    return build_usage_envelope(parsed, attempt_id, source)

@@ -49,7 +49,6 @@ import datetime
 import hashlib
 import io
 import json
-import logging
 import os
 import uuid
 from pathlib import Path
@@ -71,8 +70,6 @@ from auditkit.reporting.self_review import SelfReview
 
 DEFAULT_INLINE_BODY_MAX_BYTES = 16 * 1024
 DEFAULT_MAIN_REPORT_MAX_BYTES = 512 * 1024
-
-_logger = logging.getLogger("auditkit.reporting.generator")
 
 # DSR-045 / SWR-016: whitelist for the portable skill-review JSON export.
 # Anything outside these key sets must be rejected, never silently exported.
@@ -1482,7 +1479,7 @@ class ReportGenerator:
 
         # --- metrics: nullable_metric objects {value, reason?} --------------
         metrics = self._normalize_portable_metrics(
-            base.get("metrics"), base.get("slo_values"), cost_metrics or {}
+            base.get("metrics"), cost_metrics or {}
         )
 
         # --- findings_summary: closed verdict enum counts --------------------
@@ -1632,14 +1629,14 @@ class ReportGenerator:
     @staticmethod
     def _normalize_portable_metrics(
         base_metrics: Optional[Any],
-        slo_values: Optional[Any],
         cost_metrics: Dict[str, Any],
     ) -> Dict[str, Dict[str, Any]]:
         """Coerce metric maps into ``nullable_metric`` ({value, reason?}) shape.
 
         Values that are not numbers become ``null`` (missing observation is
         never fabricated as a number, SWR21-024); reason strings are program
-        diagnostics capped at 64 chars.
+        diagnostics capped at 64 chars. The legacy ``slo_values`` fallback
+        (removed 2026-12-11) read a key no producer ever wrote.
         """
 
         def _num(v: Any) -> Optional[float]:
@@ -1655,9 +1652,6 @@ class ReportGenerator:
                 if isinstance(reason, str) and reason.strip():
                     entry["reason"] = reason.strip()[:64]
                 metrics[str(k)[:64]] = entry
-        if not metrics and isinstance(slo_values, dict):
-            for k, v in slo_values.items():
-                metrics[str(k)[:64]] = {"value": _num(v)}
         if not metrics:
             total_exec = cost_metrics.get("total_executed", cost_metrics.get("total_tasks"))
             metrics["total_tasks_executed"] = {"value": _num(total_exec)}

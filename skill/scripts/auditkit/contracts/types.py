@@ -9,6 +9,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
+# Closed vocabulary of SelfReview anomaly categories (SWR21-023). Single
+# source shared by reporting.self_review (collector) and knowledge.admission
+# (portable-review admission gate) so the two can never drift.
+SELF_REVIEW_ANOMALY_CATEGORIES: tuple[str, ...] = (
+    "flow",
+    "coverage",
+    "cost",
+    "verification",
+    "knowledge",
+    "adaptation",
+    "error",
+    "usage_missing",
+)
+
 
 @dataclass(frozen=True)
 class Violation:

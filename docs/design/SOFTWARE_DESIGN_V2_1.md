@@ -150,7 +150,7 @@ skill/scripts/auditkit/
                                                   # SNP：识别/信号/切块/组件/边界/对账
   ledger/     db.py event_store.py task_queue.py budget.py artifacts.py usage.py
               locks.py                            # LED：账本、锁（RunLock）与控制收件箱（ControlInbox）、三桶、多代工件
-  hosts/      doctor.py probes.py capabilities.py claude_adapter.py codex_adapter.py
+  hosts/      doctor.py probes.py capabilities.py claude_adapter.py codex_adapter.py proc_utils.py
               session_adapter.py mcp_adapter.py concurrency.py retry.py errors.py
               concurrency_probe.py
               driver_protocol.py                  # HST：探测、适配器、DriverAdapter 协议与工厂、AIMD、退避
@@ -471,7 +471,7 @@ class SecretMasker:
     def sanitize_layer_b2(self, payload, *, forbidden_identifiers=None,
                           lock_export=True) -> dict: ...         # B2 高基数私有名词元边界过滤 + 安全词白名单
 class SelfReview:
-    def metrics(self, *, run_id="run-unknown", generation_id="gen-00000001", run_state="incomplete", language="en", coverage_summary=None, cost_metrics=None, findings=None, events=None, fidelity_stats=None, untrusted_derived_texts=None, protocol_overhead_inputs=None, empty_receipt_bytes=None) -> tuple[SkReviewDoc, PortableDoc]        # B1 SKILL-REVIEW.md + B2 portable.json（始终落盘，外传锁闭）
+    def metrics(self, *, run_id="run-unknown", generation_id="gen-00000001", run_state="incomplete", coverage_summary=None, cost_metrics=None, findings=None, events=None, fidelity_stats=None, untrusted_derived_texts=None, protocol_overhead_inputs=None, empty_receipt_bytes=None) -> tuple[SkReviewDoc, PortableDoc]        # B1 SKILL-REVIEW.md + B2 portable.json（始终落盘，外传锁闭）
 class CostTracker:
     def record_task(self, kind: str, is_retry: bool = False) -> None: ...
     def set_executed_tasks(self, counts: dict[str, int]) -> None: ...
@@ -603,7 +603,7 @@ sequenceDiagram
    - 核心表及主键/唯一键（`ledger/db.py`）：`events(seq PK AUTOINCREMENT, event_id UNIQUE, run_id, revision, event_type, occurred_at, actor, payload_version, payload_sha256, payload_json, UNIQUE(run_id, revision))`（只追加 16 类型）；`tasks(task_id PK, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json, UNIQUE(run_id, task_key))`；`attempts(attempt_id PK, task_id, generation, mode, status, token_digest, expires_at, result_digest, …, UNIQUE(task_id, generation))`；`claims(attempt_id PK, run_id, task_id, token_sha256, generation, expires_at)`（仅存摘要与时限，绝不存明文 token，独立于 `0600` 权限 `claim.json`）；`artifacts(artifact_id PK, run_id, kind, layer, relative_path, size_bytes, report_generation_id, generation, …, UNIQUE(run_id, relative_path, report_generation_id))`；其余投影表 `runs`、`budget_dimensions`、`reservations`、`usage_records`、`coverage_intervals`、`units`、`findings`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`（控制收件箱是 `control/` 目录文件，不入库）。字段级契约一律以 8 份权威 Schema 为准；物理目录按层 A/B1/B2 隔离（`SYSTEM_DESIGN_V2_1.md` §3.4）。
 2. **可观测日志与安全监测埋点**：
    - 运行诊断轨迹：`tasks/<id>/validation.json`（保留被拒原始 JSON 与校验故障明细）、`tasks/<id>/usage.json`（仅记录实测/信封遥测，缺则 `null`）、`report/AUDIT-TRAIL.md`（Run 到 Finding 全链路溯源）；
-   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。〔实现细化 2026-12-10，跨 run 教训 X-01/X-02 修复〕卡片引用率（`cards_cited`）聚合的**权威数据源是磁盘 `tasks/<id>/result.json`**（账本 `attempts.receipt_json` 是不含引用列表的瘦身提交记录，仅作缺盘回退）——此前误读账本曾使真实 run 的引用率恒报 `0/150`；错误检测器**只计真失败事件**（`attempt_failed`），`analysis_gap_recorded` 记账缺口走覆盖/缺口检测器与 `AUTO-03`，不计入错误数。
+   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。〔实现细化 2026-12-10，跨 run 教训 X-01/X-02 修复〕卡片引用率（`cards_cited`）聚合的**权威数据源是磁盘 `tasks/<id>/result.json`**（账本 `attempts.receipt_json` 是不含引用列表的瘦身提交记录，仅作缺盘回退）——此前误读账本曾使真实 run 的引用率恒报 `0/150`；错误检测器**只计真失败事件**（`attempt_failed`），`analysis_gap_recorded` 记账缺口走覆盖/缺口检测器与 `AUTO-03`，不计入错误数。〔实现细化 2026-12-11 外审死代码裁决批〕按 Q8-5 同一纪律复核外审点名的"仅测试引用"符号：`AuditService.activate`（故障注入/隔离测试装定 run 态的测试装缝）、`ReportGenerator.generate_all`（报告测试主入口缝）、`InSessionAdapter`/`McpRunAdapter`（测试背书的一次性门面）、`triage_strong_signals`/`Hunter.harvest`/`Dedup.fingerprint`/`Collector.freeze`/`get_base_languages`/`inclusion_summary`（各自有活跃 L1 测试引用，部分为 STR 证据文件）——**全部判活保留**，非死代码；真正删除的只有无引用实现细节：`PacketBuilder._is_derived_field`（双分支相同恒真）、`_normalize_portable_metrics` 的 `slo_values` legacy 回退（无生产者的键）、generator 未用 `_logger`、`SelfReview.metrics` 未用 `language` 形参、`dedup.py` 未用 `Tuple` 导入、`packets.py` 重复拼接行；`_usage_from_block` 与 `_kill_process_group` 双宿主字节级重复分别收敛到 `hosts/retry.py` 与新模块 `hosts/proc_utils.py`（终结健壮性修复不再可能只落一个宿主）；`SelfReview` 异常类别词表单源化到 `contracts/types.py`（`reporting.self_review.CATEGORIES` 与 `knowledge.admission.SELF_REVIEW_ANOMALY_CATEGORIES` 不再是两份漂移副本）。
 
 ---
 
@@ -615,7 +615,7 @@ sequenceDiagram
 - 对齐上游设计 §3.4 二/4：`run.json` 固化记录 `schema_version`、`skill_version` 与 `knowledge_version`；读取不受支持的旧格式或未来版本 Run 时直接抛出 `VersionMismatchError`（退出码 2）拒绝，**严禁对活跃或未完成 Run 做静默自动迁移**。
 - 发布回滚保证：`finalize` 的先写临时文件 → `fsync` → 原子 `rename` → `artifacts` 幂等替换保证了任何中途故障均不会污染上一完整发布的 `report_generation_id` 代次；DB 投影损坏仅在 append-only 事件页完好时经 `resume --salvage` 从零重放恢复并强制标为 `salvaged_from_corrupt`。
 
-v1 代码（`auditkit` 九包 + 22 份 schema）的迁移处置基线——**历史记录：代码基线 `2.1.0` 已完成下表迁移**，模块现状以 §3.3 为准（下表“N 模块”为 v1 时的计数；现 `contracts/` 7、`ledger/` 7、`hosts/` 11 模块）：
+v1 代码（`auditkit` 九包 + 22 份 schema）的迁移处置基线——**历史记录：代码基线 `2.1.0` 已完成下表迁移**，模块现状以 §3.3 为准（下表“N 模块”为 v1 时的计数；现 `contracts/` 7、`ledger/` 7、`hosts/` 12 模块（2026-12-11 增 `proc_utils.py`））：
 
 | 现存 | v2.1 去向 | 关键改造 |
 |---|---|---|

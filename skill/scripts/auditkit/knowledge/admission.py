@@ -26,6 +26,8 @@ Implements DSR-045 / DSR-071 / DSR-077 / SD-02 / SD-11:
 #
 
 from __future__ import annotations
+
+from auditkit.contracts.types import SELF_REVIEW_ANOMALY_CATEGORIES as _SELF_REVIEW_ANOMALY_CATEGORIES
 import json
 import re
 from pathlib import Path
@@ -599,9 +601,8 @@ class CardAdmissionChecker:
     PORTABLE_REVIEW_LANGUAGE_STAT_FIDELITIES = frozenset({"ast_exact", "tool_assisted", "heuristic_regex"})
     PORTABLE_REVIEW_INJECTION_ALERT_KEYS = frozenset({"rule_id", "count"})
     PORTABLE_REVIEW_MAX_STRING_LENGTH = 64
-    SELF_REVIEW_ANOMALY_CATEGORIES = frozenset(
-        {"flow", "coverage", "cost", "verification", "knowledge", "adaptation", "error", "usage_missing"}
-    )
+    # Single source: auditkit.contracts.types.SELF_REVIEW_ANOMALY_CATEGORIES
+    SELF_REVIEW_ANOMALY_CATEGORIES = frozenset(_SELF_REVIEW_ANOMALY_CATEGORIES)
 
     def admit_portable_review(
         self,

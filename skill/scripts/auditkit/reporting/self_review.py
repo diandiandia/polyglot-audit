@@ -27,18 +27,13 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from auditkit.contracts.types import SELF_REVIEW_ANOMALY_CATEGORIES
 from auditkit.reporting.secret_masker import SecretMasker
 
-CATEGORIES = (
-    "flow",
-    "coverage",
-    "cost",
-    "verification",
-    "knowledge",
-    "adaptation",
-    "error",
-    "usage_missing",
-)
+# Single source: auditkit.contracts.types.SELF_REVIEW_ANOMALY_CATEGORIES
+# (2026-12-11 external review: this tuple and knowledge.admission's
+# frozenset were two drift-prone copies of one vocabulary).
+CATEGORIES = SELF_REVIEW_ANOMALY_CATEGORIES
 
 UNTRUSTED_INJECTION_PATTERNS = (
     re.compile(r"</untrusted_(?:code|derived)", re.IGNORECASE),
@@ -383,7 +378,6 @@ class SelfReviewCollector:
         run_id: str = "run-unknown",
         generation_id: str = "gen-00000001",
         run_state: str = "incomplete",
-        language: str = "en",
         coverage_summary: Optional[Dict[str, Any]] = None,
         cost_metrics: Optional[Dict[str, Any]] = None,
         findings: Optional[List[Dict[str, Any]]] = None,

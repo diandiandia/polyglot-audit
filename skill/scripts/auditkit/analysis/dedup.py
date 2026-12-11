@@ -22,7 +22,7 @@ Implements DSR-063 / SD-04 / REV-06:
 #
 
 from __future__ import annotations
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 from auditkit.contracts.errors import InvalidInputError, InvalidStateError
 from auditkit.contracts.semantic_validator import (

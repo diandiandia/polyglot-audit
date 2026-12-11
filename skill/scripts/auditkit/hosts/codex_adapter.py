@@ -23,11 +23,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from auditkit.contracts.errors import CircuitOpenError, HostAuthError, HostFailureError
 from auditkit.contracts.schema_validator import strip_x_keys
 from auditkit.hosts.errors import TerminationUncertainError
+from auditkit.hosts.proc_utils import kill_process_group
 from auditkit.hosts.retry import (
     CATEGORY_AUTH_ERROR,
     CATEGORY_FORMAT,
     CATEGORY_RATE_LIMIT,
     CATEGORY_TIMEOUT,
+    _usage_from_block,
     backoff_delay_for_failure,
     build_usage_envelope,
     classify_exit_failure,
@@ -35,8 +37,6 @@ from auditkit.hosts.retry import (
 )
 
 
-def _usage_from_block(parsed: Any, attempt_id: Optional[str], source: str) -> Optional[Dict[str, Any]]:
-    return build_usage_envelope(parsed, attempt_id, source)
 
 
 def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
@@ -116,6 +116,10 @@ def _extract_codex_json(text: str) -> Tuple[Dict[str, Any], Optional[Dict[str, A
 
 
 class CodexDriverAdapter:
+    # Shared byte-stable implementation (hosts.proc_utils); staticmethod
+    # keeps the self._kill_process_group(proc) call signature unchanged.
+    _kill_process_group = staticmethod(kill_process_group)
+
     """Invokes Codex CLI cleanly as a headless read-only worker."""
 
     def __init__(
@@ -359,17 +363,4 @@ class CodexDriverAdapter:
     def extract_usage(self, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return extract_usage(result)
 
-    def _kill_process_group(self, proc: subprocess.Popen) -> bool:
-        try:
-            if hasattr(os, "killpg") and hasattr(os, "getpgid"):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            else:
-                proc.kill()
-        except OSError:
-            return False
-        try:
-            proc.wait(timeout=5)
-            return True
-        except subprocess.TimeoutExpired:
-            return False
 

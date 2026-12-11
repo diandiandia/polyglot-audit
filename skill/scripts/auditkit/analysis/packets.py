@@ -152,7 +152,6 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         "rejected adds counter_evidence -- anchors are MANDATORY on EVERY rejection and a rejection without at least one verifiable anchor is ALWAYS rejected by the gate. Actionable recipe: anchor the candidate's claimed sink (or source) line -- its path/line range is already in your packet spec, copy them verbatim -- and put the rebuttal in rationale (why that path does not hold: unreachable guard, capability/role check, type or layout mismatch, dead code, etc.). Shape: [{snapshot_id, path, line_start, line_end, file_sha256, symbol: \"<token LITERALLY PRESENT in the cited lines>\"}]. "
         "Worked example of a VALID rejection (copy the structure, fill real values from your packet spec): counter_evidence: {rationale: \\\"the claimed sink call site passes a compile-time constant, not attacker-controlled data -- the path dies at the argument\\\", anchors: [{snapshot_id: \\\"<snapshot id from this packet>\\\", path: \\\"<candidate sink path from spec>\\\", line_start: <sink line>, line_end: <sink line>, file_sha256: \\\"<file sha from this packet>\\\", symbol: \\\"<the exact function/token name AS WRITTEN on that cited line>\\\"}]} -- the symbol is a token literally present in the cited line text (typically the callee name), not a paraphrase; "
         "unverified adds unverified_reason. "
-        "unverified adds unverified_reason. "
         "For second-opinion verify (when spec.second_opinion=true): emit a finding record for the target finding "
         "(finding_id = target id) with verdict/evidence_level E2|E1, "
         "provenance: {hunt_tasks: [...], verify_tasks: [\"<task_id>\"], verify_attempt_id: \"<attempt_id>\"}, and counter_evidence (when rejecting; non-empty rationale inside it). "
@@ -454,16 +453,6 @@ class PacketBuilder:
                 continue
         return tuple(sorted(paths))
 
-    def _is_derived_field(self, field_path: str) -> bool:
-        norm = field_path.strip()
-        if norm in self._untrusted_paths:
-            return True
-        leaf = norm.split(".")[-1].replace("[]", "")
-        return any(
-            norm.endswith(p.replace("[]", "")) or p.split(".")[-1].replace("[]", "") == leaf
-            for p in self._untrusted_paths
-        )
-
     def _render_derived_sections(self, derived_context: Optional[Dict[str, Any]]) -> Tuple[List[str], int]:
         if not derived_context or not isinstance(derived_context, dict):
             return [], 0
@@ -472,11 +461,10 @@ class PacketBuilder:
             val = derived_context[k]
             if val in (None, "", [], {}):
                 continue
-            if self._is_derived_field(k):
-                blocks.append(wrap_untrusted_derived(k, val))
-            else:
-                # Non-code model hypotheses / hints default safe to untrusted_derived wrapper
-                blocks.append(wrap_untrusted_derived(k, val))
+            # Every derived-context field wraps in <untrusted_derived>: the
+            # safe default for ALL model-derived free text (schema-annotated
+            # paths and ad-hoc hints alike), so no branch is needed.
+            blocks.append(wrap_untrusted_derived(k, val))
         return blocks, 0
 
     def build_packet(
