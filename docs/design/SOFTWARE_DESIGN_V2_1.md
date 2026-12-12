@@ -463,9 +463,11 @@ class Generator:
     def stage_for_finalize(self, generation, *, generation_id=None, findings=None, coverage_summary=None,
                            cost_metrics=None, events=None, anomalies=None, self_review_inputs=None,
                            salvaged_from_corrupt=None, inline_body_max_bytes=..., lessons_md=None,
-                           capabilities=None) -> dict: ...
-    def commit_staged(self, staging) -> dict: ...  # G3/G4 通过后发布
-    def cleanup_staged(self, staging) -> None: ... # G3/G4 失败时丢弃暂存
+                           capabilities=None, extra_payloads=None) -> dict: ...
+    def commit_staged(self, staging, *, final_state=None, state_reason=None) -> dict: ...
+    # G3/G4 通过后发布：单账本事务登记完整清单+推进 report_generation_id+提交终态（A2 唯一提交点），
+    # 随后尽力镜像到遗留固定路径
+    def cleanup_staged(self, staging) -> None: ... # G3/G4 失败时丢弃暂存（含代次目录）
 class SecretMasker:
     def sanitize_layer_b1(self, payload) -> Any                  # B1 递归遮蔽密钥字面值，保留路径与结构
     def sanitize_layer_b2(self, payload, *, forbidden_identifiers=None,
@@ -532,7 +534,7 @@ sequenceDiagram
 
 ### 5.3 `finalize` 与 `--adjudicate`
 
-`finalize`：取 `short` 锁 → 核验快照根哈希与投影完整性 → 评 `G1`、`G2` 定目标终态（`complete` 或 `incomplete(原因枚举)`）→ **按目标终态暂存机械渲染全部交付物（含层 A `candidates/chain-export.json`、层 B1 `report/*`·`SKILL-REVIEW.md` 与层 B2 始终落盘的 `portable.json`）** → 评 `G3`（同代对账）与 `G4`（脱敏/匿名导出边界）→ 通过则 `fsync` + 同盘原子 `rename` 到位 + `artifacts` 同 `relative_path` 幂等替换（`report_generation_id + 1`）+ 提交终态；若 `G3`/`G4` 不通过或写失败则中止（抛 `StorageError`）并保持既有一代完整无损。
+`finalize`：取 `short` 锁 → 核验快照根哈希与投影完整性 → 评 `G1`、`G2` 定目标终态（`complete` 或 `incomplete(原因枚举)`）→ **按目标终态暂存机械渲染全部交付物（层 A `candidates/`·`findings/` 记录与层 B1 `report/*`·`SKILL-REVIEW.md`、层 B2 始终落盘的 `portable.json` 同批暂存）** → 评 `G3`（同代对账）与 `G4`（脱敏/匿名导出边界）→ 通过则**在单个账本事务内**完成：完整 `artifacts` 清单幂等登记 + `runs.report_generation_id` 推进（`+1`）+ 终态迁移（`A2` 单一提交点）；暂存字节先 `fsync` 进不可变代次目录 `report/generations/<gen>/`，事务提交后尽力镜像到固定遗留路径（镜像失败不影响权威副本）；若 `G3`/`G4` 不通过或写/事务失败则中止（抛 `StorageError`）、回滚并清理暂存，保持既有一代完整无损——读者按账本代次解析 `report/generations/<gen>/`，只可能看到完整旧代或完整新代。
 
 `--adjudicate`（**先校验后迁移**）：仅允许从 `complete`/`incomplete` 发起（否则 `StateError`）→ 先做完整性核验（快照/工件漂移时经 `adjudicating → finalizing → corrupt` 落终局并抛错）→ 读取并解析复核载荷，逐条核验目标 `finding_id` 存在、当前等级为 `E1`、裁决属四值之一，并在内存中构造更新后的 Finding 跑语义校验——**任一条不通过即 `InvalidInputError` 整批拒绝，Run 状态、`revision` 与报告代次均不变，修正后可直接重试** → 全部通过后才 `complete/incomplete → adjudicating`，经 `allocate_adjudicate_pool` 记专项额度，为每条目标创建独立复核 `verify_attempt`（`confirmed` 升 `E2`，`rejected` 附反证锚点）→ `adjudicating → finalizing` 按上述同一管道重评并新代次发布；不触碰冻结快照与 Hunt 历史。**崩溃恢复**：若进程在 `adjudicating` 中途退出，再执行一次普通 `finalize`（不带 `--adjudicate`）即经 `adjudicating → finalizing` 收敛到终态并发布新一代。
 

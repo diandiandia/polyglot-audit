@@ -811,10 +811,11 @@
       "layers": [
         "L1"
       ],
-      "clause": "§5.3 两阶段因果序：G1–G4 全部先于发布；G4 gate 事件先于终态迁移；staged 泄漏/门禁失败中止且既有完好代次无损",
+      "clause": "§5.3 两阶段因果序：G1–G4 全部先于发布；单事务提交点（artifacts 清单+代次推进+终态同事务）；发布中途故障读者只解析完整旧代或完整新代；staged 泄漏/门禁失败中止且既有完好代次无损",
       "evidence": [
         "tests/e2e/test_pipeline_closure.py",
-        "tests/reporting/test_reporting.py"
+        "tests/reporting/test_reporting.py",
+        "tests/reporting/test_atomic_generation_publish.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

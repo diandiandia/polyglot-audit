@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Tuple
 
 from auditkit.ledger.artifacts import ArtifactManager
 from auditkit.reporting.generator import build_chain_export_doc
@@ -103,7 +103,7 @@ def load_run_findings(run_path: Path) -> Dict[str, Dict[str, Any]]:
     return stored
 
 
-def publish_dossier_records(
+def build_dossier_payloads(
     art_mgr: ArtifactManager,
     run_id: str,
     findings: List[Dict[str, Any]],
@@ -113,30 +113,38 @@ def publish_dossier_records(
     finding_record_kind: str,
     finding_history_kind: str,
     transition_event_types: Iterable[str],
-) -> None:
-    """Publish `candidates/final.json`, `candidates/chain-export.json`, and `findings/<id>/` records."""
+) -> List[Tuple[str, str, bytes]]:
+    """Build the layer-A dossier payloads WITHOUT publishing (`A2`).
+
+    Returns ``(kind, relative_path, content_bytes)`` tuples for
+    `candidates/final.json`, `candidates/chain-export.json`, and the
+    per-finding `findings/<dir>/{record,history}.json` records, so the
+    finalize pipeline can stage them into the committed generation
+    directory alongside the B1/B2 deliverables.
+    """
     candidates = collect_final_candidates(art_mgr.conn, run_id)
-    art_mgr.publish_artifact(
-        run_id,
-        candidate_pool_kind,
-        "candidates/final.json",
-        json.dumps(
-            {"schema_version": "2.1", "candidates": candidates},
-            indent=2, sort_keys=True, ensure_ascii=False,
-        ).encode("utf-8"),
-        layer="A",
+    payloads: List[Tuple[str, str, bytes]] = []
+    payloads.append(
+        (
+            candidate_pool_kind,
+            "candidates/final.json",
+            json.dumps(
+                {"schema_version": "2.1", "candidates": candidates},
+                indent=2, sort_keys=True, ensure_ascii=False,
+            ).encode("utf-8"),
+        )
     )
     run_snap_row = art_mgr.conn.execute(
         "SELECT snapshot_id FROM runs WHERE run_id = ?", (run_id,)
     ).fetchone()
     chain_snap_id = str((run_snap_row["snapshot_id"] if run_snap_row else "") or "unknown")
     chain_export_doc = build_chain_export_doc(run_id, chain_snap_id, findings or candidates)
-    art_mgr.publish_artifact(
-        run_id,
-        candidate_pool_kind,
-        "candidates/chain-export.json",
-        json.dumps(chain_export_doc, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
-        layer="A",
+    payloads.append(
+        (
+            candidate_pool_kind,
+            "candidates/chain-export.json",
+            json.dumps(chain_export_doc, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
+        )
     )
 
     t_types = set(transition_event_types)
@@ -145,12 +153,12 @@ def publish_dossier_records(
     for finding in findings:
         finding_id = str(finding.get("finding_id") or "")
         dir_name = safe_dossier_dir_name(finding_id, used_dirs)
-        art_mgr.publish_artifact(
-            run_id,
-            finding_record_kind,
-            f"findings/{dir_name}/record.json",
-            json.dumps(finding, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
-            layer="A",
+        payloads.append(
+            (
+                finding_record_kind,
+                f"findings/{dir_name}/record.json",
+                json.dumps(finding, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
+            )
         )
         history = [
             {
@@ -162,17 +170,50 @@ def publish_dossier_records(
             for e in history_events
             if event_mentions_finding(e, finding_id)
         ]
+        payloads.append(
+            (
+                finding_history_kind,
+                f"findings/{dir_name}/history.json",
+                json.dumps(
+                    {
+                        "schema_version": "2.1",
+                        "finding_id": finding_id,
+                        "history": history,
+                    },
+                    indent=2, sort_keys=True, ensure_ascii=False,
+                ).encode("utf-8"),
+            )
+        )
+    return payloads
+
+
+def publish_dossier_records(
+    art_mgr: ArtifactManager,
+    run_id: str,
+    findings: List[Dict[str, Any]],
+    events: List[Dict[str, Any]],
+    *,
+    candidate_pool_kind: str,
+    finding_record_kind: str,
+    finding_history_kind: str,
+    transition_event_types: Iterable[str],
+) -> None:
+    """Direct-publish the layer-A dossier payloads (recovery path; finalize
+    stages them through `build_dossier_payloads` instead)."""
+    for kind, rel_path, content in build_dossier_payloads(
+        art_mgr,
+        run_id,
+        findings,
+        events,
+        candidate_pool_kind=candidate_pool_kind,
+        finding_record_kind=finding_record_kind,
+        finding_history_kind=finding_history_kind,
+        transition_event_types=transition_event_types,
+    ):
         art_mgr.publish_artifact(
             run_id,
-            finding_history_kind,
-            f"findings/{dir_name}/history.json",
-            json.dumps(
-                {
-                    "schema_version": "2.1",
-                    "finding_id": finding_id,
-                    "history": history,
-                },
-                indent=2, sort_keys=True, ensure_ascii=False,
-            ).encode("utf-8"),
+            kind,
+            rel_path,
+            content,
             layer="A",
         )

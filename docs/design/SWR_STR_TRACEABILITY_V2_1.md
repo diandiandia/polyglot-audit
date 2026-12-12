@@ -77,7 +77,7 @@
 | 知识 | `STR21-046` | SWR21-022 | L3 | 防污染/受控导入/泄漏归零 | test_controlled_import, test_check_payload_leak_zero | EVIDENCED |
 | 报告 | `STR21-047` | SWR21-023 | L1 | 覆盖纯函数/双分母/去重 | test_reporting, test_inventory_reconcile | EVIDENCED |
 | 报告 | `STR21-048` | SWR21-023 | L1, L3 | B1 遮蔽/B2 白名单/外传锁 | test_reporting | EVIDENCED |
-| 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止 | test_pipeline_closure, test_reporting | EVIDENCED |
+| 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止/单事务提交点（发布中途故障读者只解析完整旧代或新代） | test_pipeline_closure, test_reporting, test_atomic_generation_publish | EVIDENCED |
 | 报告 | `STR21-050` | SWR21-024 | L1 | 黄金版式/双语键英文/分流外移 | test_reporting, test_pipeline_closure | EVIDENCED |
 | 报告 | `STR21-051` | SWR21-024 | L1 | S6 指标/null 纪律/两缺失指标 | test_self_review, test_reporting, test_cost_metrics, test_s6_slo_gap_metrics | EVIDENCED |
 | 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag | EVIDENCED |

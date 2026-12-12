@@ -191,6 +191,7 @@ class ReportGenerator:
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         lessons_md: Optional[str] = None,
         capabilities: Optional[Dict[str, Any]] = None,
+        extra_payloads: Optional[List[Tuple[str, str, bool, bytes]]] = None,
     ) -> Dict[str, Any]:
         """Follow §5.3 causal sequence (SWR21-024):
         1. Evaluate G1–G2 & enforce salvaged_from_corrupt != complete
@@ -273,6 +274,11 @@ class ReportGenerator:
             lessons_md=lessons_md,
             report_generation_id=rep_gen_num,
         )
+        # Layer A dossier records join the SAME staging and therefore the SAME
+        # single-transaction commit (`A2`): they are no longer published before
+        # the gates -- a G3/G4 rejection leaves nothing on disk.
+        if extra_payloads:
+            payloads.extend(tuple(p) for p in extra_payloads)
 
         # Evaluate G3-G4 BEFORE atomic replace when gate_context supplied
         b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
@@ -338,6 +344,7 @@ class ReportGenerator:
         inline_body_max_bytes: int = DEFAULT_INLINE_BODY_MAX_BYTES,
         lessons_md: Optional[str] = None,
         capabilities: Optional[Dict[str, Any]] = None,
+        extra_payloads: Optional[List[Tuple[str, str, bool, bytes]]] = None,
     ) -> Dict[str, Any]:
         """Build and STAGE all deliverables WITHOUT publishing (SD §5.3 step 2).
 
@@ -405,6 +412,11 @@ class ReportGenerator:
             report_generation_id=rep_gen_num,
             salvaged=salvaged,
         )
+        # Layer A dossier records join the SAME staging and therefore the SAME
+        # single-transaction commit (`A2`): they are no longer published before
+        # the gates -- a G3/G4 rejection leaves nothing on disk.
+        if extra_payloads:
+            payloads.extend(tuple(p) for p in extra_payloads)
 
         b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
         if not b2_clean or portable_b2.get("export_locked") is not True:
@@ -421,9 +433,21 @@ class ReportGenerator:
             "salvaged": salvaged,
         }
 
-    def commit_staged(self, staging: Dict[str, Any]) -> Dict[str, Any]:
-        """Phase C of the §5.3 pipeline: atomic replace + artifact registration."""
-        self._commit_staged_list(staging["staged"], staging["gen_marker"], staging["rep_gen_num"])
+    def commit_staged(
+        self,
+        staging: Dict[str, Any],
+        *,
+        final_state: Optional[str] = None,
+        state_reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Phase C of the §5.3 pipeline: single-transaction generation commit."""
+        self._commit_staged_list(
+            staging["staged"],
+            staging["gen_marker"],
+            staging["rep_gen_num"],
+            final_state=final_state,
+            state_reason=state_reason,
+        )
         return {
             "generation_id": staging["gen_marker"],
             "report_generation_id": staging["rep_gen_num"],
@@ -433,6 +457,9 @@ class ReportGenerator:
     def cleanup_staged(self, staging: Dict[str, Any]) -> None:
         """Discard staging after a failed gate -- previous generation untouched."""
         self._cleanup_staged(tmp for tmp, _, _, _, _, _ in staging.get("staged") or [])
+        gen_marker = staging.get("gen_marker")
+        if gen_marker:
+            self._remove_generation_dir(gen_marker)
 
     # ------------------------------------------------------- payload build
     def _build_payloads(
@@ -564,7 +591,7 @@ class ReportGenerator:
         generation_id: str,
         report_generation_id: Optional[int] = None,
     ) -> None:
-        """Two-phase publication (DSR-036 / SWR21-024): fsync + verify markers -> atomic replace."""
+        """Two-phase publication (DSR-036 / SWR21-024): stage + single-transaction commit."""
         rep_gen_num = int(report_generation_id if report_generation_id is not None else self.report_generation_id)
         staged = self._stage_payloads(payloads, generation_id, rep_gen_num)
         self._commit_staged_list(staged, generation_id, rep_gen_num)
@@ -584,13 +611,27 @@ class ReportGenerator:
         """
         run_dir = self.artifacts.run_dir
         staged: List[Tuple[Path, Path, str, str, bool, bytes]] = []
+        gen_dir = self._generation_dir(generation_id)
 
-        # ---- Phase A: stage all temp writes before any replace.
+        # ---- Phase A: stage all writes before any commit point.
+        # Two durable copies per payload:
+        #   * the AUTHORITATIVE copy inside the immutable generation directory
+        #     (`report/generations/<gen>/<rel>`), invisible to readers until the
+        #     ledger transaction below declares this generation published; and
+        #   * a temp file beside the legacy path for the post-commit
+        #     compatibility mirror (A2: legacy paths are never the commit
+        #     point -- readers resolve the committed generation via the DB).
         current_tmp: Optional[Path] = None
         try:
             for kind, rel_path, has_marker, content in payloads:
                 final_path = run_dir / rel_path
                 final_path.parent.mkdir(parents=True, exist_ok=True)
+                gen_path = gen_dir / rel_path
+                gen_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(gen_path, "wb") as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
                 current_tmp = final_path.parent / f".tmp-stage-{generation_id}-{final_path.name}"
                 with open(current_tmp, "wb") as f:
                     f.write(content)
@@ -598,8 +639,10 @@ class ReportGenerator:
                     os.fsync(f.fileno())
                 staged.append((current_tmp, final_path, kind, rel_path, has_marker, content))
                 current_tmp = None
+            self._fsync_dir(gen_dir)
         except OSError as e:
             self._cleanup_staged(list(tmp for tmp, _, _, _, _, _ in staged) + ([current_tmp] if current_tmp else []))
+            self._remove_generation_dir(generation_id)
             raise StorageError(f"Failed to stage report artifact {rel_path}: {e}")
 
         # ---- Phase B: verify staged generation markers.
@@ -628,24 +671,105 @@ class ReportGenerator:
                         )
         except StorageError:
             self._cleanup_staged(tmp for tmp, _, _, _, _, _ in staged)
+            self._remove_generation_dir(generation_id)
             raise
 
         return staged
+
+    def _generation_dir(self, generation_id: str) -> Path:
+        """Immutable per-generation staging/authoritative dir under `report/generations/`."""
+        return self.artifacts.run_dir / "report" / "generations" / str(generation_id)
+
+    @staticmethod
+    def _fsync_dir(path: Path) -> None:
+        try:
+            fd = os.open(str(path), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _remove_generation_dir(self, generation_id: str) -> None:
+        """Best-effort removal of an UNPUBLISHED generation directory (A2)."""
+        import shutil
+
+        try:
+            shutil.rmtree(self._generation_dir(generation_id), ignore_errors=True)
+        except OSError:
+            pass
 
     def _commit_staged_list(
         self,
         staged: List[Tuple[Path, Path, str, str, bool, bytes]],
         generation_id: str,
         rep_gen_num: int,
+        *,
+        advance_runs_generation: bool = True,
+        final_state: Optional[str] = None,
+        state_reason: Optional[str] = None,
     ) -> None:
-        """Phase C only: atomic replace + idempotent ledger artifact registration."""
-        for tmp_path, final_path, kind, rel_path, _, content in staged:
-            os.replace(tmp_path, final_path)
-            layer = "B2" if rel_path.endswith("portable.json") else "B1"
-            self._register_artifact(
-                kind, rel_path, content, generation_id,
-                layer=layer, report_generation_id=rep_gen_num,
-            )
+        """Phase C: the SINGLE commit point (`A2` atomic generation publish).
+
+        One ledger transaction registers the COMPLETE artifact manifest,
+        advances `runs.report_generation_id`, and (when supplied) records the
+        terminal state transition. The transaction -- not any file rename --
+        is what makes a generation visible: readers resolve published files
+        through `report/generations/<gen>/`, which was fully written and
+        fsynced during staging. Only AFTER the transaction commits is the
+        legacy path mirror replaced best-effort for fixed-path readers; a
+        crash mid-mirror leaves the authoritative generation untouched.
+
+        Failure before COMMIT leaves the previous generation intact and only
+        an invisible staging directory behind.
+        """
+        conn = self.artifacts.conn
+        gen_dir = self._generation_dir(generation_id)
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            from auditkit.ledger.artifacts import _infer_artifact_layer
+
+            for _, _, kind, rel_path, _, content in staged:
+                layer = _infer_artifact_layer(rel_path)
+                self._register_artifact(
+                    kind, rel_path, content, generation_id,
+                    layer=layer, report_generation_id=rep_gen_num,
+                )
+            if advance_runs_generation:
+                conn.execute(
+                    "UPDATE runs SET report_generation_id = ? WHERE run_id = ?",
+                    (rep_gen_num, self.run_id),
+                )
+            if final_state is not None:
+                from auditkit.ledger.event_store import EventStore
+
+                EventStore(conn).transition_state(
+                    self.run_id,
+                    final_state,
+                    reason=state_reason or f"finalized:{final_state}",
+                    in_tx=True,
+                )
+            conn.execute("COMMIT;")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+            self._cleanup_staged(tmp for tmp, _, _, _, _, _ in staged)
+            self._remove_generation_dir(generation_id)
+            raise
+        self._fsync_dir(gen_dir)
+        # Post-commit compatibility mirror onto the fixed legacy paths.
+        # Best-effort: the authoritative copies live in the generation dir.
+        for tmp_path, final_path, _, _, _, _ in staged:
+            try:
+                os.replace(tmp_path, final_path)
+            except OSError:
+                continue
+        self._fsync_dir(gen_dir.parent)
 
     @staticmethod
     def _cleanup_staged(tmp_paths) -> None:

@@ -169,6 +169,18 @@ class ArtifactManager:
             return None
         return dict(row)
 
+    def _artifact_disk_candidates(self, rel: str, generation: Optional[str]) -> list:
+        """Authoritative-first disk candidates for a registered artifact (`A2`).
+
+        The committed generation directory is authoritative; the legacy fixed
+        path is the compatibility mirror and stays the fallback for runs
+        published before the generation-dir scheme."""
+        candidates = []
+        if generation:
+            candidates.append(self.run_dir / "report" / "generations" / str(generation) / rel)
+        candidates.append(self.run_dir / rel)
+        return candidates
+
     def read_published_bytes(self, run_id: str, artifact_id: str) -> bytes:
         """Read published artifact contents ONLY by registered `artifact_id`, verifying SHA-256."""
         meta = self.get_artifact_by_id(run_id, artifact_id)
@@ -177,12 +189,21 @@ class ArtifactManager:
                 f"Artifact '{artifact_id}' is not published for run '{run_id}'; arbitrary file reads rejected"
             )
         rel = _validate_relpath(str(meta["relative_path"]))
-        fpath = (self.run_dir / rel).resolve()
-        try:
-            fpath.relative_to(self.run_dir)
-        except ValueError as exc:
-            raise PathEscapeError(f"Published artifact path escapes run_dir: {rel}") from exc
-        if not fpath.is_file():
+        gen_row = self.conn.execute(
+            "SELECT generation FROM artifacts WHERE run_id = ? AND artifact_id = ?",
+            (run_id, artifact_id),
+        ).fetchone()
+        fpath = None
+        for cand in self._artifact_disk_candidates(rel, gen_row["generation"] if gen_row else None):
+            resolved = cand.resolve()
+            try:
+                resolved.relative_to(self.run_dir)
+            except ValueError as exc:
+                raise PathEscapeError(f"Published artifact path escapes run_dir: {rel}") from exc
+            if resolved.is_file():
+                fpath = resolved
+                break
+        if fpath is None:
             raise LedgerCorruptError(f"Published artifact '{rel}' missing on disk")
         content = fpath.read_bytes()
         if hashlib.sha256(content).hexdigest() != meta["sha256"]:
@@ -192,15 +213,18 @@ class ArtifactManager:
     def verify_artifacts(self, run_id: str) -> None:
         """Verify all published artifacts match their recorded SHA-256 and byte length."""
         rows = self.conn.execute(
-            "SELECT relative_path, sha256, size_bytes FROM artifacts WHERE run_id = ?",
+            "SELECT relative_path, sha256, size_bytes, generation FROM artifacts WHERE run_id = ?",
             (run_id,),
         ).fetchall()
         for r in rows:
             rel = _validate_relpath(str(r["relative_path"]))
-            fpath = self.run_dir / rel
-            if not fpath.is_file():
+            data = None
+            for cand in self._artifact_disk_candidates(rel, r["generation"]):
+                if cand.is_file():
+                    data = cand.read_bytes()
+                    break
+            if data is None:
                 raise LedgerCorruptError(f"Published artifact missing: {rel}")
-            data = fpath.read_bytes()
             if len(data) != int(r["size_bytes"]) or hashlib.sha256(data).hexdigest() != r["sha256"]:
                 raise LedgerCorruptError(f"Published artifact corrupted/modified: {rel}")
 

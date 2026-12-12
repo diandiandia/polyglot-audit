@@ -955,6 +955,10 @@ class TestFinalizeClosure(PipelineClosureBase):
         # Nothing was published: the leaked dossier never reached report/.
         self.assertEqual(gens, [])
         self.assertFalse((self.run_dir / "report" / "REPORT.md").is_file())
+        # A2: layer A dossier records are no longer published before the
+        # gates -- a G4 rejection must leave candidates/ empty as well.
+        self.assertFalse((self.run_dir / "candidates" / "final.json").is_file())
+        self.assertFalse((self.run_dir / "candidates" / "chain-export.json").is_file())
 
     def test_finalize_report_language_follows_config(self):
         self.prepared_pyapp(report_language="zh")

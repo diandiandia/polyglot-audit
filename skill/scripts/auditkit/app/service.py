@@ -6809,13 +6809,22 @@ class AuditService:
                 events = store.get_events(run_id)
                 current_rev = conn.execute("SELECT revision FROM runs WHERE run_id = ?", (run_id,)).fetchone()["revision"]
 
-                # §10.1 dossier alignment: publish the merged candidate pool
-                # (candidates/final.json) and, per finding, the full record plus its
-                # status-transition history (findings/<finding_id>/{record,history}.json).
-                # These dossier artifacts carry no report generation id, so they do not
-                # interfere with the G4 generation reconciliation below; they are
-                # hashed into the artifact ledger like every published artifact.
-                self._publish_dossier_records(art_mgr, run_id, all_findings, events)
+                # §10.1 dossier alignment (A2): BUILD the merged candidate pool
+                # (candidates/final.json) and the per-finding record/history
+                # payloads here, but do NOT publish them before the gates —
+                # they join the B1/B2 staging and commit in the SAME single
+                # ledger transaction, so a G3/G4 rejection leaves layer A
+                # unpublished and no mixed generation can ever be visible.
+                dossier_payloads = dossier_ops.build_dossier_payloads(
+                    art_mgr,
+                    run_id,
+                    all_findings,
+                    events,
+                    candidate_pool_kind=CANDIDATE_POOL_ARTIFACT_KIND,
+                    finding_record_kind=FINDING_RECORD_ARTIFACT_KIND,
+                    finding_history_kind=FINDING_HISTORY_ARTIFACT_KIND,
+                    transition_event_types=FINDING_TRANSITION_EVENT_TYPES,
+                )
 
                 # SR-020 / DSR-067: cost telemetry from real ledger data — stage task
                 # counts, the executed report stage, usage_records aggregation and the
@@ -7258,6 +7267,10 @@ class AuditService:
                         salvaged_from_corrupt=salvaged_flag,
                         lessons_md=lessons_filled,
                         capabilities=capabilities_payload,
+                        extra_payloads=[
+                            (kind, rel, False, content)
+                            for kind, rel, content in dossier_payloads
+                        ],
                     )
                     staging_doc["generator"] = generator
                     staging_doc["run_state"] = state
@@ -7490,22 +7503,17 @@ class AuditService:
                     g4_detail = gate_eval["g4_detail"]
                     gen_id = gate_eval["gen_id"]
 
-                # All gates passed: publish (Phase C) — atomic replace + idempotent
-                # artifact registration for the whole staged dossier.
-                staging["generator"].commit_staged(staging)
+                # All gates passed: publish (Phase C) — the SINGLE commit point
+                # (`A2`): one ledger transaction registers the complete artifact
+                # manifest, advances report_generation_id, and records the
+                # terminal state. Readers resolve the committed generation dir;
+                # legacy fixed paths are mirrored best-effort afterwards.
+                staging["generator"].commit_staged(
+                    staging,
+                    final_state=final_state,
+                    state_reason=reason or f"finalized:{final_state}",
+                )
                 gen_id = staging["gen_marker"]
-
-                # Ensure report_generation_id monotonically advances in runs projection
-                conn.execute(
-                    "UPDATE runs SET report_generation_id = ? WHERE run_id = ?",
-                    (next_report_gen_num, run_id),
-                )
-
-                EventStore(conn).transition_state(
-                    run_id,
-                    final_state,
-                    reason=reason or f"finalized:{final_state}",
-                )
 
                 return {
                     "run_id": run_id,
@@ -7532,6 +7540,17 @@ class AuditService:
                     "budget_retained": [e["payload"] for e in budget_retained_events],
                 }
 
+    @staticmethod
+    def _resolve_generation_file(run_path: Path, rel: str, generation_id: Optional[str]) -> Path:
+        """Authoritative-first dossier file resolution (`A2`): the committed
+        generation directory wins; the legacy fixed path is the fallback."""
+        rp = Path(run_path)
+        if generation_id:
+            cand = rp / "report" / "generations" / str(generation_id) / rel
+            if cand.is_file():
+                return cand
+        return rp / rel
+
     def report(
         self,
         run_dir: str | Path,
@@ -7550,8 +7569,6 @@ class AuditService:
             return merged
         run_path = Path(run_dir)
         report_path = run_path / "report" / "REPORT.md"
-        if not report_path.is_file():
-            raise InvalidInputError(f"Report not found at {report_path}")
 
         generation_id: Optional[str] = None
         report_generation_id = 0
@@ -7579,6 +7596,12 @@ class AuditService:
                 ).fetchone()
                 if arow and arow["generation"]:
                     generation_id = str(arow["generation"])
+        # A2: resolve the COMMITTED generation first — the authoritative copy
+        # lives in report/generations/<gen>/; the legacy fixed path is a
+        # best-effort mirror and may trail a crash mid-mirror.
+        report_path = self._resolve_generation_file(run_path, "report/REPORT.md", generation_id)
+        if not report_path.is_file():
+            raise InvalidInputError(f"Report not found at {run_path / 'report' / 'REPORT.md'}")
 
         content = report_path.read_text(encoding="utf-8")
         if generation_id is None:
@@ -7595,7 +7618,7 @@ class AuditService:
         }
         if export is not None:
             if export == "portable":
-                pfile = run_path / "skill-review" / "portable.json"
+                pfile = self._resolve_generation_file(run_path, "skill-review/portable.json", generation_id)
                 if not pfile.is_file():
                     pfile = run_path / "report" / "portable.json"
                 if not pfile.is_file():
@@ -7605,13 +7628,13 @@ class AuditService:
                 out["export_kind"] = "portable"
                 out["export_data"] = portable_data
             elif export == "csv":
-                cfile = run_path / "report" / "coverage.csv"
+                cfile = self._resolve_generation_file(run_path, "report/coverage.csv", generation_id)
                 if not cfile.is_file():
                     raise InvalidInputError(f"CSV export not found at {cfile}")
                 out["export_kind"] = "csv"
                 out["export_text"] = cfile.read_text(encoding="utf-8")
             elif export == "sarif":
-                ffile = run_path / "report" / "findings.json"
+                ffile = self._resolve_generation_file(run_path, "report/findings.json", generation_id)
                 raw_findings = json.loads(ffile.read_text(encoding="utf-8")) if ffile.is_file() else []
                 findings_list = raw_findings if isinstance(raw_findings, list) else raw_findings.get("findings", [])
                 sarif_results = []
@@ -7642,8 +7665,8 @@ class AuditService:
                         eff_snap = str(json.loads((run_path / "run.json").read_text(encoding="utf-8")).get("snapshot_id") or "")
                     except (OSError, ValueError):
                         eff_snap = ""
-                findings_file = run_path / "report" / "findings.json"
-                pool_file = run_path / "candidates" / "final.json"
+                findings_file = self._resolve_generation_file(run_path, "report/findings.json", generation_id)
+                pool_file = self._resolve_generation_file(run_path, "candidates/final.json", generation_id)
                 records: List[Dict[str, Any]] = []
                 if findings_file.is_file():
                     raw_f = json.loads(findings_file.read_text(encoding="utf-8"))

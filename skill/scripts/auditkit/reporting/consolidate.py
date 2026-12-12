@@ -184,6 +184,34 @@ def _safe_load_json(path: Path) -> Any:
     return None
 
 
+def _resolve_partition_file(rdir: Path, rel: str) -> Path:
+    """Authoritative-first partition file resolution (`A2`-aware, sqlite-free).
+
+    Finalize publishes each generation into ``report/generations/<gen>/``;
+    the legacy fixed path is a best-effort mirror that may trail a crash.
+    Generation markers from finalize are monotonic (``gen-<NNNNNNNN>``), so
+    the highest numeric marker is the committed generation. Falls back to
+    the legacy path for older partitions."""
+    gens_dir = rdir / "report" / "generations"
+    best: Optional[Path] = None
+    best_key: Optional[tuple] = None
+    try:
+        for d in gens_dir.iterdir():
+            if not d.is_dir():
+                continue
+            name = d.name
+            key = (1, int(name.rsplit("-", 1)[-1])) if name.rsplit("-", 1)[-1].isdigit() else (0, name)
+            if best_key is None or key > best_key:
+                best_key, best = key, d
+    except OSError:
+        best = None
+    if best is not None:
+        cand = best / rel
+        if cand.is_file():
+            return cand
+    return rdir / rel
+
+
 def _finding_dedup_key(f: Dict[str, Any]) -> str:
     fp = f.get("fingerprint")
     if isinstance(fp, dict) and fp.get("digest"):
@@ -287,7 +315,7 @@ def consolidate_runs(
         problems: List[str] = []
         if _safe_load_json(rdir / "run.json") is None:
             problems.append("run.json missing/unreadable")
-        findings_probe = _safe_load_json(rdir / "report" / "findings.json")
+        findings_probe = _safe_load_json(_resolve_partition_file(rdir, "report/findings.json"))
         if findings_probe is None:
             problems.append("report/findings.json missing/unreadable")
         elif not isinstance(findings_probe, (list, dict)):
@@ -312,13 +340,13 @@ def consolidate_runs(
         label = rdir.name or str(rdir)
         run_meta = _safe_load_json(rdir / "run.json")
         run_id = str((run_meta or {}).get("run_id") or label)
-        portable = _safe_load_json(rdir / "skill-review" / "portable.json")
+        portable = _safe_load_json(_resolve_partition_file(rdir, "skill-review/portable.json"))
         sk_metrics = (portable or {}).get("metrics") if isinstance(portable, dict) else {}
         cov = (portable or {}).get("coverage") if isinstance(portable, dict) else {}
         if isinstance(cov, dict) and cov.get("cards_cited_distinct") == 0:
             zero_cited_runs.append(label)
 
-        raw_findings = _safe_load_json(rdir / "report" / "findings.json")
+        raw_findings = _safe_load_json(_resolve_partition_file(rdir, "report/findings.json"))
         flist: List[Dict[str, Any]] = []
         if isinstance(raw_findings, list):
             flist = [f for f in raw_findings if isinstance(f, dict)]
@@ -357,7 +385,7 @@ def consolidate_runs(
                     merged_findings[key] = json.loads(json.dumps(f))
                     merged_findings[key]["_source_partitions"] = parts
 
-        anoms, d_rows = _extract_lesson_bullets(rdir / "report" / "lessons.md")
+        anoms, d_rows = _extract_lesson_bullets(_resolve_partition_file(rdir, "report/lessons.md"))
         for a in anoms:
             lesson_anomalies.setdefault(a, set()).add(label)
         for tag, col2, col3, col4 in d_rows:
