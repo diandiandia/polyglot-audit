@@ -275,6 +275,32 @@ def consolidate_runs(
 ) -> Dict[str, Any]:
     """Consolidate multiple `<run-dir>` dossiers into unified security and lessons reports."""
     paths = [Path(p) for p in run_dirs if p]
+
+    # A3: validate every partition's REQUIRED inputs before merging. A
+    # missing directory, unreadable run.json, or corrupt findings.json must
+    # refuse the merge outright -- "could not read data" is never reported as
+    # "checked, found zero". Optional layer-safe inputs (portable.json,
+    # lessons.md) stay tolerant: older partitions legitimately lack them.
+    invalid_partitions: List[Dict[str, Any]] = []
+    for rdir in paths:
+        label = rdir.name or str(rdir)
+        problems: List[str] = []
+        if _safe_load_json(rdir / "run.json") is None:
+            problems.append("run.json missing/unreadable")
+        findings_probe = _safe_load_json(rdir / "report" / "findings.json")
+        if findings_probe is None:
+            problems.append("report/findings.json missing/unreadable")
+        elif not isinstance(findings_probe, (list, dict)):
+            problems.append("report/findings.json is not a JSON list/object")
+        if problems:
+            invalid_partitions.append({"partition": label, "problems": problems})
+    if invalid_partitions:
+        raise InvalidInputError(
+            "consolidate --merge-runs refuses to merge: "
+            + json.dumps(invalid_partitions, ensure_ascii=False)
+            + " (a partition that cannot be read must not count as a zero-finding partition)"
+        )
+
     run_summaries: List[Dict[str, Any]] = []
     merged_findings: Dict[str, Dict[str, Any]] = {}
     lesson_anomalies: Dict[str, set[str]] = {}

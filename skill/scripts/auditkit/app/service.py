@@ -4845,26 +4845,68 @@ class AuditService:
         t = (text or "").lower()
         return any(marker in t for marker in cls.STRONG_SIGNAL_CATEGORY_MARKERS)
 
+    @staticmethod
+    def _plan_unit_missing_ranges(
+        plan_units: List[Dict[str, Any]],
+        ctx_intervals_by_path: Dict[str, List[Tuple[int, int]]],
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Per ORIGINAL plan unit: subtract recorded ``context_supplied`` intervals
+        from the planned ranges (`A1` single predicate).
+
+        The ONE shared reconciliation used by finalize gap accounting,
+        the hole list, and patch-hole enqueue. Semantics (previously the two
+        call sites disagreed): a unit with planned ranges and NO recorded
+        intervals for a path contributes that path's FULL planned ranges as
+        missing -- "no records" is never interpreted as "nothing to audit".
+        Inventory-only units are excluded (nothing required of them).
+        Returns ``{unit_id: [missing range dicts]}`` for units with holes.
+        """
+        from auditkit.reporting.coverage import subtract_intervals
+
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for pu in plan_units or []:
+            if not isinstance(pu, dict):
+                continue
+            uid = str(pu.get("unit_id") or "")
+            if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
+                continue
+            if pu.get("disposition", "deep_audit") == "inventory_only":
+                continue
+            missing: List[Dict[str, Any]] = []
+            for rng in pu.get("ranges") or []:
+                if not isinstance(rng, dict):
+                    continue
+                rpath = str(rng.get("path") or "")
+                rs, re_ = int(rng.get("line_start") or 0), int(rng.get("line_end") or 0)
+                if rpath and rs >= 1 and re_ >= rs:
+                    missing.extend(
+                        {"path": rpath, "line_start": a, "line_end": b}
+                        for a, b in subtract_intervals([(rs, re_)], ctx_intervals_by_path.get(rpath, []))
+                    )
+            if missing:
+                out[uid] = missing
+        return out
+
     def _enqueue_patch_hole_tasks(
         self, conn: Any, run_path: Path, run_id: str
-    ) -> Dict[str, int]:
+    ) -> Dict[str, Any]:
         """Reconcile plan-unit context gaps and enqueue targeted patch tasks (`RUN-LESSONS sf-011`).
 
         The append-only ledger never turns an uncovered-tail gap into follow-up
-        work by itself; a storm-killed run (aspen wave-1: 208 true holes after
-        provider 429s) could only be remediated by a full fresh run. This
-        method recomputes each original plan unit's missing ``context_supplied``
-        segments -- the SAME reconciliation finalize's ``unmet_context_units``
-        uses -- splits them by the frozen manifest line widths (same char
-        budget as claim-time continuations) and enqueues idempotent
-        ``patch:...`` hunt tasks scoped to exactly those ranges, so a
-        remediation pass costs holes-only work instead of a full re-run.
+        work by itself; a storm-killed run could only be remediated by a full
+        fresh run. This method recomputes each original plan unit's missing
+        ``context_supplied`` segments via ``_plan_unit_missing_ranges`` (the
+        SAME reconciliation finalize's ``unmet_context_units`` uses) -- splits
+        them by the frozen manifest line widths (same char budget as
+        claim-time continuations) and enqueues idempotent ``patch:...`` hunt
+        tasks scoped to exactly those ranges, so a remediation pass costs
+        holes-only work instead of a full re-run.
         """
         plan_dict = self._load_plan(run_path)
         dispatch_units = [
             u
             for u in (plan_dict.get("units") or [])
-            if isinstance(u, dict) and u.get("disposition", "inventory_only") != "inventory_only"
+            if isinstance(u, dict) and u.get("disposition", "deep_audit") != "inventory_only"
         ]
         ctx_by_path: Dict[str, List[Any]] = {}
         for crow in conn.execute(
@@ -4875,7 +4917,7 @@ class AuditService:
             ctx_by_path.setdefault(str(crow["path"]), []).append(
                 (int(crow["start_line"]), int(crow["end_line"]))
             )
-        from auditkit.reporting.coverage import subtract_intervals
+        missing_by_unit = self._plan_unit_missing_ranges(dispatch_units, ctx_by_path)
 
         _, budget = self._continuation_config(run_path)
         widths = self._manifest_widths(run_path)
@@ -4890,13 +4932,21 @@ class AuditService:
             "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
             (run_id,),
         ).fetchone()["cnt"]
-        existing_keys = {
-            str(r["task_key"])
-            for r in conn.execute(
-                "SELECT task_key FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
-                (run_id,),
-            ).fetchall()
-        }
+        existing_keys: set[str] = set()
+        # Per-PARENT-UNIT quota accounting (B1): `max_continuation_per_unit`
+        # caps one unit's patch tasks, so existing keys are bucketed by the
+        # parent uid parsed from `patch:<uid>:<idx>` -- the previous whole-run
+        # count made unit B pay for unit A's already-queued tasks.
+        existing_by_uid: Dict[str, int] = {}
+        for r in conn.execute(
+            "SELECT task_key FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
+            (run_id,),
+        ).fetchall():
+            key = str(r["task_key"])
+            existing_keys.add(key)
+            uid_part, _, idx_part = key[len("patch:") :].rpartition(":")
+            if idx_part.isdigit():
+                existing_by_uid[uid_part] = existing_by_uid.get(uid_part, 0) + 1
 
         def _est(rng: Dict[str, Any]) -> int:
             path = str(rng.get("path") or "")
@@ -4910,21 +4960,12 @@ class AuditService:
         units_patched = 0
         ranges_covered = 0
         skipped_budget = 0
+        enqueue_failed: List[Dict[str, str]] = []
         for pu in dispatch_units:
             uid = str(pu.get("unit_id") or "")
             if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
                 continue
-            missing: List[Dict[str, Any]] = []
-            for rng in pu.get("ranges") or []:
-                if not isinstance(rng, dict):
-                    continue
-                rpath = str(rng.get("path") or "")
-                rs, re_ = int(rng.get("line_start") or 0), int(rng.get("line_end") or 0)
-                if rpath and rs >= 1 and re_ >= rs:
-                    missing.extend(
-                        {"path": rpath, "line_start": a, "line_end": b}
-                        for a, b in subtract_intervals([(rs, re_)], ctx_by_path.get(rpath, []))
-                    )
+            missing = missing_by_unit.get(uid) or []
             if not missing:
                 continue
             # Greedy pack missing segments into packet-budget batches.
@@ -4942,9 +4983,18 @@ class AuditService:
                 batches.append(current)
             units_patched += 1
             ranges_covered += len(missing)
-            if max_per_unit is not None and existing_children + len(batches) > max_per_unit:
-                skipped_budget += len(batches)
-                continue
+            if max_per_unit is not None:
+                # Dedup-aware per-unit quota: batch indices whose task_key is
+                # already queued do not consume fresh quota; only genuinely
+                # NEW batches count against this unit's cap.
+                new_batch_keys = [
+                    f"patch:{uid}:{idx}" for idx in range(1, len(batches) + 1)
+                    if f"patch:{uid}:{idx}" not in existing_keys
+                ]
+                already = existing_by_uid.get(uid, 0)
+                if already + len(new_batch_keys) > max_per_unit:
+                    skipped_budget += len(batches)
+                    continue
             base_spec_unit = dict(pu)
             for idx, batch in enumerate(batches, start=1):
                 patch_unit = dict(base_spec_unit)
@@ -4960,7 +5010,8 @@ class AuditService:
                 }
                 try:
                     spec = self._validated_task_spec(spec)
-                except Exception:
+                except Exception as exc:
+                    enqueue_failed.append({"task_key": f"patch:{uid}:{idx}", "reason": str(exc)[:200]})
                     continue
                 task_key = f"patch:{uid}:{idx}"
                 if task_key in existing_keys:
@@ -4975,13 +5026,15 @@ class AuditService:
                     )
                     existing_keys.add(task_key)
                     enqueued += 1
-                except Exception:
+                except Exception as exc:
+                    enqueue_failed.append({"task_key": task_key, "reason": str(exc)[:200]})
                     continue
         return {
             "units_with_holes": units_patched,
             "missing_ranges": ranges_covered,
             "tasks_enqueued": enqueued,
             "skipped_budget_cap": skipped_budget,
+            "enqueue_failed": enqueue_failed,
         }
 
     @staticmethod
@@ -6843,27 +6896,16 @@ class AuditService:
                     ctx_intervals_by_path.setdefault(str(crow["path"]), []).append(
                         (int(crow["start_line"]), int(crow["end_line"]))
                     )
-                unmet_context_units: List[str] = []
-                if ctx_intervals_by_path and plan_dispatch_units:
-                    from auditkit.reporting.coverage import subtract_intervals
-
-                    for pu in plan_dispatch_units:
-                        uid = str(pu.get("unit_id") or "")
-                        if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
-                            continue
-                        for rng in (pu.get("ranges") or []):
-                            if not isinstance(rng, dict):
-                                continue
-                            rpath = str(rng.get("path") or "")
-                            rs = int(rng.get("line_start") or 0)
-                            re_ = int(rng.get("line_end") or 0)
-                            if rpath and rs >= 1 and re_ >= rs:
-                                missing_segs = subtract_intervals(
-                                    [(rs, re_)], ctx_intervals_by_path.get(rpath, [])
-                                )
-                                if missing_segs:
-                                    unmet_context_units.append(uid)
-                                    break
+                # A1: gap accounting runs on EVERY finalize. Zero recorded
+                # intervals means every planned range is missing -- it is
+                # never interpreted as "nothing to audit" (the previous
+                # skip-when-empty guard let a projection-loss failure finalize
+                # as complete with zero holes). Shares the single predicate
+                # with `_enqueue_patch_hole_tasks` so both sites can never
+                # disagree again.
+                unmet_context_units: List[str] = sorted(
+                    self._plan_unit_missing_ranges(plan_dispatch_units, ctx_intervals_by_path)
+                )
                 overflow_records = [
                     e["payload"]
                     for e in events
