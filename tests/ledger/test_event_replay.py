@@ -307,3 +307,46 @@ class TestSalvageReentryFromInterruptedSalvaging(unittest.TestCase):
         self.store.transition_state(self.run_id, "incomplete", "done")
         with self.assertRaises(StateError):
             self.store.salvage_run(self.run_id)
+
+    def test_salvage_run_preserves_rating_adjusted_projection(self):
+        finding_doc = {
+            "schema_version": "2.1",
+            "finding_id": "F-ADJ-001",
+            "verdict": "confirmed",
+            "evidence_level": "E2",
+            "fingerprint": {"algo": "sha256", "digest": "a" * 64},
+            "rating": {"final_severity": "High", "final_urgency": "P1"},
+        }
+        self.store.append_event(
+            self.run_id,
+            "finding_adjudicated",
+            {
+                "finding_id": "F-ADJ-001",
+                "verdict": "confirmed",
+                "evidence_level": "E2",
+                "fingerprint_digest": "a" * 64,
+                "finding": finding_doc,
+            },
+        )
+        self.store.append_event(
+            self.run_id,
+            "rating_adjusted",
+            {
+                "finding_id": "F-ADJ-001",
+                "from_severity": "High",
+                "to_severity": "Critical",
+                "final_urgency": "P0",
+                "operator": "operator",
+                "reason": "verified privilege boundary",
+            },
+        )
+        self.conn.execute("UPDATE runs SET state = 'corrupt' WHERE run_id = ?", (self.run_id,))
+        self.conn.commit()
+        self.store.salvage_run(self.run_id)
+        row = self.conn.execute(
+            "SELECT finding_json FROM findings WHERE run_id = ? AND finding_id = ?",
+            (self.run_id, "F-ADJ-001"),
+        ).fetchone()
+        rebuilt = json.loads(row["finding_json"])
+        self.assertEqual(rebuilt["rating"]["final_severity"], "Critical")
+        self.assertEqual(rebuilt["rating"]["final_urgency"], "P0")

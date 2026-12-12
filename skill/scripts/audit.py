@@ -25,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from auditkit.app.service import AuditService  # noqa: E402
 from auditkit.contracts.errors import AuditError, InvalidInputError, get_exit_code  # noqa: E402
+from auditkit.contracts.types import build_next_envelope  # noqa: E402
 
 SKILL_DIR = SCRIPT_DIR.parent
 PAUSE_REASON_MAX_CHARS = 256
@@ -507,44 +508,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.subcommand == "next":
             claims = app.next_batch("", args.batch, run_dir=args.run_dir)
             st = app.status("", run_dir=args.run_dir)
-            t_counts = st.get("tasks") or {}
-            rem_pending = int(t_counts.get("pending", 0)) + int(t_counts.get("failed", 0))
-            in_flight = int(t_counts.get("claimed", 0))
-            exhausted_buckets = [
-                str(b.get("dimension") or b.get("bucket_id") or "")
-                for b in (st.get("budgets") or [])
-                if isinstance(b, dict) and int(b.get("remaining", 0)) <= 0
-            ]
-            if claims:
-                stop_reason = "claims_dispatched"
-                guidance = (
-                    f"Dispatched {len(claims)} task(s); {rem_pending} pending and {in_flight} in-flight remain. "
-                    "Submit each attempt and continue calling `next` until queue_drained."
-                )
-            elif rem_pending > 0 and exhausted_buckets:
-                stop_reason = "budget_exhausted"
-                guidance = (
-                    f"Queue NOT complete: {rem_pending} pending task(s) blocked by exhausted bucket(s) "
-                    f"{exhausted_buckets}. Run `resume --top-up <bucket>=<N>` to finish full audit."
-                )
-            elif in_flight > 0:
-                stop_reason = "waiting_in_flight"
-                guidance = f"Waiting on {in_flight} active in-flight lease(s) ({rem_pending} pending)."
-            else:
-                stop_reason = "queue_drained"
-                guidance = "All queued tasks completed (0 pending, 0 in-flight); ready for `finalize`."
-            emit_result(
-                {
-                    "claims": claims,
-                    "remaining_pending": rem_pending,
-                    "in_flight": in_flight,
-                    "budget_exhausted_buckets": exhausted_buckets,
-                    "stop_reason": stop_reason,
-                    "guidance": guidance,
-                },
-                args.format,
-                args.subcommand,
-            )
+            emit_result(build_next_envelope(claims, st), args.format, args.subcommand)
             return 0
 
         if args.subcommand == "submit":

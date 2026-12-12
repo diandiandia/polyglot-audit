@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -39,12 +38,12 @@ from auditkit.hosts.retry import (
 
 
 
-def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
-    """Extract JSONL envelope `usage` block from Codex stdout safely."""
+def _extract_codex_stdout_envelope(text: str) -> Optional[Dict[str, Any]]:
+    """Extract the full JSONL envelope dict carrying a `usage` object from Codex stdout."""
     clean = (text or "").strip()
     if not clean:
         return None
-    envelope_usage: Optional[Dict[str, Any]] = None
+    envelope: Optional[Dict[str, Any]] = None
     for line in clean.splitlines():
         s = line.strip()
         if not s or not s.startswith("{"):
@@ -54,17 +53,27 @@ def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
         except json.JSONDecodeError:
             continue
         if isinstance(ev, dict) and isinstance(ev.get("usage"), dict):
-            envelope_usage = ev["usage"]
-    if envelope_usage is not None:
-        return envelope_usage
+            envelope = ev
+    if envelope is not None:
+        return envelope
     try:
         parsed, block = _extract_codex_json(clean)
-        if block is not None:
-            return block
+        if block is not None and isinstance(parsed, dict):
+            merged = dict(parsed)
+            merged.setdefault("usage", block)
+            return merged
         if isinstance(parsed, dict) and isinstance(parsed.get("usage"), dict):
-            return parsed["usage"]
+            return parsed
     except Exception:
         pass
+    return None
+
+
+def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
+    """Extract JSONL envelope `usage` block from Codex stdout safely."""
+    env = _extract_codex_stdout_envelope(text)
+    if isinstance(env, dict) and isinstance(env.get("usage"), dict):
+        return env["usage"]
     return None
 
 
@@ -303,7 +312,12 @@ class CodexDriverAdapter:
             self.consecutive_failures = 0
             self.consecutive_timeouts = 0
 
-            stdout_usage_block = _extract_codex_stdout_usage(stdout)
+            stdout_envelope = _extract_codex_stdout_envelope(stdout)
+            stdout_usage_block = (
+                stdout_envelope.get("usage")
+                if isinstance(stdout_envelope, dict) and isinstance(stdout_envelope.get("usage"), dict)
+                else None
+            )
             raw_output = stdout
             if output_file and os.path.isfile(output_file):
                 try:
@@ -314,10 +328,18 @@ class CodexDriverAdapter:
                     pass
 
             parsed, env_usage_block = _extract_codex_json(raw_output)
-            eff_usage_block = env_usage_block if env_usage_block is not None else stdout_usage_block
+            raw_envelope = _extract_codex_stdout_envelope(raw_output)
             usage = None
-            if eff_usage_block is not None:
-                usage = build_usage_envelope({"usage": eff_usage_block}, attempt_id, source=type(self).__name__)
+            if raw_envelope is not None and env_usage_block is not None:
+                eff_envelope = dict(raw_envelope)
+                eff_envelope["usage"] = env_usage_block
+                usage = build_usage_envelope(eff_envelope, attempt_id, source=type(self).__name__)
+            elif env_usage_block is not None:
+                usage = build_usage_envelope({"usage": env_usage_block}, attempt_id, source=type(self).__name__)
+            elif stdout_envelope is not None:
+                usage = build_usage_envelope(stdout_envelope, attempt_id, source=type(self).__name__)
+            elif stdout_usage_block is not None:
+                usage = build_usage_envelope({"usage": stdout_usage_block}, attempt_id, source=type(self).__name__)
             if usage is None:
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage

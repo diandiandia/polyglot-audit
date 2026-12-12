@@ -796,6 +796,9 @@ class Verifier:
                 "anchor": second_opinion_anchor or {},
             },
         }
+        # Record the PRE-demotion level before overwriting (the E3 ratchet:
+        # demotion history must show E3 -> E1, never E1 -> E1).
+        prev_level = str(finding.get("evidence_level") or ("E2" if first_verdict == "confirmed" else "E1"))
         finding["verdict"] = "needs_validation"
         finding["evidence_level"] = "E1"
         finding["blockers"] = ["insufficient_evidence"]
@@ -804,7 +807,7 @@ class Verifier:
             f"{second_opinion_reason}) via dynamic execution or manual inspection"
         )
         finding.setdefault("evidence_history", []).append({
-            "from_level": "E2" if first_verdict == "confirmed" else "E1",
+            "from_level": prev_level,
             "to_level": "E1",
             "attempt_id": str((finding.get("provenance") or {}).get("verify_attempt_id") or "second-opinion"),
             "reason": f"second opinion conflict demotion: {first_verdict} vs {second_opinion_verdict}",

@@ -977,9 +977,10 @@
       "layers": [
         "L1"
       ],
-      "clause": "第二意见派发：confirmed High/Critical 每 finding 派生且仅派生 1 个第二意见任务（幂等键 verify:second-opinion:<finding_id>，优先于普通 Verify）；second_opinion_mode 写入 spec second_opinion_strategy，reverse_challenge 携带反向挑战指令；结论冲突降级 needs_validation；未完成的第二意见显式记录而不视为已完成",
+      "clause": "第二意见派发：confirmed High/Critical 每 finding 派生且仅派生 1 个第二意见任务（幂等键 verify:second-opinion:<finding_id>，优先于普通 Verify）；second_opinion_mode 写入 spec second_opinion_strategy，reverse_challenge 携带反向挑战指令并记 `reverse_challenge_reviewed`；结论冲突经 `adjudicate_second_opinion` 降级 `needs_validation`（含 E3 棘轮：保留真实 from_level=E3->E1 且不删 prove/<id>.json）；未完成的第二意见显式记录而不视为已完成",
       "evidence": [
-        "tests/e2e/test_pipeline_closure.py"
+        "tests/e2e/test_pipeline_closure.py",
+        "tests/analysis/test_verifier_gates.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -1759,7 +1760,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "consolidate_runs / report --merge-runs 跨多分区目录去重合并产出 FINAL-SECURITY-ISSUES.md 与 FINAL-LESSONS.md，只读且通过层 B1 脱敏，--out-dir 落入 snapshot/ 或 target 保护区一律 InvalidInputError 拒绝",
+      "clause": "consolidate_runs / report --merge-runs 跨多分区目录去重合并产出 FINAL-SECURITY-ISSUES.md 与 FINAL-LESSONS.md，只读且通过层 B1 脱敏，并消费 portable.json `coverage`（`context_coverage_ratio` / `cards_cited_distinct`，缺键保持 null/unknown）；--out-dir 落入 snapshot/ 或 target 保护区一律 InvalidInputError 拒绝",
       "evidence": [
         "tests/cli/test_v21_fixes_regression.py",
         "tests/reporting/test_consolidate_out_dir.py"
@@ -2286,6 +2287,46 @@
       "evidence": [
         "tests/analysis/test_connector_disposition.py",
         "tests/cli/test_v21_fixes_regression.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-142",
+      "source_swr": [
+        "SWR21-011",
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "长锁冲突下 `resume` 让渡命令经 `ControlInbox` 投递 `cede` 请求并在 driver tick 消费执行 `cede_bucket2_to_bucket3`（未结任务存在时拒绝并记录原因）；`salvage_run` 重放事件流时完整保留 `rating_adjusted` 评级修改并调用 `cleanup_orphaned_temps` 清理孤立暂存文件",
+      "evidence": [
+        "tests/ledger/test_reserve_integrity.py",
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/ledger/test_event_replay.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-143",
+      "source_swr": [
+        "SWR21-001",
+        "SWR21-015",
+        "SWR21-016",
+        "SWR21-024"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "契约与接线同源一致性：`types.py` TypedDict 零缺失可选属性与 `registry/schemas.json` `$defs` 全集 CI 强守卫；`MCPServer` next 返回与 CLI 同构的 `build_next_envelope` 引导信封；`CodexDriverAdapter` 保留完整 JSONL 信封供 `build_usage_envelope` 抽取；`build_recon_packet` 绑定专用 recon 契约且 `derive_output_contract` 对 verify 仅放行 E1/E2；`collect_final_candidates` 从 `analysis_gap_recorded` 重建去重记录，且 `apply_s6_slo_gap_metrics` 聚合 `usage.json` 缓存命中经 `set_cache_hits` 写入成本指标",
+      "evidence": [
+        "tests/contracts/test_typed_contracts.py",
+        "tests/contracts/test_v21_registry_and_dag.py",
+        "tests/hosts/test_mcp_protocol.py",
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/performance/test_s6_slo_gap_metrics.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

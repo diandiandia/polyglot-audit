@@ -76,6 +76,10 @@ class LineRange(TypedDict, total=False):
     path: str
     line_start: int
     line_end: int
+    char_start: int
+    char_end: int
+    chunk_index: int
+    total_chunks: int
 
 
 class Anchor(TypedDict, total=False):
@@ -162,6 +166,7 @@ class Guard(TypedDict, total=False):
     applicability: str
     exceptions: List[str]
     global_scope: bool
+    falsified: bool
 
 
 class Fingerprint(TypedDict, total=False):
@@ -184,6 +189,7 @@ class ProveRecord(TypedDict, total=False):
     artifact_path: str
     output_sha256: str
     reproduced_at: str
+    os_probe: Dict[str, Any]
 
 
 class EvidenceTransition(TypedDict, total=False):
@@ -261,6 +267,8 @@ class HuntTaskSpec(TypedDict, total=False):
     cluster_probes: List[Dict[str, Any]]
     omitted_counts: Dict[str, int]
     output_contract: OutputContract
+    packet_overflow: bool
+    falsification: Dict[str, Any]
 
 
 class VerifyTaskSpec(TypedDict, total=False):
@@ -269,6 +277,7 @@ class VerifyTaskSpec(TypedDict, total=False):
     role: Literal["verify"]
     verify_task_id: str
     candidate_id: str
+    prior_evidence_level: Literal["E1"]
     snapshot_id: str
     output_contract: Union[str, OutputContract]
     requires_new_attempt: bool
@@ -368,8 +377,9 @@ class RunConfig(TypedDict, total=False):
     snapshot_from: str
     link_prior_run: str
     enable_s4: bool
-    host_adapter: Literal["claude", "codex", "in_session"]
+    host_adapter: Literal["claude", "codex", "in_session", "session"]
     context_window_tokens: int
+    packet_max_chars: int
     framework_packs: List[str]
     scope: RunScope
     budgets: Dict[str, Any]
@@ -418,6 +428,7 @@ class Unit(TypedDict, total=False):
     snapshot_id: str
     component: str
     language: str
+    language_mix: List[str]
     ranges: List[LineRange]
     risk_factors: List[str]
     tier: Literal["T1", "T2", "T3", "T4"]
@@ -443,6 +454,15 @@ class Usage(TypedDict, total=False):
     value: Optional[int]
     input_tokens: Optional[int]
     output_tokens: Optional[int]
+    cost_usd: float
+    context_window_tokens: int
+    max_output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+    model: str
+    subagent_spawned: int
+    subagent_completed: int
+    subagent_failed: int
     unit: str
     source: str
     reason: str
@@ -508,6 +528,8 @@ class RunState(TypedDict, total=False):
     mount_mode: Literal["fresh", "reflink", "hardlink", "copy"]
     mount_verified: bool
     coverage_strategy: CoverageStrategy
+    est_hunt_packets: int
+    prepare_warnings: List[str]
     enable_s4: bool
     salvaged_from_corrupt: bool
     incomplete_reasons: List[str]
@@ -545,9 +567,49 @@ class PortableReview(TypedDict, total=False):
     languages: List[Dict[str, Any]]
     metrics: Dict[str, Any]
     findings_summary: Dict[str, int]
+    coverage: Dict[str, Any]
     injection_alerts: List[Dict[str, Any]]
 
 
 DossierExport = Union[ChainExport, PortableReview]
+
+
+def build_next_envelope(claims: List[Dict[str, Any]], status: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Compute uniform `next` response fields shared by CLI and MCP (`SD §4.1`, `§4.6`)."""
+    st = status if isinstance(status, dict) else {}
+    t_counts = st.get("tasks") or {}
+    rem_pending = int(t_counts.get("pending", 0)) + int(t_counts.get("failed", 0))
+    in_flight = int(t_counts.get("claimed", 0))
+    exhausted_buckets = [
+        str(b.get("dimension") or b.get("bucket_id") or "")
+        for b in (st.get("budgets") or [])
+        if isinstance(b, dict) and int(b.get("remaining", 0)) <= 0
+    ]
+    if claims:
+        stop_reason = "claims_dispatched"
+        guidance = (
+            f"Dispatched {len(claims)} task(s); {rem_pending} pending and {in_flight} in-flight remain. "
+            "Submit each attempt and continue calling `next` until queue_drained."
+        )
+    elif rem_pending > 0 and exhausted_buckets:
+        stop_reason = "budget_exhausted"
+        guidance = (
+            f"Queue NOT complete: {rem_pending} pending task(s) blocked by exhausted bucket(s) "
+            f"{exhausted_buckets}. Run `resume --top-up <bucket>=<N>` to finish full audit."
+        )
+    elif in_flight > 0:
+        stop_reason = "waiting_in_flight"
+        guidance = f"Waiting on {in_flight} active in-flight lease(s) ({rem_pending} pending)."
+    else:
+        stop_reason = "queue_drained"
+        guidance = "All queued tasks completed (0 pending, 0 in-flight); ready for `finalize`."
+    return {
+        "claims": claims,
+        "remaining_pending": rem_pending,
+        "in_flight": in_flight,
+        "budget_exhausted_buckets": exhausted_buckets,
+        "stop_reason": stop_reason,
+        "guidance": guidance,
+    }
 
 

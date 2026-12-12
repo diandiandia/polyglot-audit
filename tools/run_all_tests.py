@@ -141,9 +141,14 @@ def run_all(strict: bool = False, only_categories: frozenset[str] | None = None)
         for label, rel_dir, pattern, exclude, optional in suites:
             suite_path = ROOT_DIR / rel_dir
             if not suite_path.is_dir():
-                category_totals[category]["missing"] += 1
-                rows.append((category, label, 0, 0, 0, 0, 0.0, "MISSING (dir absent)"))
-                print(f"  [MISSING] {label} — {rel_dir} does not exist; capability stays unknown")
+                if not optional:
+                    category_totals[category]["err"] += 1
+                    rows.append((category, label, 0, 0, 1, 0, 0.0, "FAIL (required dir absent)"))
+                    print(f"  [FAIL] {label} — required suite dir {rel_dir} does not exist")
+                else:
+                    category_totals[category]["missing"] += 1
+                    rows.append((category, label, 0, 0, 0, 0, 0.0, "MISSING (dir absent)"))
+                    print(f"  [MISSING] {label} — {rel_dir} does not exist; capability stays unknown")
                 continue
 
             print(f"  [RUNNING] {label} ({rel_dir})...")

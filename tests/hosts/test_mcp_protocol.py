@@ -217,6 +217,13 @@ class TestMCPServerProtocol(unittest.TestCase):
         with self.assertRaises(MCPMethodNotFoundError):
             self.server.handle_protocol(None, {})
 
+    def test_mcp_next_returns_cli_uniform_summary_envelope(self):
+        res = self.server.handle_call("next", {"run_id": self.run_id, "batch_size": 1})
+        self.assertEqual(res["claims"], [])
+        for key in ("remaining_pending", "in_flight", "budget_exhausted_buckets", "stop_reason", "guidance"):
+            self.assertIn(key, res)
+        self.assertEqual(res["stop_reason"], "queue_drained")
+
 
 class TestMCPStdioProtocol(unittest.TestCase):
     """End-to-end: standard client session over audit.py mcp stdio (subprocess)."""

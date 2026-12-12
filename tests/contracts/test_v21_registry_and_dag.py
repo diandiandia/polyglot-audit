@@ -116,6 +116,20 @@ class TestRegistryAndDagGuard(unittest.TestCase):
         violations = check_architecture_dag()
         self.assertEqual(violations, [], f"Unexpected violations: {[str(v) for v in violations]}")
 
+    def test_schema_registry_defs_match_authoritative_schemas(self):
+        import json
+
+        skill_root = Path(__file__).resolve().parents[2] / "skill"
+        reg = json.loads((skill_root / "registry" / "schemas.json").read_text(encoding="utf-8"))["schemas"]
+        for name, entry in reg.items():
+            with self.subTest(schema=name):
+                sc = json.loads((skill_root / "schemas" / entry["file"]).read_text(encoding="utf-8"))
+                self.assertEqual(
+                    set(entry.get("defs", [])),
+                    set(sc.get("$defs", {}).keys()),
+                    f"registry/schemas.json defs for {name} drifted from schema $defs",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

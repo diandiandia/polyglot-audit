@@ -181,6 +181,25 @@ class TestSecondOpinionGate(unittest.TestCase):
         )
         self.assertEqual(so["secondary"]["anchor"], {"path": "db.py", "line": 25})
 
+    def test_e3_second_opinion_conflict_demotion_records_e3_ratchet(self):
+        verifier = Verifier(enforce_attempt_gate=False)
+        finding = verifier.create_finding_from_candidate(
+            _candidate(), "confirmed", "t-v1", impact=4, exploitability=3,
+            impact_why="Arbitrary write", exploitability_why="Direct route input",
+            verify_attempt_id="attempt-verify-1",
+        )
+        finding["evidence_level"] = "E3"
+        finding["prove_record"] = {"prove_id": "p-1", "finding_id": finding["finding_id"], "sandbox_verified": True}
+        demoted = verifier.adjudicate_second_opinion(
+            finding, "rejected", "Second opinion disputes reachability",
+            second_opinion_anchor={"path": "db.py", "line": 25},
+        )
+        self.assertEqual(demoted["verdict"], "needs_validation")
+        self.assertEqual(demoted["evidence_level"], "E1")
+        self.assertIn("prove_record", demoted)
+        self.assertEqual(demoted["evidence_history"][-1]["from_level"], "E3")
+        self.assertEqual(demoted["evidence_history"][-1]["to_level"], "E1")
+
 
 class TestFactorReasonDemotion(unittest.TestCase):
     """SWR-011 / DSR-028: 缺失因子或理由拒绝定级.

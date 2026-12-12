@@ -1251,6 +1251,140 @@ class TestV21FixesRegression(unittest.TestCase):
         batches_fb, _ = split_ranges_by_manifest_width(ranges, None, max_chunk_chars=20000)
         self.assertLess(batches_fb[0]["estimated_chars"], 20000)
 
+    def test_collect_final_candidates_reads_analysis_gap_recorded_and_history_v21(self):
+        from auditkit.app import dossier_ops
+        from auditkit.ledger.artifacts import ArtifactManager
+        from auditkit.ledger.event_store import EventStore
+        from auditkit.ledger.task_queue import TaskQueue
+
+        target = self.tmp / "src_dedup_ops"
+        run_dir = self.tmp / "run_dedup_ops"
+        target.mkdir()
+        (target / "a.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        run_id = prep["run_id"]
+        self.app.activate(run_id, run_dir)
+        with get_db_connection(run_dir / "events.db") as conn:
+            store = EventStore(conn)
+            store.append_event(
+                run_id,
+                "analysis_gap_recorded",
+                {
+                    "gap_kind": "candidate_deduplicated",
+                    "reason": "exact duplicate merged",
+                    "representative_id": "cand-rep",
+                    "merged_candidate_id": "cand-dup",
+                    "confirmed_by": "pipeline:exact-duplicate",
+                },
+            )
+            TaskQueue(conn).enqueue(
+                run_id,
+                "verify:cand-rep",
+                "verify",
+                {
+                    "schema_version": "2.1",
+                    "task_kind": "verify",
+                    "role": "verify",
+                    "verify_task_id": "verify:cand-rep",
+                    "candidate_id": "cand-rep",
+                    "snapshot_id": prep["snapshot_id"],
+                    "output_contract": "verify-output-v1",
+                    "requires_new_attempt": True,
+                    "input": {"candidate": {"candidate_id": "cand-rep", "issue": "sqli"}},
+                },
+            )
+            cands = dossier_ops.collect_final_candidates(conn, run_id)
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(len(cands[0]["dedup_records"]), 1)
+            self.assertEqual(cands[0]["dedup_records"][0]["merged_candidate_id"], "cand-dup")
+
+            finding = {
+                "schema_version": "2.1",
+                "finding_id": "F-HIST-1",
+                "verdict": "unverified",
+                "evidence_level": "E1",
+            }
+            store.append_event(
+                run_id,
+                "finding_adjudicated",
+                {
+                    "finding_id": "F-HIST-1",
+                    "verdict": "unverified",
+                    "evidence_level": "E1",
+                    "fingerprint_digest": "b" * 64,
+                    "finding": finding,
+                },
+            )
+            events = store.get_events(run_id)
+            dossier_ops.publish_dossier_records(
+                ArtifactManager(run_dir, conn),
+                run_id,
+                [finding],
+                events,
+                candidate_pool_kind="candidate_pool",
+                finding_record_kind="finding_record",
+                finding_history_kind="finding_history",
+                transition_event_types=("finding_adjudicated", "rating_adjusted"),
+            )
+        hist = json.loads((run_dir / "findings" / "F-HIST-1" / "history.json").read_text(encoding="utf-8"))
+        self.assertEqual(hist["schema_version"], "2.1")
+
+    def test_codex_adapter_preserves_full_jsonl_envelope_for_usage(self):
+        from unittest import mock
+        from auditkit.hosts.codex_adapter import CodexDriverAdapter
+
+        stdout_jsonl = "\n".join([
+            json.dumps({
+                "type": "turn.completed",
+                "modelUsage": {"gpt-5-codex": {"canonicalModel": "gpt-5-codex", "contextWindow": 128000, "maxOutputTokens": 16384}},
+                "usage": {"input_tokens": 120, "output_tokens": 30, "cache_read_input_tokens": 40},
+                "subagent_stats": {"spawned": 1, "completed": 1, "failed": 0},
+            }),
+            json.dumps({"result": json.dumps({"ok": True})}),
+        ])
+        fake_proc = mock.MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.communicate.return_value = (stdout_jsonl, "")
+        adapter = CodexDriverAdapter(use_json_events=True)
+        with mock.patch("subprocess.Popen", return_value=fake_proc):
+            parsed, usage = adapter.execute_worker("prompt", attempt_id="att-codex-env")
+        self.assertEqual(parsed, {"ok": True})
+        self.assertIsNotNone(usage)
+        self.assertEqual(usage["model"], "gpt-5-codex")
+        self.assertEqual(usage["context_window_tokens"], 128000)
+        self.assertEqual(usage["max_output_tokens"], 16384)
+        self.assertEqual(usage["cache_read_input_tokens"], 40)
+        self.assertEqual(usage["subagent_spawned"], 1)
+
+    def test_cede_via_control_inbox_records_cede_rejected_when_backlog_open(self):
+        from auditkit.ledger.locks import ControlInbox
+        from auditkit.ledger.locks import RunLock
+
+        target = self.tmp / "src_cede_inbox"
+        run_dir = self.tmp / "run_cede_inbox"
+        target.mkdir()
+        (target / "a.py").write_text(VULN_PY, encoding="utf-8")
+        prep = self.app.prepare(str(target), str(run_dir), _make_config(target, run_dir))
+        run_id = prep["run_id"]
+        long_lock = RunLock(run_dir, lock_kind="long", command="run")
+        long_lock.acquire()
+        try:
+            res = self.app.resume(run_id, run_dir, cede_verify=1)
+            self.assertTrue(res.get("queued_to_inbox"))
+        finally:
+            long_lock.release()
+        self.app._consume_control_inbox(run_dir, run_id)
+        with get_db_connection(run_dir / "events.db") as conn:
+            evs = [
+                json.loads(r["payload_json"])
+                for r in conn.execute(
+                    "SELECT payload_json FROM events WHERE run_id = ? AND event_type = 'budget_adjusted'",
+                    (run_id,),
+                ).fetchall()
+            ]
+        self.assertTrue(any(e.get("operation") == "cede_rejected" for e in evs), evs)
+        self.assertEqual(ControlInbox(run_dir).pending(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

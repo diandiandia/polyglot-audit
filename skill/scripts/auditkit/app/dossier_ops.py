@@ -22,8 +22,8 @@ def collect_final_candidates(conn: Any, run_id: str) -> List[Dict[str, Any]]:
     dedup_records: List[Dict[str, Any]] = []
     for row in conn.execute(
         """
-        SELECT event_type, payload_json FROM events
-        WHERE run_id = ? AND event_type IN ('candidate_deduplicated', 'dedup_suggested')
+        SELECT payload_json FROM events
+        WHERE run_id = ? AND event_type = 'analysis_gap_recorded'
         ORDER BY revision
         """,
         (run_id,),
@@ -32,8 +32,8 @@ def collect_final_candidates(conn: Any, run_id: str) -> List[Dict[str, Any]]:
             payload = json.loads(row["payload_json"])
         except ValueError:
             continue
-        if isinstance(payload, dict):
-            dedup_records.append(dict(payload, event_type=row["event_type"]))
+        if isinstance(payload, dict) and payload.get("gap_kind") in ("candidate_deduplicated", "dedup_suggested"):
+            dedup_records.append(dict(payload, event_type=str(payload["gap_kind"])))
 
     pool: Dict[str, Dict[str, Any]] = {}
     for row in conn.execute(
@@ -168,7 +168,7 @@ def publish_dossier_records(
             f"findings/{dir_name}/history.json",
             json.dumps(
                 {
-                    "schema_version": "1.0",
+                    "schema_version": "2.1",
                     "finding_id": finding_id,
                     "history": history,
                 },

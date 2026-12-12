@@ -208,7 +208,7 @@ flowchart TB
 | **操作者（Operator）** | 发起审计的人 | 配置 `RunConfig`、确认 `safety_acceptance`、`pause`/`resume --top-up`、`finalize --adjudicate` 授权复核、调整严重度 ±1 档（须记录理由） | 直接改写账本或报告 |
 | **协调者（Coordinator）** | 宿主会话按 `SKILL.md` 执行 | 调用 CLI / MCP 命令；`in-session` 模式下 `next` 领取并委派子 Agent | 自行判定覆盖、定级或撰写报告 |
 | **调度器（Driver）** | `run` 主进程（`AuditService.run_dispatch_loop`） | 唯一写者集中入库、拉起无头 Worker、AIMD 并发、熔断置 `paused`、消费 `control/` | 绕过 `submit` 校验直写 Findings |
-| **Worker：Recon / Hunter / Verifier / Prover** | 无头 CLI 子进程或宿主子 Agent（Recon/Hunt/Verify 提示见 `skill/prompts/`） | 只读审读提示包内容并按 `output_contract` 回执；Verifier 必须是不同于 Hunter 的独立 attempt | 写目标仓或工具目录、自报 token 用量、自判 `E3`（仅 Prover 经 S4 沙箱产出） |
+| **Worker：Recon / Hunter / Verifier / Prover** | 无头 CLI 子进程或宿主子 Agent（Recon/Hunt/Verify 提示包由 `analysis/packets.py` 同源构建） | 只读审读提示包内容并按 `output_contract` 回执；Verifier 必须是不同于 Hunter 的独立 attempt | 写目标仓或工具目录、自报 token 用量、自判 `E3`（仅 Prover 经 S4 沙箱产出） |
 | **确定性服务（AuditService）** | `auditkit` 程序 | 快照、切分、预算、校验、门禁、机械渲染报告 | 调用模型或修补 Worker 回执语义 |
 
 ---
@@ -300,7 +300,7 @@ flowchart TB
 | `submit` | 按 `--attempt <attempt_id>` 提交结果（严格校验 `worker_result.kind == task.kind` 防止错位消耗，或经 `--status failed` 上报失败：同一 `short` 锁事务内记 `attempt_failed`，可重试失败重排回队列、不可重试失败隔离并记诚实覆盖缺口，仅对 `in_flight` attempt 生效；`recon` 与 `hunt` 共享候选提取/Verify 入队；含 `--dry-run` 预检）；同摘要重放幂等返回原回执，异摘要冲突拒收 | `short` 锁单事务写结果/覆盖/下游入队 |
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
 | `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领租约与 driver 死亡遗留的孤儿 `claimed` attempt） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
-| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放，含中断滞留 `salvaging` 态的幂等续跑；恢复 `active` 时回收 driver 孤儿 attempt）；`--top-up bucket=N` **可重复传参多桶成对应用**（单短锁内逐对结算，回执逐桶披露 `verify_sync_rule` 耦合公式；〔实现细化〕sf-001），`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态**；`--patch-holes`（〔实现细化〕2026-12-10，SDR21-057/SWR21-028/STR21-130）：对账计划原始单元的 `context_supplied` 并集缺口（与 finalize `unmet` 同源计算），为每个缺段按冻结行宽贪婪打包入队**定向续查任务**（`patch:` 前缀 task_key 幂等、走桶 1），并为 `incomplete` 终态补上唯一合法消费路径——`incomplete → active` 仅允许经 `run`（含 patch-holes 后续跑），禁止裸 `resume` 激活 | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify` 遇长锁走控制请求 |
+| `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放，含中断滞留 `salvaging` 态的幂等续跑；恢复 `active` 时回收 driver 孤儿 attempt）；`--top-up bucket=N` **可重复传参多桶成对应用**（单短锁内逐对结算，回执逐桶披露 `verify_sync_rule` 耦合公式；〔实现细化〕sf-001），`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态**；`--patch-holes`（〔实现细化〕2026-12-10，SDR21-057/SWR21-028/STR21-130）：对账计划原始单元的 `context_supplied` 并集缺口（与 finalize `unmet` 同源计算），为每个缺段按冻结行宽贪婪打包入队**定向续查任务**（`patch:` 前缀 task_key 幂等、走桶 1），并为 `incomplete` 终态补上唯一合法消费路径——`incomplete → active` 仅允许经 `run`（含 patch-holes 后续跑），禁止裸 `resume` 激活 | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify`/`--patch-holes` 遇长锁走控制请求（`control/`） |
 | `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
 | `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`，支持 `--merge-runs` 跨多分区目录合并产出 `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md`） | 对卷宗只读，不取锁；**仅显式 `--out-dir` 时**写出 `FINAL-*` 两个文件，且 `--out-dir` 落在任一参与 run 的 `snapshot/` 或审计 `target` 内（含相等）一律 `InvalidInputError` 拒绝（2026-12-05 P3 修订：不再表述为无条件"纯只读"） |
 | `mcp` | 为 `in-session` 暴露固定四工具（`next`/`submit`/`status`/`read_artifact`）标准 JSON-RPC 服务 | 传输薄封装；`read_artifact` 严格按 `artifact_id` 查 `artifacts` 表读取已发布工件，**严禁按任意相对路径读取未发布文件或 `events.db`** |

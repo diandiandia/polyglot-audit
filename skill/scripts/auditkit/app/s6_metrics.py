@@ -167,6 +167,10 @@ def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Co
         counted += 1
     if counted > 0 and worker_tokens > 0:
         tracker.set_protocol_overhead_ratio(min(1.0, protocol_tokens / worker_tokens))
+        # Same measurement feeds the absolute protocol-overhead metric so the
+        # rendered value is never permanently unavailable when packets+usage
+        # exist; bytes//4 stays an ESTIMATE (never labeled exact).
+        tracker.set_protocol_overhead(protocol_tokens, source="estimated")
     else:
         tracker.protocol_overhead_ratio_reason = (
             "no attempts carried both a published packet and token usage"
@@ -198,6 +202,26 @@ def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Co
         tracker.empty_receipt_max_bytes_reason = (
             "no empty-receipt (no-findings) attempts in this run"
         )
+
+    cache_hits_total = 0
+    cache_hits_found = False
+    cache_hits_all_exact = True
+    for r in conn.execute("SELECT DISTINCT task_id FROM tasks WHERE run_id = ?", (run_id,)).fetchall():
+        usage_path = Path(run_path) / "tasks" / str(r["task_id"]) / "usage.json"
+        try:
+            udoc = json.loads(usage_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(udoc, dict) or udoc.get("availability") == "unavailable":
+            continue
+        cr = udoc.get("cache_read_input_tokens")
+        if isinstance(cr, (int, float)) and not isinstance(cr, bool) and cr >= 0:
+            cache_hits_total += int(cr)
+            cache_hits_found = True
+            if udoc.get("availability") != "exact":
+                cache_hits_all_exact = False
+    if cache_hits_found:
+        tracker.set_cache_hits(cache_hits_total, source="exact" if cache_hits_all_exact else "estimated")
 
 
 def apply_usage_records(conn: Any, run_id: str, tracker: CostTracker) -> None:

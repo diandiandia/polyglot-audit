@@ -83,6 +83,12 @@ class TestS6SloGapMetrics(unittest.TestCase):
         self.assertIsNotNone(tracker.protocol_overhead_ratio)
         self.assertLessEqual(tracker.protocol_overhead_ratio, 0.15)
         self.assertEqual(tracker.protocol_overhead_ratio_status, "estimated")
+        # Absolute protocol-overhead metric shares the same measurement
+        # (bytes//4 estimate), wired 2026-12-12 -- never permanently unavailable.
+        self.assertEqual(tracker.protocol_overhead, 200)
+        self.assertEqual(
+            tracker.compute_metrics(100, 0)["protocol_overhead"]["availability"], "estimated"
+        )
         # Both results are empty-record receipts; each ~140 bytes < 1024.
         self.assertIsNotNone(tracker.empty_receipt_max_bytes)
         self.assertLessEqual(tracker.empty_receipt_max_bytes, 1024)
@@ -96,6 +102,9 @@ class TestS6SloGapMetrics(unittest.TestCase):
         self.assertIsNone(tracker.protocol_overhead_ratio)
         self.assertIn("unknown", tracker.protocol_overhead_ratio_status)
         self.assertIn("packet", tracker.protocol_overhead_ratio_reason)
+        # Without packet+usage pairs the absolute metric stays unavailable too.
+        self.assertIsNone(tracker.protocol_overhead)
+        self.assertEqual(tracker.compute_metrics(100, 0)["protocol_overhead"]["availability"], "unavailable")
         self.assertIsNone(tracker.empty_receipt_max_bytes)
         self.assertIn("no empty-receipt", tracker.empty_receipt_max_bytes_reason)
         six_ten = tracker._six_ten_metrics({})
@@ -144,6 +153,32 @@ class TestS6SloGapMetrics(unittest.TestCase):
         tracker2 = CostTracker()
         AuditAppService._apply_usage_records(self.conn, self.run_id, tracker2)
         self.assertEqual(tracker2.total_tokens, 1234)
+
+    def test_cache_hits_aggregated_from_usage_json_and_unavailable_when_absent(self):
+        self._insert_attempt("att-cache-0", "task-cache-0", input_tokens=100, output_tokens=20)
+        tracker_none = CostTracker()
+        AuditAppService._apply_s6_slo_gap_metrics(self.conn, self.run_dir, self.run_id, tracker_none)
+        self.assertIsNone(tracker_none.cache_hits)
+        self.assertEqual(tracker_none.compute_metrics(100, 0)["cache_hits"]["availability"], "unavailable")
+
+        usage_file = self.run_dir / "tasks" / "task-cache-0" / "usage.json"
+        usage_file.write_text(
+            json.dumps({
+                "schema_version": "2.1",
+                "attempt_id": "att-cache-0",
+                "dimension": "tokens",
+                "availability": "exact",
+                "value": 120,
+                "cache_read_input_tokens": 456,
+                "unit": "tokens",
+                "source": "ClaudeDriverAdapter",
+            }),
+            encoding="utf-8",
+        )
+        tracker_hit = CostTracker()
+        AuditAppService._apply_s6_slo_gap_metrics(self.conn, self.run_dir, self.run_id, tracker_hit)
+        self.assertEqual(tracker_hit.cache_hits, 456)
+        self.assertEqual(tracker_hit.compute_metrics(100, 0)["cache_hits"]["availability"], "exact")
 
 
 if __name__ == "__main__":

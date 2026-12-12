@@ -258,6 +258,19 @@ class TestReconPacket(unittest.TestCase):
         self.assertEqual(c_pkt["role"], "connect")
         self.assertIn("<untrusted_derived", c_pkt["prompt_text"])
 
+    def test_recon_uses_dedicated_contract_and_verify_excludes_e3(self):
+        from auditkit.analysis.packets import derive_output_contract
+
+        builder = PacketBuilder()
+        recon_pkt, _, _ = builder.build_recon_packet("snp-1", UNIT, CONTENTS)
+        self.assertEqual(recon_pkt["role"], "recon")
+        self.assertEqual(recon_pkt["task_kind"], "recon")
+        self.assertIn("guard_id", recon_pkt["output_contract"])
+        self.assertEqual(recon_pkt["output_contract_spec"]["task_kind"], "recon")
+
+        verify_spec = derive_output_contract("verify")
+        self.assertEqual(verify_spec["allowed_evidence_levels"], ["E1", "E2"])
+
 
 if __name__ == "__main__":
     unittest.main()

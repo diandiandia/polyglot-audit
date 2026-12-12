@@ -103,6 +103,12 @@ class TestTypedContractAlignment(unittest.TestCase):
                 self.assertEqual(undeclared, set(), f"{name} declares undeclared keys: {sorted(undeclared)}")
                 missing = schema_required - typed_keys
                 self.assertEqual(missing, set(), f"{name} missing required schema keys: {sorted(missing)}")
+                missing_optional = schema_props - typed_keys
+                self.assertEqual(
+                    missing_optional,
+                    set(),
+                    f"{name} missing optional schema properties: {sorted(missing_optional)}",
+                )
 
     def test_task_spec_and_dossier_union_branches(self):
         self.assertNotIsInstance(types.TaskSpec, type)

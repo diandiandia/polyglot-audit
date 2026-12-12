@@ -207,6 +207,7 @@
         "chain_export",
         "nullable_metric",
         "language_stat",
+        "portable_coverage",
         "portable_review"
       ],
       "untrusted_derived_paths": []

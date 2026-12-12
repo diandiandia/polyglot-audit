@@ -175,7 +175,6 @@ from auditkit.inventory.components import (
     DEFAULT_COMPONENT,
     component_roots,
     detect_components,
-    find_build_manifest_paths,
 )
 from auditkit.inventory.languages import (
     C_INTERFACE_RE as _C_INTERFACE_RE,
@@ -1291,7 +1290,12 @@ class AuditService:
         }
 
     def activate(self, run_id: str, run_dir: str | Path) -> int:
-        """Activate ready or paused run using FSM guard and short lock."""
+        """Activate ready or paused run using FSM guard and short lock.
+
+        Programmatic/test entry: the production `run` flow activates inline
+        (reasons `session_activated` / `driver_<host>`); this seam exists so
+        external callers and tests reuse the same guarded transition.
+        """
         run_path = Path(run_dir)
         self._require_events_db(run_path)
         with RunLock(run_path, lock_kind="short", command="activate"):
@@ -5316,6 +5320,87 @@ class AuditService:
             finding_adjudicated_event=FINDING_ADJUDICATED_EVENT,
         )
 
+    def _consume_control_inbox(self, run_path: Path, run_id: str) -> bool:
+        """Process pending `control/` pause/top-up/patch-holes/cede commands.
+
+        Returns True if a pause was requested. Extracted from
+        `run_dispatch_loop` (which still calls this on every tick) so the
+        inbox paths — including cede refusals recorded as `cede_rejected` —
+        are directly exercisable against a real run directory.
+        """
+        inbox = ControlInbox(run_path)
+        paused_requested = False
+
+        def _handle(msg: Dict[str, Any]) -> None:
+            nonlocal paused_requested
+            cmd_type = str(msg.get("kind") or "")
+            payload = msg.get("payload") or {}
+            with contextlib.closing(self._open_run_db(run_path)) as c:
+                if cmd_type == "pause":
+                    cur = c.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+                    if cur and cur["state"] == "active":
+                        EventStore(c).transition_state(
+                            run_id,
+                            "paused",
+                            reason=str(payload.get("reason") or "control_inbox_pause"),
+                        )
+                    paused_requested = True
+                elif cmd_type == "top-up":
+                    pairs = payload.get("pairs") or [{"bucket": payload.get("bucket"), "amount": payload.get("amount")}]
+                    valid_pairs = [
+                        (str(pair.get("bucket") or ""), int(pair.get("amount") or 0))
+                        for pair in pairs
+                    ]
+                    valid_pairs = [(b, a) for b, a in valid_pairs if b and a > 0]
+                    if valid_pairs:
+                        # Same one-transaction settlement as the direct
+                        # resume path (F11): pairs apply atomically or not
+                        # at all.
+                        c.execute("BEGIN IMMEDIATE;")
+                        try:
+                            ledger = BudgetLedger(c)
+                            for pb, pa in valid_pairs:
+                                ledger.top_up(run_id, pb, pa, in_tx=True)
+                            c.execute("COMMIT;")
+                        except Exception:
+                            c.execute("ROLLBACK;")
+                            raise
+                elif cmd_type == "patch-holes":
+                    # Driver-side consumer for a queued patch-holes pass
+                    # (RUN-LESSONS sf-011); refusals are recorded, the
+                    # queue is left untouched for operator re-run.
+                    try:
+                        self._enqueue_patch_hole_tasks(c, run_path, run_id)
+                    except Exception as exc:
+                        EventStore(c).append_event(
+                            run_id,
+                            "analysis_gap_recorded",
+                            {"gap_kind": "coverage_gap", "reason": f"patch-holes inbox pass failed: {exc}"[:200]},
+                            actor="inbox",
+                        )
+                elif cmd_type == "cede":
+                    amount = int(payload.get("amount") or 0)
+                    try:
+                        BudgetLedger(c).cede_bucket2_to_bucket3(run_id, amount)
+                    except (BudgetExhaustedError, StateError, InvalidInputError) as exc:
+                        # A queued cede that is no longer admissible (backlog
+                        # not drained / insufficient idle quota) must not crash
+                        # the driver; the refusal is recorded, quotas unchanged.
+                        EventStore(c).append_event(
+                            run_id,
+                            "budget_adjusted",
+                            {
+                                "operation": "cede_rejected",
+                                "bucket_id": BUCKET_2_VERIFY,
+                                "delta": 0,
+                                "requested": amount,
+                                "reason": str(exc),
+                            },
+                        )
+
+        inbox.consume_once(_handle)
+        return paused_requested
+
     def run_dispatch_loop(
         self,
         run_id: str,
@@ -5353,78 +5438,8 @@ class AuditService:
         fatal_auth_error: List[HostAuthError] = []
 
         def _consume_inbox_locked() -> bool:
-            """Process pending `control/` pause or top-up commands; returns True if paused."""
-            paused_requested = False
-
-            def _handle(msg: Dict[str, Any]) -> None:
-                nonlocal paused_requested
-                cmd_type = str(msg.get("kind") or "")
-                payload = msg.get("payload") or {}
-                with contextlib.closing(self._open_run_db(run_path)) as c:
-                    if cmd_type == "pause":
-                        cur = c.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-                        if cur and cur["state"] == "active":
-                            EventStore(c).transition_state(
-                                run_id,
-                                "paused",
-                                reason=str(payload.get("reason") or "control_inbox_pause"),
-                            )
-                        paused_requested = True
-                    elif cmd_type == "top-up":
-                        pairs = payload.get("pairs") or [{"bucket": payload.get("bucket"), "amount": payload.get("amount")}]
-                        valid_pairs = [
-                            (str(pair.get("bucket") or ""), int(pair.get("amount") or 0))
-                            for pair in pairs
-                        ]
-                        valid_pairs = [(b, a) for b, a in valid_pairs if b and a > 0]
-                        if valid_pairs:
-                            # Same one-transaction settlement as the direct
-                            # resume path (F11): pairs apply atomically or not
-                            # at all.
-                            c.execute("BEGIN IMMEDIATE;")
-                            try:
-                                ledger = BudgetLedger(c)
-                                for pb, pa in valid_pairs:
-                                    ledger.top_up(run_id, pb, pa, in_tx=True)
-                                c.execute("COMMIT;")
-                            except Exception:
-                                c.execute("ROLLBACK;")
-                                raise
-                    elif cmd_type == "patch-holes":
-                        # Driver-side consumer for a queued patch-holes pass
-                        # (RUN-LESSONS sf-011); refusals are recorded, the
-                        # queue is left untouched for operator re-run.
-                        try:
-                            self._enqueue_patch_hole_tasks(c, run_path, run_id)
-                        except Exception as exc:
-                            EventStore(c).append_event(
-                                run_id,
-                                "analysis_gap_recorded",
-                                {"gap_kind": "coverage_gap", "reason": f"patch-holes inbox pass failed: {exc}"[:200]},
-                                actor="inbox",
-                            )
-                    elif cmd_type == "cede":
-                        amount = int(payload.get("amount") or 0)
-                        try:
-                            BudgetLedger(c).cede_bucket2_to_bucket3(run_id, amount)
-                        except (BudgetExhaustedError, StateError, InvalidInputError) as exc:
-                            # A queued cede that is no longer admissible (backlog
-                            # not drained / insufficient idle quota) must not crash
-                            # the driver; the refusal is recorded, quotas unchanged.
-                            EventStore(c).append_event(
-                                run_id,
-                                "budget_adjusted",
-                                {
-                                    "operation": "cede_rejected",
-                                    "bucket_id": BUCKET_2_VERIFY,
-                                    "delta": 0,
-                                    "requested": amount,
-                                    "reason": str(exc),
-                                },
-                            )
-
-            inbox.consume_once(_handle)
-            return paused_requested
+            """Process pending `control/` commands; returns True if paused."""
+            return self._consume_control_inbox(run_path, run_id)
 
         def _claim_driver_task() -> List[Dict[str, Any]]:
             """Atomically claim one task in driver mode and publish its packet."""
@@ -6172,6 +6187,7 @@ class AuditService:
                     # so a failure simply leaves the run untouched.
                     ArtifactManager(run_path, conn).verify_artifacts(eff_run_id)
                     salvage_res = EventStore(conn).salvage_run(eff_run_id, manifest_verifier=_verify_snap)
+                    ArtifactManager(run_path, conn).cleanup_orphaned_temps()
                     return {
                         "run_id": eff_run_id,
                         "state": salvage_res["state"],
@@ -6728,11 +6744,13 @@ class AuditService:
                     "signal_scanned": "union of lines a risk-signal pass touched (may overlap)",
                     "context_supplied": "union of lines supplied to worker packets",
                     "observed_read": "union of lines workers read from the snapshot",
-                    "review_claimed": "lines workers explicitly claimed reviewed",
+                    "verified_anchor": "union of lines backed by verified finding/rejection anchors",
                 }
                 # Hole list for the COVERAGE.md section (populated below once
                 # accounting events are collected; sf-007).
                 coverage_summary["coverage_holes"] = []
+
+                art_mgr.cleanup_orphaned_temps()
 
                 store = EventStore(conn)
                 events = store.get_events(run_id)

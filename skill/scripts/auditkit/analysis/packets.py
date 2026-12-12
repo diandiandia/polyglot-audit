@@ -114,6 +114,15 @@ _WORKER_ENVELOPE_CONTRACT = (
 # is now enforced by the semantic validator with catalog membership.)
 
 ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
+    "recon": (
+        "Emit Guard records establishing the environment baseline (plus falsification findings when recon_mode='guard_falsify'): "
+        "[{schema_version: \"2.1\", guard_id, status: \"observed|not_found|unknown\", mechanism, "
+        "anchors: [{snapshot_id, path, line_start, line_end, file_sha256, symbol}], "
+        "applicability, exceptions: [...], global_scope: <bool>, falsified: <bool optional>}]. "
+        "You may also emit hunt candidate / frontier / sink_probe records if encountered in the recon slice. "
+        "Put top-level cards_cited: [...] on worker_result. "
+        + _WORKER_ENVELOPE_CONTRACT
+    ),
     "hunt": (
         "Emit records matching worker_result.$defs (candidate|frontier|sink_probe; distinguish by candidate_id / frontier_id / probe_id with additionalProperties=false, do NOT add extra unknown keys): "
         "[{candidate_id, issue, "
@@ -240,7 +249,7 @@ def derive_output_contract(
     }
     if role == "verify":
         out["allowed_verdicts"] = list(CLOSED_VERDICT_LEVEL_MATRIX.keys())
-        out["allowed_evidence_levels"] = ["E1", "E2", "E3"]
+        out["allowed_evidence_levels"] = ["E1", "E2"]
     return out
 
 
@@ -766,7 +775,7 @@ class PacketBuilder:
                 )
 
         return self.build_packet(
-            "hunt",
+            "recon",
             snapshot_id,
             unit,
             file_contents,

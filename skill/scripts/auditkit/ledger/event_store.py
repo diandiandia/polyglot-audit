@@ -2,7 +2,7 @@
 
 Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §7, §8 and SWR21-010, SWR21-013:
 - Rejects any unregistered event type or missing required payload via `registry/events.json` (`RegistryUnregisteredError`).
-- Enforces the 11-state, 23-edge Run FSM (registry `state_transitions`) on every state transition (`StateError`).
+- Enforces the 11-state, 24-edge Run FSM (registry `state_transitions`) on every state transition (`StateError`).
 - Computes canonical SHA-256 `payload_sha256` for replay integrity checks (`LedgerCorruptError`).
 - Supports `salvage_run()` (`corrupt -> salvaging -> incomplete` or `corrupt`; an interrupted salvage re-enters via `salvaging -> salvaging`) rebuilding projections cleanly
   from append-only event pages and forcing `salvaged_from_corrupt = True`.
@@ -310,7 +310,7 @@ class EventStore:
         extra: Optional[Dict[str, Any]] = None,
         in_tx: bool = False,
     ) -> int:
-        """Transition Run state atomically via `run_state_changed`, enforcing the 11-state / 23-edge FSM."""
+        """Transition Run state atomically via `run_state_changed`, enforcing the 11-state / 24-edge FSM."""
         row = self.conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise LedgerCorruptError(f"Run '{run_id}' does not exist")
@@ -522,9 +522,20 @@ class EventStore:
                 state["connections"][str(p["connection_id"])] = p
             elif ev_type == "analysis_gap_recorded":
                 state["analysis_gaps"].append(p)
-            elif ev_type in ("finding_adjudicated", "rating_adjusted"):
+            elif ev_type == "finding_adjudicated":
                 fid = str(p["finding_id"])
-                state["findings"].setdefault(fid, {}).update(p)
+                state["findings"][fid] = json.loads(json.dumps(p, ensure_ascii=False))
+            elif ev_type == "rating_adjusted":
+                fid = str(p["finding_id"])
+                entry = state["findings"].setdefault(fid, {"finding_id": fid})
+                target = entry["finding"] if isinstance(entry.get("finding"), dict) else entry
+                rating = dict(target.get("rating") or {})
+                if p.get("to_severity") is not None:
+                    rating["final_severity"] = p.get("to_severity")
+                if p.get("final_urgency") is not None:
+                    rating["final_urgency"] = p.get("final_urgency")
+                target["rating"] = rating
+                entry.update(p)
             elif ev_type == "artifact_published":
                 state["artifacts"].append(p)
             elif ev_type == "gate_evaluated":
@@ -579,7 +590,7 @@ class EventStore:
             for tbl in ("guards", "half_chains", "connections", "analysis_gaps", "gate_results", "findings"):
                 self.conn.execute(f"DELETE FROM {tbl} WHERE run_id = ?", (run_id,))
 
-            for gid, gdoc in replayed["guards"].items():
+            for _gid, gdoc in replayed["guards"].items():
                 self._apply_projection(run_id, "recon_guard_recorded", replayed["revision"], gdoc)
             for _rid, hc in replayed["half_chains"].items():
                 self._apply_projection(run_id, "half_chain_recorded", replayed["revision"], hc)

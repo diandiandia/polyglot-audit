@@ -21,6 +21,7 @@ from auditkit.contracts.errors import (
     LimitExceededError,
     PathEscapeError,
 )
+from auditkit.contracts.types import build_next_envelope
 from auditkit.hosts.errors import RunMismatchError
 
 MAX_MCP_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -188,7 +189,8 @@ class MCPServer:
         if tool_name == "next":
             batch = int(arguments.get("batch_size", 1))
             claims = self.service.next_batch(run_id, batch, run_dir=str(self.run_dir))
-            return {"claims": claims}
+            st = self.service.status(run_id, run_dir=str(self.run_dir)) if hasattr(self.service, "status") else {}
+            return build_next_envelope(claims, st)
 
         if tool_name == "submit":
             attempt_id = str(arguments.get("attempt_id") or "").strip()
