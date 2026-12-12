@@ -30,7 +30,7 @@
 | 组 | 测试需求 | 溯源 | 层 | 验证要点（摘要） | 证据资产 | 状态 |
 |---|---|---|---|---|---|---|
 | 契约 | `STR21-001` | SWR21-001 | L1 | 8 份 Schema 锁定；缺必填/越界拒收 | test_schema_fixtures, test_contracts | EVIDENCED |
-| 契约 | `STR21-002` | SWR21-001 | L1 | 每份 Schema 有真实生产校验链（死契约探测） | test_schema_fixtures | EVIDENCED |
+| 契约 | `STR21-002` | SWR21-001 | L1 | 每份 Schema 有真实生产校验链（死契约探测） | test_schema_fixtures, test_dead_contract_wiring | EVIDENCED |
 | 契约 | `STR21-003` | SWR21-002 | L1 | x-* 剥离黄金一致；未知关键字拒载 | test_schema_fixtures, test_contracts | EVIDENCED |
 | 契约 | `STR21-004` | SWR21-003 | L1 | registry 硬卡计数（16 事件/24 边）；未登记一票否决 | test_v21_registry_and_dag, test_ledger | EVIDENCED |
 | 契约 | `STR21-005` | SWR21-004 | L1 | 非法裁决×等级全谱必败 | test_contracts | EVIDENCED |
@@ -39,11 +39,11 @@
 | 门禁 | `STR21-008` | SWR21-005 | L1 | 导入 DAG 静态守卫 | test_v21_registry_and_dag, test_knowledge | EVIDENCED |
 | 快照 | `STR21-009` | SWR21-006 | L1, L3 | 三根/穿越/逃逸/NFS/零回写 | test_snapshot, test_v21_snapshot_inventory, test_skill_isolation | EVIDENCED |
 | 快照 | `STR21-010` | SWR21-007 | L1, L2 | 漂移全谱/根哈希复核/行区间口径 | test_drift_and_gaps, test_snapshot, test_v21_snapshot_inventory | EVIDENCED |
-| 索引 | `STR21-011` | SWR21-008 | L1 | 三档保真/诚实降级/档篡改拒绝 | test_v21_snapshot_inventory, test_probes(hosts) | EVIDENCED |
+| 索引 | `STR21-011` | SWR21-008 | L1 | 三档保真/诚实降级/档篡改拒绝 | test_v21_snapshot_inventory, test_probes(hosts), test_syntax_probe_e2e | EVIDENCED |
 | 索引 | `STR21-012` | SWR21-009 | L1 | 平台条件化映射/other:<tag> | test_v21_snapshot_inventory, test_platform_conditioning | EVIDENCED |
-| 索引 | `STR21-013` | SWR21-009 | L1 | exhaustive/tiered/合包/切块并集/Verify 优先 | test_signals_slicer_boundaries, test_v21_snapshot_inventory, test_v21_ledger_locks_budgets | EVIDENCED |
+| 索引 | `STR21-013` | SWR21-009 | L1 | exhaustive/tiered/合包/切块并集/Verify 优先 | test_signals_slicer_boundaries, test_v21_snapshot_inventory, test_v21_ledger_locks_budgets, test_cross_language_merge | EVIDENCED |
 | 账本 | `STR21-014` | SWR21-010 | L1 | PRAGMA/表键/损毁/版本门 | test_ledger | EVIDENCED |
-| 账本 | `STR21-015` | SWR21-010 | L1 | 重放投影一致/非法迁移拦截 | test_ledger, test_v21_ledger_locks_budgets | EVIDENCED |
+| 账本 | `STR21-015` | SWR21-010 | L1 | 重放投影一致/非法迁移拦截 | test_ledger, test_v21_ledger_locks_budgets, test_event_replay | EVIDENCED |
 | 账本 | `STR21-016` | SWR21-011 | L2 | 三级锁排他/收件箱/陈锁回收 | test_v21_ledger_locks_budgets, test_atomicity, test_concurrent_dispatch | EVIDENCED |
 | 账本 | `STR21-017` | SWR21-012 | L1 | 幂等/冲突/STALE/validation.json/dry-run | test_ledger, test_cli | EVIDENCED |
 | 账本 | `STR21-018` | SWR21-012 | L2 | submit 单事务原子性 | test_ledger, test_crash_injection | EVIDENCED |
@@ -74,12 +74,12 @@
 | 流水线 | `STR21-043` | SWR21-020 | L1 | link-prior-run 拒接/同源 E1 | test_v21_service_features | EVIDENCED |
 | 流水线 | `STR21-044` | SWR21-021 | L1, L3 | S4 四条件缺一拒执行/E3 唯一生产者 | test_prover, test_v21_service_features | EVIDENCED |
 | 知识 | `STR21-045` | SWR21-022 | L1 | 信号三查/卡片六检/apis.json | test_knowledge | EVIDENCED |
-| 知识 | `STR21-046` | SWR21-022 | L3 | 防污染/受控导入/泄漏归零 | test_controlled_import | EVIDENCED |
+| 知识 | `STR21-046` | SWR21-022 | L3 | 防污染/受控导入/泄漏归零 | test_controlled_import, test_check_payload_leak_zero | EVIDENCED |
 | 报告 | `STR21-047` | SWR21-023 | L1 | 覆盖纯函数/双分母/去重 | test_reporting, test_inventory_reconcile | EVIDENCED |
 | 报告 | `STR21-048` | SWR21-023 | L1, L3 | B1 遮蔽/B2 白名单/外传锁 | test_reporting | EVIDENCED |
 | 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止 | test_pipeline_closure, test_reporting | EVIDENCED |
 | 报告 | `STR21-050` | SWR21-024 | L1 | 黄金版式/双语键英文/分流外移 | test_reporting, test_pipeline_closure | EVIDENCED |
-| 报告 | `STR21-051` | SWR21-024 | L1 | S6 指标/null 纪律/两缺失指标 | test_self_review, test_reporting, test_cost_metrics | EVIDENCED |
+| 报告 | `STR21-051` | SWR21-024 | L1 | S6 指标/null 纪律/两缺失指标 | test_self_review, test_reporting, test_cost_metrics, test_s6_slo_gap_metrics | EVIDENCED |
 | 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag | EVIDENCED |
 | 五层 | `STR21-053` | SWR21-025 | L2 | L2 故障注入 | test_crash_injection, test_fault_injection, test_concurrent_dispatch | EVIDENCED |
 | 五层 | `STR21-054` | SWR21-025 | L3 | L3 对抗诱捕 | test_security, test_skill_isolation, test_probes(hosts) | EVIDENCED |

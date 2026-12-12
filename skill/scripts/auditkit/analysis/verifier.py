@@ -350,16 +350,23 @@ class Verifier:
         cand_id = candidate.get("candidate_id", "")
         _prov = candidate.get("provenance")
         hunt_tasks = _prov.get("hunt_tasks", []) if isinstance(_prov, dict) else []
+        # SWD ledger invariant: CANDIDATE 合并保留全量来源 ID. Dedup merges
+        # record their merged duplicates on the representative candidate; the
+        # finding must carry the FULL source set, not just the representative.
+        candidate_refs = [cand_id] if cand_id else []
+        for mid in candidate.get("merged_source_ids") or []:
+            if isinstance(mid, str) and mid and mid not in candidate_refs:
+                candidate_refs.append(mid)
 
         finding: Dict[str, Any] = {
             "schema_version": "2.1",
             "finding_id": finding_id,
-            "candidate_refs": [cand_id] if cand_id else [],
+            "candidate_refs": candidate_refs,
             "fingerprint": build_fingerprint_record(candidate),
             "verdict": verdict,
             "evidence_level": "E2" if verdict == "confirmed" else "E1",
             "provenance": {
-                "candidates": [cand_id] if cand_id else [],
+                "candidates": candidate_refs,
                 "hunt_tasks": list(hunt_tasks),
                 "verify_tasks": [verify_task_id],
             },

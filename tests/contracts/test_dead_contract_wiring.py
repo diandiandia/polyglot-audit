@@ -191,13 +191,24 @@ class TestRemainingSchemaWiring(unittest.TestCase):
         from tests.e2e.test_pipeline_closure import candidate_record
 
         claim = {"task_id": "t-f", "attempt_id": "att-f"}
+        cand = candidate_record(claim)
+        # Dedup merged this candidate's duplicates onto the representative
+        # (service _deduplicate_candidates writes merged_source_ids); the
+        # finding provenance must carry the FULL source set, not just the
+        # representative id (2026-12-12 follow-up review).
+        cand["merged_source_ids"] = ["cand-dup-x", "cand-dup-y"]
         finding = Verifier().create_finding_from_candidate(
-            candidate_record(claim),
+            cand,
             "confirmed",
             "vt-wiring-1",
             verify_attempt_id="att-verify-wiring",
             hunt_attempt_id="att-f",
         )
+        self.assertEqual(
+            finding["candidate_refs"],
+            ["cand-pipe-01", "cand-dup-x", "cand-dup-y"],
+        )
+        self.assertEqual(finding["provenance"]["candidates"], finding["candidate_refs"])
         violations = SchemaValidator(load_schema("finding")).validate(finding)
         self.assertEqual(violations, [], f"derived finding violates schema: {violations[:3]}")
 

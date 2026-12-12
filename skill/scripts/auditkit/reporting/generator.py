@@ -403,6 +403,7 @@ class ReportGenerator:
             capabilities=capabilities,
             lessons_md=lessons_md,
             report_generation_id=rep_gen_num,
+            salvaged=salvaged,
         )
 
         b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
@@ -1220,6 +1221,9 @@ class ReportGenerator:
 
         for f in file_breakdown:
             cov = f.get("coverage_lines", {})
+            # The CSV column keeps its historical "review_claimed" name
+            # (DSR-036 consumers), but the pure coverage() DTO emits the same
+            # dimension under its v2.1 name "verified_anchor" -- read both.
             writer.writerow([
                 f.get("path"),
                 f.get("language"),
@@ -1228,7 +1232,7 @@ class ReportGenerator:
                 cov.get("signal_scanned", 0),
                 cov.get("context_supplied", 0),
                 cov.get("observed_read", 0),
-                cov.get("review_claimed", 0),
+                cov.get("verified_anchor", cov.get("review_claimed", 0)),
             ])
         return output.getvalue()
 

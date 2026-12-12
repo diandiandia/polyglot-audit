@@ -112,6 +112,5 @@
 | `SDR21-050` | `SWR21-013` | `ledger/budget.py` | L1, L2 |
 | `SDR21-052` | `SWR21-012`；支撑 `016` | `ledger/task_queue.py`、`hosts/` | L1, L2 |
 | `SDR21-053` | `SWR21-009` | `inventory/slicer.py` | L1 |
-| `SDR21-054` | `SWR21-025`；支撑 `015` | `hosts/`、`tools/`、双宿主矩阵 | L5 |
 | `SDR21-055`, `056`, `057` | `SWR21-026`, `027`, `028`；支撑 `005`, `013`, `015`, `018` | `hosts/concurrency_probe.py`、`contracts/gates.py`、`app/service.py` | L1, L2 |
 | `SDR21-054` | `SWR21-025`；支撑 `015` | `hosts/`、`tools/generate_release_evidence.py` | L5 |
