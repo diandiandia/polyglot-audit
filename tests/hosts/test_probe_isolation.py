@@ -65,6 +65,47 @@ class TestProbeIsolation(unittest.TestCase):
         self.assertEqual(int(summary.get("ceiling") or 0), 0)
         self.assertEqual(adapter.consecutive_failures, 0)
 
+    def test_local_failure_at_higher_level_keeps_last_successful_ceiling(self):
+        """2026-12-12 review: EVERY level's ok is checked. The pre-fix ladder
+        read only LIMIT kinds, so "1 ok, 2/4/8 all local-fail" escalated
+        straight through to ceiling 8 (requested_reached) — local failure
+        proved nothing about those levels. Ceiling must stay at the last
+        fully successful level with `local_failure:<kinds>` disclosed."""
+        outcomes = {1: None, 2: OSError("spawn denied"), 4: OSError("spawn denied"),
+                    8: OSError("spawn denied")}
+
+        def run_level_fn(n):
+            exc = outcomes[n]
+            if exc is None:
+                return {"n": n, "ok": True, "kinds": ["success"], "latency_median": 0.01}
+            return {"n": n, "ok": False, "kinds": ["error"] * n, "latency_median": 0.01}
+
+        summary = probe_concurrency_limit(
+            adapter=object(), requested_cap=8, run_level_fn=run_level_fn
+        )
+        self.assertEqual(int(summary["ceiling"]), 1,
+                         "ceiling stays at the last fully successful level")
+        self.assertTrue(summary["stop_reason"].startswith("local_failure:"))
+        self.assertIn("error", summary["stop_reason"])
+        self.assertEqual(int(summary["effective"]), 1)
+
+    def test_successful_higher_levels_still_escalate_past_local_failure(self):
+        """A local failure only stops escalation when it happens: a level
+        that succeeds keeps raising the ceiling."""
+        def run_level_fn(n):
+            ok = n <= 4
+            return {
+                "n": n, "ok": ok,
+                "kinds": ["success"] * n if ok else ["error"] * n,
+                "latency_median": 0.01,
+            }
+
+        summary = probe_concurrency_limit(
+            adapter=object(), requested_cap=8, run_level_fn=run_level_fn
+        )
+        self.assertEqual(int(summary["ceiling"]), 4)
+        self.assertTrue(summary["stop_reason"].startswith("local_failure:"))
+
     def test_fork_for_probe_is_fresh_instance(self):
         adapter = ClaudeDriverAdapter(max_retries=5, timeout_seconds=99)
         clone = adapter.fork_for_probe()

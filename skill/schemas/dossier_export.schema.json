@@ -113,37 +113,71 @@
       }
     },
     "nullable_metric": {
-      "type": "object",
-      "required": [
-        "value",
-        "reason"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "value": {
+      "description": "Metric slot contract (B4 + 2026-12-12 review). Compatibility rule, explicit: a bare NUMBER (minimum 0) is the legacy form carried by older same-majority exports and readers treat it as a value without a reason contract; an OBJECT must carry both keys with at least one non-null -- value:null requires a non-empty reason, and value+reason both null is rejected as an unfalsifiable metric.",
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why the value is unknown/null; present for every metric (B4: known-zero is never confused with unmeasured)"
+            }
+          },
           "oneOf": [
             {
-              "type": "number",
-              "minimum": 0
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
             },
             {
-              "type": "null"
+              "required": [
+                "value",
+                "reason"
+              ],
+              "properties": {
+                "value": {
+                  "type": "null"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
             }
           ]
-        },
-        "reason": {
-          "oneOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Why the value is unknown/null; present for every metric (B4: known-zero is never confused with unmeasured)"
         }
-      }
+      ]
     },
     "language_stat": {
       "type": "object",

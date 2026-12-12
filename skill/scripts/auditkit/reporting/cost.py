@@ -272,6 +272,26 @@ class CostTracker:
         if self.total_tokens is not None and total_lines and total_lines > 0:
             tokens_per_kloc = round(self.total_tokens / kloc, 2)
 
+        # 2026-12-12 review: an "exact" token sum over PARTIAL attempt
+        # telemetry is a known SUBTOTAL, not an exact total. When usage
+        # coverage discloses unmeasured attempts, the availability label is
+        # downgraded and the basis disclosed — "exact" would claim a total
+        # the telemetry never observed.
+        token_availability = self.token_source
+        token_basis_reason: Optional[str] = None
+        if (
+            self.token_source == "exact"
+            and self.total_tokens is not None
+            and self.usage_covered is not None
+            and self.usage_total
+            and self.usage_covered < self.usage_total
+        ):
+            token_availability = "subtotal"
+            token_basis_reason = (
+                f"sum over {self.usage_covered}/{self.usage_total} attempts with usage "
+                "telemetry; unmeasured attempts excluded"
+            )
+
         out = {
             "stage_tasks": self.stage_tasks,
             "stage_tasks_executed": dict(self.stage_tasks_executed),
@@ -282,7 +302,8 @@ class CostTracker:
             "retries": retries,
             "retries_source": retries_source,
             "total_tokens": self.total_tokens,
-            "token_availability": self.token_source,
+            "token_availability": token_availability,
+            "token_basis_reason": token_basis_reason,
             "unavailable_reason": self.unavailable_reason,
             "tasks_per_kloc": tasks_per_kloc,
             "tasks_per_kloc_status": tasks_per_kloc_status,

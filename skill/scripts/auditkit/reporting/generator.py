@@ -956,6 +956,24 @@ class ReportGenerator:
             f"- **{t('coverage_label')}** (lines): snapshot_total={snap_total}, plan_scoped_total={plan_total}, context_supplied={ctx_disp}, observed_read={obs_disp}, verified_anchor={ver_disp}",
             f"- **{t('urgency_label')}**: P0={urg_counts['P0']}, P1={urg_counts['P1']}, P2={urg_counts['P2']}, P3={urg_counts['P3']} | **{t('confirmed_findings')}**: {len(confirmed)} | **{t('needs_validation')}**: {len(needs_val)} | **{t('unverified_count')}**: {len(unverified)}",
         ])
+        # SDR21-036: the first screen presents the REAL terminal gap list
+        # (`coverage_holes`), split from the historical accounting trail
+        # (`coverage_gaps`), with an explicit empty state — a missing list
+        # would read as "checked, nothing missing".
+        holes = coverage_summary.get("coverage_holes") or []
+        trail_total = coverage_summary.get("coverage_gaps_total")
+        gap_line = f"- **{t('terminal_gaps')}**: {len(holes)}"
+        if trail_total is not None:
+            gap_line += f" | {t('coverage_trail')}: {trail_total}"
+        lines.append(gap_line)
+        if holes:
+            sample = ", ".join(
+                f"`{h.get('path') or h.get('task_id') or '?'}`" for h in holes[:5]
+            )
+            more = f" (+{len(holes) - 5})" if len(holes) > 5 else ""
+            lines.append(f"  - {sample}{more} — {t('gaps_full_list')}")
+        else:
+            lines.append(f"  - {t('no_terminal_gaps')}")
         if half_chains:
             lines.append(f"- **{t('half_chain_section').strip('# ').strip()}**: {len(half_chains)}")
         if cap_warn:
@@ -1196,16 +1214,28 @@ class ReportGenerator:
         rows = [ln for ln in block[col_header_i + 2:] if ln.startswith("|")]
         if not rows:
             return report_text, []
+        # 2026-12-12 review P0: the document regions are frozen ONCE and every
+        # rebuild COMPOSES a fresh string from them. The previous loop assigned
+        # back into the same ``lines`` list with the original indices, so every
+        # round after the first sliced a shifted region and destroyed card
+        # bodies (findings vanished from both the inline report and the
+        # attachment). head = everything through the summary heading;
+        # table_head = the column header + separator; tail = from the detail
+        # heading onward. Only ``kept`` (the inline rows) changes per round.
+        head = lines[: heading_idx + 1]
+        table_head = block[: col_header_i + 2]
+        tail = lines[detail_idx:]
         moved: List[str] = []
 
         def _rebuild(kept: List[str], moved_rows: List[str]) -> str:
-            new_block = (
-                block[:col_header_i + 2]
+            return "\n".join(
+                head
+                + table_head
                 + kept
                 + ["", f"> {t('table_paged_note')} `details/findings-table.md` ({len(moved_rows)} rows)"]
+                + [""]
+                + tail
             )
-            lines[heading_idx + 1:detail_idx] = new_block
-            return "\n".join(lines)
 
         paged_text = report_text
         while len(rows) > 1 and len(paged_text.encode("utf-8")) > budget:
@@ -1552,6 +1582,10 @@ class ReportGenerator:
             f"- **{t('tasks_per_finding')}**: {tasks_per_finding}",
             f"- **{t('token_status')}**: {cost_metrics.get('token_availability')}",
         ]
+        # 2026-12-12 review: a partial-coverage "exact" sum is disclosed as a
+        # known SUBTOTAL with its basis (which attempts were unmeasured).
+        if cost_metrics.get("token_basis_reason"):
+            lines.append(f"- **{t('token_status')} (basis)**: {cost_metrics.get('token_basis_reason')}")
         if cost_metrics.get("unavailable_reason"):
             lines.append(f"- **{t('unavailable_reason')}**: {cost_metrics.get('unavailable_reason')}")
 
@@ -1884,10 +1918,23 @@ class ReportGenerator:
                 # never indistinguishable from an unmeasured observation.
                 reason = v.get("reason")
                 entry["reason"] = reason.strip()[:64] if isinstance(reason, str) and reason.strip() else None
+                # 2026-12-12 review: value+reason BOTH null is now schema-
+                # rejected (unfalsifiable metric). A producer that recorded
+                # neither still exports with an explicit program-side reason
+                # instead of failing the whole dossier at G4.
+                if entry["value"] is None and entry["reason"] is None:
+                    entry["reason"] = "unmeasured: producer recorded no value and no reason"
                 metrics[str(k)[:64]] = entry
         if not metrics:
             total_exec = cost_metrics.get("total_executed", cost_metrics.get("total_tasks"))
-            metrics["total_tasks_executed"] = {"value": _num(total_exec), "reason": None}
+            exec_value = _num(total_exec)
+            # 2026-12-12 review: value+reason both null is schema-rejected;
+            # a portable export with no recorded executed count carries the
+            # program-side reason instead of an unfalsifiable metric.
+            metrics["total_tasks_executed"] = {
+                "value": exec_value,
+                "reason": None if exec_value is not None else "unmeasured: no executed-task count recorded",
+            }
         return metrics
 
     @staticmethod

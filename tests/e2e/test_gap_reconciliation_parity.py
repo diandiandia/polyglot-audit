@@ -114,11 +114,31 @@ class TestProjectionLossNeverFinalizesComplete(PipelineClosureBase):
             fin["final_state"], "incomplete",
             "coverage projection loss must never finalize as complete",
         )
+        # 2026-12-12 review: the terminal gap surfaces must carry the interval
+        # diff -- patch-holes seeing 3 missing ranges while the finalize
+        # receipt, COVERAGE.md and the first screen show an empty list is the
+        # defect this pins. Same predicate everywhere (SDR21-035).
+        unmet = [h for h in fin["coverage_holes"] if h.get("gap_kind") == "unmet_context"]
+        self.assertTrue(unmet, "finalize receipt must merge the interval-diff holes")
+        self.assertTrue(
+            all(h.get("missing_ranges") for h in unmet),
+            "unmet_context entries carry the missing ranges for patch-holes parity",
+        )
+        report_md = (self.run_dir / "report" / "REPORT.md").read_text(encoding="utf-8")
+        self.assertIn("Terminal Coverage Gaps", report_md)
+        self.assertIn(unmet[0]["unit_id"], report_md)
+        cov_md = (self.run_dir / "report" / "COVERAGE.md").read_text(encoding="utf-8")
+        self.assertIn("## Coverage holes", cov_md)
+        self.assertIn(unmet[0]["unit_id"], cov_md)
         # Parity: patch-holes sees the SAME all-missing set finalize saw.
         res = self.app.resume(self.run_id, self.run_dir, patch_holes=True)
         ph = res["patch_holes"]
         self.assertGreater(ph["units_with_holes"], 0)
         self.assertGreater(ph["tasks_enqueued"], 0)
+        self.assertEqual(
+            ph["units_with_holes"], len(unmet),
+            "patch-holes and the terminal gap list must agree on the unit count",
+        )
 
 
 class TestPatchCapPerUnit(PipelineClosureBase):
@@ -183,9 +203,11 @@ class TestPatchCapPerUnit(PipelineClosureBase):
                 self.submit_claim(c, result, usage=usage_exact(c["attempt_id"], 10))
         return paths[0], paths[1]
 
-    def _leave_tiny_slice_missing(self, path):
-        """Replace a path's full-range coverage with rows covering 3..N so
-        exactly lines 1-2 are missing (one small patch batch)."""
+    def _leave_tiny_slice_missing(self, path, covered_from: int = 3):
+        """Replace a path's full-range coverage with rows covering
+        ``covered_from``..N so exactly lines 1..covered_from-1 are missing
+        (one small patch batch). A different ``covered_from`` produces a
+        DIFFERENT normalized missing set for the same unit."""
         conn = get_db_connection(self.run_dir / "events.db")
         try:
             row = conn.execute(
@@ -199,12 +221,13 @@ class TestPatchCapPerUnit(PipelineClosureBase):
             )
             conn.execute(
                 "INSERT INTO coverage_intervals (run_id, snapshot_id, unit_id, path, dimension, start_line, end_line, attempt_id, source, confidence) "
-                "VALUES (?, ?, ?, ?, 'context_supplied', 3, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, 'context_supplied', ?, ?, ?, ?, ?)",
                 (
                     self.run_id,
                     row["snapshot_id"],
                     row["unit_id"],
                     path,
+                    covered_from,
                     self.BIG_LINES,
                     row["attempt_id"],
                     row["source"],
@@ -240,6 +263,47 @@ class TestPatchCapPerUnit(PipelineClosureBase):
         ph3 = self.app.resume(self.run_id, self.run_dir, patch_holes=True)["patch_holes"]
         self.assertEqual(ph3["tasks_enqueued"], 0)
         self.assertEqual(ph3["skipped_budget_cap"], 0)
+
+    def test_same_unit_different_missing_ranges_get_new_tasks(self):
+        """2026-12-12 review: idempotency keys are CONTENT-derived. The
+        ordinal key made a unit's second, DIFFERENT missing-set request
+        collide with its completed first batch (``patch:<uid>:1`` existed)
+        and enqueue nothing — the new hole was unreachable forever."""
+        path_a, _path_b = self._two_unit_run()
+
+        # Round 1: unit A misses lines 1-2 -> one batch (content key K1).
+        self._leave_tiny_slice_missing(path_a, covered_from=3)
+        ph1 = self.app.resume(self.run_id, self.run_dir, patch_holes=True)["patch_holes"]
+        self.assertEqual(ph1["tasks_enqueued"], 1, f"round1 receipt: {ph1}")
+
+        # Drain the round-1 batch to completion — the reviewer's scenario has
+        # the first batch DONE when the second, different request arrives.
+        while True:
+            claims = self.app.next(self.run_id, self.run_dir, batch_size=10)
+            work = [c for c in claims if c["kind"] != "verify"]
+            if not work:
+                for c in claims:
+                    self._release(c)
+                break
+            for c in claims:
+                if c["kind"] == "verify":
+                    self._release(c)
+                    continue
+                self.submit_claim(c, hunt_result(c, []), usage=usage_exact(c["attempt_id"], 10))
+
+        # Round 2: the unit now misses a DIFFERENT range (1-4). The old
+        # ordinal key saw ``patch:<uid>:1`` already present and enqueued
+        # NOTHING; the content key must treat this as a new request.
+        self._leave_tiny_slice_missing(path_a, covered_from=5)
+        ph2 = self.app.resume(self.run_id, self.run_dir, patch_holes=True)["patch_holes"]
+        self.assertEqual(
+            ph2["tasks_enqueued"], 1,
+            f"a different missing set is a NEW request, not a replay; receipt: {ph2}",
+        )
+
+        # Replay of the round-2 state: same normalized ranges -> idempotent 0.
+        ph3 = self.app.resume(self.run_id, self.run_dir, patch_holes=True)["patch_holes"]
+        self.assertEqual(ph3["tasks_enqueued"], 0)
 
     def test_enqueue_failure_is_reported_not_silent(self):
         self.prepared_pyapp()

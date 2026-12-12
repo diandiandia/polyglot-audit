@@ -48,10 +48,29 @@ class TestDossierExportValueContract(unittest.TestCase):
         doc = _portable()
         doc["metrics"]["m"] = {"value": None}
         self.assertTrue(self.v.validate(doc))
+        # 2026-12-12 review: value AND reason both null is an unfalsifiable
+        # metric — the explicit missing-value rule rejects it (the B4 batch
+        # pinned the old permissive rule; this supersedes it).
         doc["metrics"]["m"] = {"value": None, "reason": None}
+        self.assertTrue(self.v.validate(doc))
+        doc["metrics"]["m"] = {"value": None, "reason": "usage missing"}
         self.assertEqual(self.v.validate(doc), [])
-        doc["metrics"]["m"] = {"value": 0, "reason": None}
+
+    def test_legacy_bare_number_metric_remains_compatible(self):
+        """The explicit compatibility rule (2026-12-12 review): a bare NUMBER
+        is the legacy same-majority form — accepted, readers treat it as a
+        value without a reason contract."""
+        doc = _portable()
+        doc["metrics"]["legacy_total"] = 120
         self.assertEqual(self.v.validate(doc), [])
+        doc["metrics"]["legacy_negative"] = -1
+        self.assertTrue(self.v.validate(doc))
+        # Known-zero with an explicit null reason stays legal — but on a
+        # FRESH doc: the -1 above already invalidates it, and the assertion
+        # below must test the zero-reason rule alone.
+        doc_zero = _portable()
+        doc_zero["metrics"]["m"] = {"value": 0, "reason": None}
+        self.assertEqual(self.v.validate(doc_zero), [])
 
     def test_normalize_portable_metrics_always_carries_reason(self):
         from auditkit.reporting.generator import ReportGenerator

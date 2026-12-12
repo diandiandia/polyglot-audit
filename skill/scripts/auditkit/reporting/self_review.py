@@ -482,7 +482,15 @@ class SelfReviewCollector:
                 "reason": str(cost.get("unavailable_reason") or "usage_missing: token counts not recorded"),
             }
         else:
-            slos["token_total"] = {"value": total_tokens, "status": "computed", "reason": None}
+            # 2026-12-12 review: a partial-coverage sum is a known SUBTOTAL —
+            # portable consumers get the basis in the reason, never a bare
+            # total that pretends full telemetry coverage.
+            basis = cost.get("token_basis_reason")
+            slos["token_total"] = {
+                "value": total_tokens,
+                "status": "computed",
+                "reason": (str(basis)[:64] if basis else None),
+            }
 
         # SDR21-038: protocol overhead ratio (≤15%) & empty-receipt size (≤1KB).
         # Overhead is an explicitly-labeled estimate: fixed prompt segments are

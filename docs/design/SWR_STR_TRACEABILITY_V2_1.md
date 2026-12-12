@@ -77,7 +77,7 @@
 | 知识 | `STR21-046` | SWR21-022 | L3 | 防污染/受控导入/泄漏归零 | test_controlled_import, test_check_payload_leak_zero | EVIDENCED |
 | 报告 | `STR21-047` | SWR21-023 | L1 | 覆盖纯函数/双分母/去重 | test_reporting, test_inventory_reconcile | EVIDENCED |
 | 报告 | `STR21-048` | SWR21-023 | L1, L3 | B1 遮蔽/B2 白名单/外传锁 | test_reporting | EVIDENCED |
-| 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止/单事务提交点（发布中途故障读者只解析完整旧代或新代） | test_pipeline_closure, test_reporting, test_atomic_generation_publish | EVIDENCED |
+| 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止/单事务提交点（发布中途故障读者只解析完整旧代或新代）；合并分区按账本已提交代次钉定读取（暂存代次不泄漏、不逐文件回退混代）；发现总表多轮分页重建后每条发现保留完整正文或附件指针（2026-12-12 外审 P0×2） | test_pipeline_closure, test_reporting, test_atomic_generation_publish, test_consolidate_generation_pinning | EVIDENCED |
 | 报告 | `STR21-050` | SWR21-024 | L1 | 黄金版式/双语键英文/分流外移 | test_reporting, test_pipeline_closure | EVIDENCED |
 | 报告 | `STR21-051` | SWR21-024 | L1 | S6 指标/null 纪律/两缺失指标 | test_self_review, test_reporting, test_cost_metrics, test_s6_slo_gap_metrics | EVIDENCED |
 | 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag | EVIDENCED |
@@ -156,13 +156,13 @@
 | 报告 | `STR21-125` | SWR21-024, SWR21-025 | L1 | SWD §4 全量签名一致与 S6 protocol_overhead_ratio 非源码体积/total_tokens | test_design_doc_consistency, test_s6_slo_gap_metrics | EVIDENCED |
 | 故障恢复 | `STR21-126` | SWR21-012, SWR21-013 | L1, L2 | driver 孤儿回收三路径（run 重启/resume/pause --reclaim），in_session 租约不受影响 | test_crash_injection | EVIDENCED |
 | 故障恢复 | `STR21-127` | SWR21-013 | L1 | salvage 中断滞留 salvaging 后幂等重入重放并保持 salvaged_from_corrupt | test_event_replay | EVIDENCED |
-| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断、隔离实例探测、本地失败不证明并发 | test_concurrency_probe, test_probe_isolation | EVIDENCED |
+| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断、隔离实例探测、本地失败不证明并发（每档检查 ok，高档本地失败保留最后成功档并披露 local_failure 判停） | test_concurrency_probe, test_probe_isolation | EVIDENCED |
 | 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 阻断、普通披露进检查消息 | test_swr_026, test_pipeline_closure | EVIDENCED |
-| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes）；finalize 与补洞共用单一缺口谓词，零记录不得解释为无可审；每单元限额先去重后核算 | test_patch_holes, test_gap_reconciliation_parity | EVIDENCED |
+| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes）；finalize 与补洞共用单一缺口谓词，零记录不得解释为无可审；每单元限额先去重后核算且只计在途任务；幂等键按规范化缺段内容派生（同请求零新增、同单元不同缺段新任务） | test_patch_holes, test_gap_reconciliation_parity | EVIDENCED |
 | 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters | EVIDENCED |
 | 宿主 | `STR21-132` | SWR21-017 | L1 | `--task-timeout` 未指定时按 max(600, min(3600, 120 + packet_max_chars//300)) 推导并在 run 回执 `task_timeout_effective` 披露 | test_adapters | EVIDENCED |
 | 流水线 | `STR21-133` | SWR21-018 | L1 | repair-context 注入信任边界：被拒载荷摘录（≤4000 chars）经 `<untrusted_derived>` 包裹 + 闭合标签转义进续跑包 | test_repair_context | EVIDENCED |
-| 报告 | `STR21-134` | SWR21-024 | L1, L2 | COVERAGE.md 维度图例（union of lines, not sums）与 `coverage_holes` 洞清单前置于台账 | test_v21_fixes_regression | EVIDENCED |
+| 报告 | `STR21-134` | SWR21-024 | L1, L2 | COVERAGE.md 维度图例（union of lines, not sums）与 `coverage_holes` 洞清单前置于台账；洞清单合并 `unmet_context` 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式） | test_v21_fixes_regression, test_reporting | EVIDENCED |
 | 入口 | `STR21-135` | SWR21-013, SWR21-017 | L1, L2 | `--top-up` 可重复多桶成对应用（单短锁逐对结算）、逐桶回执含 `verify_sync_rule` 公式披露、不解除 paused | test_cli | EVIDENCED |
 | 流水线 | `STR21-136` | SWR21-013, SWR21-017, SWR21-018 | L1, L2 | 包预算三级优先（packet_max_chars > 窗口公式 > 16000）如实生效（24000 配置不回落）；prepare 扇出估算 est_hunt_packets/warnings 告警接线 | test_packet_budget_precedence, test_v21_fixes_regression | EVIDENCED |
 | 报告 | `STR21-137` | SWR21-024 | L1 | fidelity_report 跨 run 分保真度披露：卷宗只读、按语言×保真层聚合裁决计数、缺失 null+原因、零排名声明 | test_fidelity_report | EVIDENCED |

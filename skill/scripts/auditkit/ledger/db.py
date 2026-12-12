@@ -244,6 +244,33 @@ def get_db_connection(db_path: str | Path, busy_timeout_ms: int = DEFAULT_BUSY_T
     return conn
 
 
+def get_readonly_connection(db_path: str | Path, busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS) -> sqlite3.Connection:
+    """Open a strictly read-only SQLite connection (`mode=ro` URI).
+
+    The ledger package owns ALL connections (包间 DAG: no other package may
+    import sqlite3 directly, 2026-12-12 review P0 follow-up). Read-only
+    dossier readers (e.g. `reporting/consolidate.py` resolving a partition's
+    committed generation) use this helper: the handle cannot write, cannot
+    create WAL side files, and returns `None`-safe failures to callers that
+    treat an unreadable ledger as "no committed generation" rather than
+    guessing from directory names.
+    """
+    conn = sqlite3.connect(
+        f"file:{Path(db_path)}?mode=ro",
+        uri=True,
+        timeout=max(1.0, busy_timeout_ms / 1000.0),
+        isolation_level=None,
+        check_same_thread=False,
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)};")
+    except sqlite3.DatabaseError:
+        conn.close()
+        raise
+    return conn
+
+
 def init_database(db_path: str | Path) -> None:
     """Initialize SQLite schema idempotently."""
     conn = get_db_connection(db_path)

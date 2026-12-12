@@ -2,8 +2,11 @@
 
 Reads multiple finalized (or halted) `<run-dir>/` dossiers using only stdlib +
 layer-safe dossier artifacts (`run.json`, `report/findings.json`,
-`skill-review/portable.json`, `report/lessons.md`) without importing `sqlite3`
-or altering source skill payloads. Produces:
+`skill-review/portable.json`, `report/lessons.md`), altering no source skill
+payload. The ONE ledger read per partition is its committed
+``report_generation_id`` (`A2`): generation directories exist before the
+commit, so the pin must come from the ledger, not from directory names
+(2026-12-12 review P0). Produces:
 1. A deduplicated executive security report (`FINAL-SECURITY-ISSUES.md`).
 2. A deduplicated skill-lessons & anomaly summary (`FINAL-LESSONS.md`).
 """
@@ -16,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from auditkit.contracts.errors import InvalidInputError
+from auditkit.ledger.db import get_readonly_connection
 from auditkit.reporting.secret_masker import mask_secrets
 
 _VERDICT_STRENGTH = {"confirmed": 3, "needs_validation": 2, "unverified": 1, "rejected": 0}
@@ -184,32 +188,66 @@ def _safe_load_json(path: Path) -> Any:
     return None
 
 
-def _resolve_partition_file(rdir: Path, rel: str) -> Path:
-    """Authoritative-first partition file resolution (`A2`-aware, sqlite-free).
+def _committed_generation(rdir: Path) -> Optional[int]:
+    """The partition's COMMITTED report generation, read once from its ledger.
 
-    Finalize publishes each generation into ``report/generations/<gen>/``;
-    the legacy fixed path is a best-effort mirror that may trail a crash.
-    Generation markers from finalize are monotonic (``gen-<NNNNNNNN>``), so
-    the highest numeric marker is the committed generation. Falls back to
-    the legacy path for older partitions."""
-    gens_dir = rdir / "report" / "generations"
-    best: Optional[Path] = None
-    best_key: Optional[tuple] = None
+    A2 protocol: finalize stages bytes into ``report/generations/<gen>/``
+    BEFORE the single-transaction commit, so directory names are not commit
+    evidence -- ``runs.report_generation_id`` is (2026-12-12 review P0: the
+    previous highest-directory-number guess read a staged, uncommitted
+    generation and merged its payload as if published). Read-only snapshot
+    of the partition ledger; ``None`` when the ledger is absent/unreadable
+    or the run has no committed generation (pre-A2 partitions keep the
+    legacy fixed-path layout and need no generation pin).
+    """
+    db = rdir / "events.db"
+    if not db.is_file():
+        return None
     try:
-        for d in gens_dir.iterdir():
-            if not d.is_dir():
-                continue
-            name = d.name
-            key = (1, int(name.rsplit("-", 1)[-1])) if name.rsplit("-", 1)[-1].isdigit() else (0, name)
-            if best_key is None or key > best_key:
-                best_key, best = key, d
-    except OSError:
-        best = None
-    if best is not None:
-        cand = best / rel
-        if cand.is_file():
-            return cand
-    return rdir / rel
+        # Connection ownership stays in the ledger package (包间 DAG: only
+        # ledger opens SQLite); this is the merge's single ledger read.
+        conn = get_readonly_connection(db)
+        try:
+            row = conn.execute(
+                "SELECT MAX(report_generation_id) FROM runs"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if row is None or row[0] is None:
+        return None
+    try:
+        gen = int(row[0])
+    except (TypeError, ValueError):
+        return None
+    return gen or None
+
+
+def _partition_payload_base(rdir: Path, generation: Optional[int]) -> Path:
+    """ONE decision per partition: where its committed payloads live (`A2`-aware).
+
+    ``generation`` is the partition's committed ``runs.report_generation_id``
+    (see ``_committed_generation``). When the matching generation directory
+    exists, EVERY dossier read of this partition is pinned to it: a
+    concurrently staged-but-uncommitted generation can never leak into a
+    merged report, and reads can never mix generations (findings from gen-2,
+    portable from gen-1). A committed generation whose directory lacks a
+    payload surfaces as missing -- never silently substituted by an older
+    copy. Partitions whose committed generation predates the generation-dir
+    layout (pre-`A2` dossiers: ``runs.report_generation_id`` set, no
+    ``report/generations/`` dir) keep the legacy fixed paths, which hold
+    exactly that generation's committed bytes."""
+    if generation is not None:
+        gen_dir = rdir / "report" / "generations" / f"gen-{generation:08d}"
+        if gen_dir.is_dir():
+            return gen_dir
+    return rdir
+
+
+def _resolve_partition_file(base: Path, rel: str) -> Path:
+    """Resolve one payload under the partition's committed payload base."""
+    return base / rel
 
 
 def _finding_dedup_key(f: Dict[str, Any]) -> str:
@@ -307,18 +345,40 @@ def consolidate_runs(
     # A3: validate every partition's REQUIRED inputs before merging. A
     # missing directory, unreadable run.json, or corrupt findings.json must
     # refuse the merge outright -- "could not read data" is never reported as
-    # "checked, found zero". Optional layer-safe inputs (portable.json,
-    # lessons.md) stay tolerant: older partitions legitimately lack them.
+    # "checked, found zero". The committed generation is resolved ONCE per
+    # partition here and every later read is pinned to it (A2 P0 fix).
+    # Optional layer-safe inputs (portable.json, lessons.md) stay tolerant:
+    # older partitions legitimately lack them.
     invalid_partitions: List[Dict[str, Any]] = []
+    partition_base: Dict[str, Path] = {}
     for rdir in paths:
         label = rdir.name or str(rdir)
         problems: List[str] = []
         if _safe_load_json(rdir / "run.json") is None:
             problems.append("run.json missing/unreadable")
-        findings_probe = _safe_load_json(_resolve_partition_file(rdir, "report/findings.json"))
+        gen = _committed_generation(rdir)
+        base = _partition_payload_base(rdir, gen)
+        partition_base[label] = base
+        findings_probe = _safe_load_json(_resolve_partition_file(base, "report/findings.json"))
         if findings_probe is None:
             problems.append("report/findings.json missing/unreadable")
-        elif not isinstance(findings_probe, (list, dict)):
+        elif isinstance(findings_probe, list):
+            # 2026-12-12 review: element structure is part of validity --
+            # ``{}``, ``{"findings": null}`` or ``[null]`` must refuse the
+            # merge, not silently count as a zero-finding partition. A legal
+            # empty array (``[]``) stays a valid zero.
+            bad = sum(1 for f in findings_probe if not isinstance(f, dict))
+            if bad:
+                problems.append(f"report/findings.json has {bad} non-object finding element(s)")
+        elif isinstance(findings_probe, dict):
+            flist = findings_probe.get("findings")
+            if not isinstance(flist, list):
+                problems.append('report/findings.json is an object without a "findings" list')
+            else:
+                bad = sum(1 for f in flist if not isinstance(f, dict))
+                if bad:
+                    problems.append(f"report/findings.json findings has {bad} non-object element(s)")
+        else:
             problems.append("report/findings.json is not a JSON list/object")
         if problems:
             invalid_partitions.append({"partition": label, "problems": problems})
@@ -341,7 +401,8 @@ def consolidate_runs(
         label = rdir.name or str(rdir)
         run_meta = _safe_load_json(rdir / "run.json")
         run_id = str((run_meta or {}).get("run_id") or label)
-        portable = _safe_load_json(_resolve_partition_file(rdir, "skill-review/portable.json"))
+        base = partition_base.get(label, rdir)
+        portable = _safe_load_json(_resolve_partition_file(base, "skill-review/portable.json"))
         sk_metrics = (portable or {}).get("metrics") if isinstance(portable, dict) else {}
         cov = (portable or {}).get("coverage") if isinstance(portable, dict) else {}
         if isinstance(cov, dict) and cov.get("cards_cited_distinct") == 0:
@@ -351,7 +412,7 @@ def consolidate_runs(
         part_lang = str((cfg_doc or {}).get("report_language") or "") if isinstance(cfg_doc, dict) else ""
         if part_lang:
             partition_languages.append(part_lang)
-        raw_findings = _safe_load_json(_resolve_partition_file(rdir, "report/findings.json"))
+        raw_findings = _safe_load_json(_resolve_partition_file(base, "report/findings.json"))
         flist: List[Dict[str, Any]] = []
         if isinstance(raw_findings, list):
             flist = [f for f in raw_findings if isinstance(f, dict)]
@@ -365,6 +426,7 @@ def consolidate_runs(
             "partition": label,
             "run_id": run_id,
             "snapshot_id": str((run_meta or {}).get("snapshot_id") or "-"),
+            "generation": None if base == rdir else base.name,
             "confirmed": c_cnt,
             "needs_validation": nv_cnt,
             "unverified": uv_cnt,
@@ -391,7 +453,7 @@ def consolidate_runs(
                     merged_findings[key] = json.loads(json.dumps(f))
                     merged_findings[key]["_source_partitions"] = parts
 
-        anoms, d_rows = _extract_lesson_bullets(_resolve_partition_file(rdir, "report/lessons.md"))
+        anoms, d_rows = _extract_lesson_bullets(_resolve_partition_file(base, "report/lessons.md"))
         for a in anoms:
             lesson_anomalies.setdefault(a, set()).add(label)
         for tag, col2, col3, col4 in d_rows:

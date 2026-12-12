@@ -864,11 +864,38 @@ class TestV21ReportingContracts(ReportingTestBase):
             self.assertIn(f"| F-00{i} | **P0** |", md_b)
         self.assertLessEqual(len(md_b.encode("utf-8")), budget)
 
+    @staticmethod
+    def _assert_every_finding_accounted(test, md, off, findings):
+        """2026-12-12 review P0 acceptance: byte counts alone can be satisfied
+        by corruption. EVERY finding must end up with a complete body — an
+        inline card or its own ``details/<fid>.md`` attachment — plus a valid
+        index entry (inline summary row or a row in the paged table)."""
+        att = dict(off).get("report/details/findings-table.md", "")
+        for f in findings:
+            fid = str(f.get("finding_id"))
+            has_body = (
+                f"### {fid}" in md
+                or any(p.endswith(f"/{fid}.md") for p, _ in off)
+            )
+            has_index = f"| {fid} |" in md or f"| {fid} |" in att
+            test.assertTrue(
+                has_body,
+                f"{fid} lost its body (no inline card, no own attachment)",
+            )
+            test.assertTrue(
+                has_index,
+                f"{fid} lost its index entry (not in inline table nor paged attachment)",
+            )
+
     def test_main_report_hard_budget_pages_summary_table(self):
         """B3 (2026-12-12 review): the FINAL UTF-8 length — pointers and
         limitations tail included — honours the hard budget; overflow pages
         the summary table to report/details/findings-table.md with a pointer,
-        keeping the first priority rows and the first screen inline."""
+        keeping at least one priority row and the first screen inline. The
+        pre-fix loop reused stale list indices across rebuilds and DELETED
+        card bodies, which made the old byte-only assertion pass on a
+        corrupted document — so this test now also asserts per-finding
+        completeness, not just the byte total."""
         gen = self.make_generator()
         findings = []
         for i in range(1, 13):
@@ -880,21 +907,108 @@ class TestV21ReportingContracts(ReportingTestBase):
         md, off = gen._render_main_report_with_offload(
             findings, sample_coverage_summary(), "gen-9", main_report_max_bytes=tiny
         )
-        self.assertLessEqual(
-            len(md.encode("utf-8")), tiny,
-            "hard budget must bound the FINAL document bytes, not just the card prefix",
-        )
+        self._assert_every_finding_accounted(self, md, off, findings)
+        # With this fixture the minimal honest document (head + first screen,
+        # one table row, pointer, limitations tail) exceeds 2600 bytes, so the
+        # designed overshoot disclosure fires instead of silent violation.
+        self.assertIn("[budget-overshoot]", md)
         paged = [content for path, content in off if path == "report/details/findings-table.md"]
         self.assertTrue(paged, "overflowing table rows must page to the attachment")
         self.assertIn("details/findings-table.md", md)
-        # The inline table keeps a PREFIX of the priority-ordered rows; the
-        # paged tail lands in the attachment in order.
+        # Minimal document keeps exactly ONE row inline; the rest paged in order.
+        self.assertEqual(sum(1 for ln in md.split("\n") if ln.startswith("| F-")), 1)
+        self.assertIn("| F-012 | **P0** |", paged[0])
+
+    def test_main_report_paging_multiround_preserves_every_finding(self):
+        """2026-12-12 review P0: multiple paging rounds each COMPOSE the
+        document from frozen head/table/tail regions. The pre-fix loop
+        assigned back into the same list with stale indices, so every round
+        after the first ate card bodies from a shifted region (on a
+        1000-finding sample, 26 findings vanished entirely — including the
+        top-priority rows). This budget forces 8 rebuild rounds with no
+        overshoot, and every finding must survive with body + index."""
+        gen = self.make_generator()
+        findings = []
+        for i in range(1, 13):
+            f = json.loads(json.dumps(sample_findings()[0]))
+            f["finding_id"] = f"F-{i:03d}"
+            f["title"] = f"Finding number {i} with a fairly long descriptive title"
+            findings.append(f)
+        budget = 3300  # fits after moving 8 rows (4 inline) — no overshoot
+        md, off = gen._render_main_report_with_offload(
+            findings, sample_coverage_summary(), "gen-9", main_report_max_bytes=budget
+        )
+        self.assertLessEqual(len(md.encode("utf-8")), budget)
+        self.assertNotIn("[budget-overshoot]", md)
+        paged = dict(off)["report/details/findings-table.md"]
+        inline_rows = sum(1 for ln in md.split("\n") if ln.startswith("| F-"))
+        att_rows = sum(1 for ln in paged.split("\n") if ln.startswith("| F-"))
+        self.assertEqual(inline_rows + att_rows, 12)
+        # Inline keeps the PRIORITY PREFIX; attachment holds the ordered tail.
         self.assertIn("| F-001 | **P0** |", md)
         self.assertNotIn("| F-012 | **P0** |", md)
-        self.assertIn("| F-012 | **P0** |", paged[0])
-        first_paged = md.count("| F-0")  # inline rows only
-        self.assertEqual(first_paged, 12 - 8)  # attachment holds 8 rows
+        self.assertIn("| F-012 | **P0** |", paged)
+        # First screen and limitations tail survived every rebuild round.
+        self.assertIn("**Coverage Breakdown** (lines): snapshot_total=", md)
+        self.assertIn("## 3. Limitations", md)
+        self._assert_every_finding_accounted(self, md, off, findings)
 
+    def test_first_screen_terminal_gap_list_split_from_trail(self):
+        """SDR21-036 (2026-12-12 review): the first screen presents the REAL
+        terminal gap list (`coverage_holes`) split from the historical
+        accounting trail count, with an explicit empty state — silence would
+        read as 'checked, nothing missing'."""
+        gen = self.make_generator()
+        cov = sample_coverage_summary()
+        cov["coverage_holes"] = [
+            {"task_id": "unit-a", "gap_kind": "unmet_context",
+             "reason": "planned audit ranges lack context_supplied coverage: a.py:1-10"},
+            {"task_id": "task-xyz", "gap_kind": "packet_overflow",
+             "reason": "continuation depth cap reached; remaining ranges stay uncovered"},
+        ]
+        cov["coverage_gaps_total"] = 7
+        md, _ = gen._render_main_report_with_offload(
+            json.loads(json.dumps(sample_findings())), cov, "gen-5", main_report_max_bytes=0
+        )
+        self.assertIn("**Terminal Coverage Gaps**: 2 | accounting-trail entries: 7", md)
+        self.assertIn("`unit-a`", md)
+        self.assertIn("`task-xyz`", md)
+        self.assertIn("COVERAGE.md", md)
+        # Empty state is explicit, never omitted.
+        cov_empty = sample_coverage_summary()
+        cov_empty["coverage_holes"] = []
+        cov_empty["coverage_gaps_total"] = 3
+        md2, _ = gen._render_main_report_with_offload(
+            json.loads(json.dumps(sample_findings())), cov_empty, "gen-6", main_report_max_bytes=0
+        )
+        self.assertIn("**Terminal Coverage Gaps**: 0 | accounting-trail entries: 3", md2)
+        self.assertIn("none disclosed", md2)
+
+
+
+class TestTokenSubtotalDisclosure(unittest.TestCase):
+    """2026-12-12 review: an 'exact' token sum over PARTIAL attempt telemetry
+    is a known SUBTOTAL — availability must downgrade and disclose the basis
+    (2 attempts, 1 with usage must never read as an exact total)."""
+
+    def test_partial_usage_coverage_downgrades_exact_to_subtotal(self):
+        tracker = CostTracker()
+        tracker.set_tokens(120, source="exact")
+        tracker.set_usage_coverage(1, 2)
+        out = tracker.compute_metrics(1000, 3)
+        self.assertEqual(out["token_availability"], "subtotal")
+        self.assertIn("1/2", out["token_basis_reason"])
+        self.assertIn("unmeasured", out["token_basis_reason"])
+
+    def test_full_or_unknown_coverage_stays_exact(self):
+        full = CostTracker()
+        full.set_tokens(120, source="exact")
+        full.set_usage_coverage(2, 2)
+        self.assertEqual(full.compute_metrics(1000, 3)["token_availability"], "exact")
+        unknown = CostTracker()
+        unknown.set_tokens(120, source="exact")
+        self.assertIsNone(unknown.compute_metrics(1000, 3)["token_basis_reason"])
+        self.assertEqual(unknown.compute_metrics(1000, 3)["token_availability"], "exact")
 
 
 class TestRetryQuarantineLossMetrics(unittest.TestCase):

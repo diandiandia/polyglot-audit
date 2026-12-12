@@ -94,7 +94,8 @@ def probe_concurrency_limit(
     Returns a JSON-friendly summary dict: ``ceiling`` is the highest fully
     successful level, ``effective`` the conservative operating level, and
     ``stop_reason`` why escalation stopped (``baseline_failed``,
-    ``limit_hit``, ``latency_saturation``, or ``requested_reached``).
+    ``limit_hit:<kinds>``, ``latency_saturation``, ``local_failure:<kinds>``,
+    or ``requested_reached``).
     """
     if requested_cap < 1:
         raise ValueError("requested_cap must be >= 1")
@@ -148,6 +149,16 @@ def probe_concurrency_limit(
         if limit_kinds:
             ceiling = n // 2 if n > 2 else 1
             stop_reason = f"limit_hit:{'+'.join(sorted(set(limit_kinds)))}"
+            break
+        # 2026-12-12 review: EVERY level's `ok` is checked, not just the
+        # baseline. A level whose calls fail LOCALLY (spawn/IO/format errors)
+        # proves nothing about usable concurrency at that level — treating it
+        # as success let a ladder of "1 ok, 2/4/8 all local-fail" return
+        # ceiling 8. The ceiling stays at the last FULLY SUCCESSFUL level and
+        # the local failure is disclosed.
+        if not level["ok"]:
+            local_kinds = sorted(set(k for k in level["kinds"] if k not in LIMIT_KINDS))
+            stop_reason = "local_failure:" + ("+".join(local_kinds) if local_kinds else "unknown")
             break
         if level["latency_median"] > baseline_latency * latency_ratio:
             ceiling = n // 2 if n > 2 else 1

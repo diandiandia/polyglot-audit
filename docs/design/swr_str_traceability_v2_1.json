@@ -811,11 +811,12 @@
       "layers": [
         "L1"
       ],
-      "clause": "§5.3 两阶段因果序：G1–G4 全部先于发布；单事务提交点（artifacts 清单+代次推进+终态同事务）；发布中途故障读者只解析完整旧代或完整新代；staged 泄漏/门禁失败中止且既有完好代次无损",
+      "clause": "§5.3 两阶段因果序：G1–G4 全部先于发布；单事务提交点（artifacts 清单+代次推进+终态同事务）；发布中途故障读者只解析完整旧代或完整新代；staged 泄漏/门禁失败中止且既有完好代次无损；合并分区按账本已提交代次钉定读取（暂存代次不泄漏、不逐文件回退混代）；发现总表多轮分页重建后每条发现保留完整正文或有效附件指针（2026-12-12 外审 P0×2）",
       "evidence": [
         "tests/e2e/test_pipeline_closure.py",
         "tests/reporting/test_reporting.py",
-        "tests/reporting/test_atomic_generation_publish.py"
+        "tests/reporting/test_atomic_generation_publish.py",
+        "tests/reporting/test_consolidate_generation_pinning.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2079,7 +2080,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "run --concurrency auto 派发前经 probe_concurrency_limit 阶梯探测：认证/限流/超时为受限信号、格式错误为成功信号、中位延迟超基线×比率判饱和；AIMD initial=floor(ceiling×safety_factor)、maximum=ceiling；探测直调 _execute_once 不递增熔断计数器；probes/concurrency.json mtime-TTL 缓存命中免重探并在回执 concurrency_probe 披露",
+      "clause": "run --concurrency auto 派发前经 probe_concurrency_limit 阶梯探测：认证/限流/超时为受限信号、格式错误为成功信号、中位延迟超基线×比率判饱和；AIMD initial=floor(ceiling×safety_factor)、maximum=ceiling；探测直调 _execute_once 不递增熔断计数器；probes/concurrency.json mtime-TTL 缓存命中免重探并在回执 concurrency_probe 披露；每一档都检查 ok——高档本地失败保留最后成功档并以 local_failure:<kinds> 判停（2026-12-12 外审修订）",
       "evidence": [
         "tests/hosts/test_concurrency_probe.py",
         "tests/hosts/test_probe_isolation.py"
@@ -2112,7 +2113,7 @@
         "L1",
         "L2"
       ],
-      "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费；遇活跃 long 锁经 control/ 收件箱投递 patch-holes 消息且由 driver 消费（CONTROL_KINDS 白名单，2026-12-11 外审修复）",
+      "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键按规范化缺段内容派生幂等（同请求重放零新增；同单元不同缺段为新请求各得任务）；每单元限额只计在途任务、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费；遇活跃 long 锁经 control/ 收件箱投递 patch-holes 消息且由 driver 消费（CONTROL_KINDS 白名单，2026-12-11 外审修复）",
       "evidence": [
         "tests/e2e/test_patch_holes.py",
         "tests/e2e/test_gap_reconciliation_parity.py"
@@ -2174,9 +2175,10 @@
         "L1",
         "L2"
       ],
-      "clause": "COVERAGE.md 渲染覆盖维度语义图例（dimension_legend，标注区间并集口径 union of lines, not sums）与 finalize 终态值 coverage_holes 洞清单（前置于台账明细，超 50 条折叠为计数指针）",
+      "clause": "COVERAGE.md 渲染覆盖维度语义图例（dimension_legend，标注区间并集口径 union of lines, not sums）与 finalize 终态值 coverage_holes 洞清单（前置于台账明细，超 50 条折叠为计数指针）；洞清单合并 unmet_context 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式呈现）",
       "evidence": [
-        "tests/cli/test_v21_fixes_regression.py"
+        "tests/cli/test_v21_fixes_regression.py",
+        "tests/reporting/test_reporting.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

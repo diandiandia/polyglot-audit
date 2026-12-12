@@ -234,7 +234,11 @@ class TestSWR020(unittest.TestCase):
 
         self.app.finalize(self.run_id, self.run_dir, findings=[])
         cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
-        self.assertIn("**Token Metering Status**: exact", cost_md)
+        # 2026-12-12 review: this fixture records usage for 2 of its attempts
+        # (one estimated) — the sum is a known SUBTOTAL over measured
+        # attempts, never an exact total.
+        self.assertIn("**Token Metering Status**: subtotal", cost_md)
+        self.assertIn("attempts with usage telemetry", cost_md)
 
     # --------------------------------------------------------- 缺失率如实
     def test_missing_usage_rate_is_recomputable_and_not_zero_filled(self):

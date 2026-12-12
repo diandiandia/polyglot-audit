@@ -880,7 +880,11 @@ class TestFinalizeClosure(PipelineClosureBase):
 
         cost_md = (self.run_dir / "report" / "COST.md").read_text(encoding="utf-8")
         # SR-020 / DSR-067: token status reflects the persisted usage records.
-        self.assertIn("exact", cost_md)
+        # 2026-12-12 review: the retried task's failed first attempt carries no
+        # usage record, so the sum over measured attempts is a known SUBTOTAL
+        # — never an exact total (1/3 attempts measured in this fixture).
+        self.assertIn("subtotal", cost_md)
+        self.assertIn("attempts with usage telemetry", cost_md)
         self.assertNotIn("no usage records were persisted", cost_md)
         # Retry counter derived from the attempts table (one requeued task).
         self.assertIn("Retries**: 1", cost_md)

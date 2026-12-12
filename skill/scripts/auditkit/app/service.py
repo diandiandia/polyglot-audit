@@ -476,6 +476,37 @@ class AuditService:
         return holes
 
     @staticmethod
+    def _unmet_context_hole_payloads(
+        missing_ranges_by_unit: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Render the interval-diff set as hole payloads (single-predicate source).
+
+        The gap-EVENT list (`_coverage_hole_payloads`) is blind to a structural
+        kind of hole: planned audit ranges whose ``context_supplied`` intervals
+        never landed. Those surface only as the computed interval diff — so the
+        terminal gap list (finalize receipt, COVERAGE.md, REPORT.md first
+        screen) must merge both sources (2026-12-12 review; SDR21-035/SWR21-010
+        same predicate everywhere).
+        """
+        entries: List[Dict[str, Any]] = []
+        for uid in sorted(missing_ranges_by_unit):
+            ranges = missing_ranges_by_unit[uid]
+            span = ", ".join(
+                f"{r.get('path', '?')}:{r.get('line_start', '?')}-{r.get('line_end', '?')}"
+                for r in ranges[:6]
+            )
+            more = f" (+{len(ranges) - 6} more)" if len(ranges) > 6 else ""
+            entries.append({
+                "gap_kind": "unmet_context",
+                "task_id": uid,
+                "unit_id": uid,
+                "dimension": "context_supplied",
+                "reason": f"planned audit ranges lack context_supplied coverage: {span}{more}",
+                "missing_ranges": ranges,
+            })
+        return entries
+
+    @staticmethod
     def _normalize_task_spec_v21(spec: Dict[str, Any]) -> Dict[str, Any]:
         """Project legacy or V2.1 specs onto `task_spec.schema.json` cleanly."""
         out = dict(spec)
@@ -4900,7 +4931,11 @@ class AuditService:
         them by the frozen manifest line widths (same char budget as
         claim-time continuations) and enqueues idempotent ``patch:...`` hunt
         tasks scoped to exactly those ranges, so a remediation pass costs
-        holes-only work instead of a full re-run.
+        holes-only work instead of a full re-run. Idempotency is
+        CONTENT-derived (``patch:<uid>:b<digest12>`` over the normalized
+        batch ranges): replaying the same request enqueues nothing, while a
+        unit that later misses a DIFFERENT range gets a new task (the
+        previous ordinal keys collided with the completed first batch).
         """
         plan_dict = self._load_plan(run_path)
         dispatch_units = [
@@ -4934,9 +4969,16 @@ class AuditService:
         ).fetchone()["cnt"]
         existing_keys: set[str] = set()
         # Per-PARENT-UNIT quota accounting (B1): `max_continuation_per_unit`
-        # caps one unit's patch tasks, so existing keys are bucketed by the
-        # parent uid parsed from `patch:<uid>:<idx>` -- the previous whole-run
-        # count made unit B pay for unit A's already-queued tasks.
+        # caps one unit's patch tasks, so keys are bucketed by the parent uid
+        # parsed from `patch:<uid>:<suffix>` -- the previous whole-run count
+        # made unit B pay for unit A's already-queued tasks. The suffix is
+        # CONTENT-derived (2026-12-12 review: an ordinal key made a unit's
+        # second, different missing-set request collide with its completed
+        # first batch and enqueue nothing); legacy ordinal suffixes from
+        # earlier runs bucket the same way. The CAP counts OUTSTANDING tasks
+        # only: its purpose is bounding one unit's concurrent fission, not
+        # freezing the unit after its first completed remediation batch
+        # (dedup of repeated requests is the content key's job).
         existing_by_uid: Dict[str, int] = {}
         for r in conn.execute(
             "SELECT task_key FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
@@ -4944,8 +4986,13 @@ class AuditService:
         ).fetchall():
             key = str(r["task_key"])
             existing_keys.add(key)
-            uid_part, _, idx_part = key[len("patch:") :].rpartition(":")
-            if idx_part.isdigit():
+        for r in conn.execute(
+            "SELECT task_key FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%' "
+            "AND state NOT IN ('done', 'quarantined')",
+            (run_id,),
+        ).fetchall():
+            uid_part, _, _suffix = str(r["task_key"])[len("patch:") :].rpartition(":")
+            if uid_part:
                 existing_by_uid[uid_part] = existing_by_uid.get(uid_part, 0) + 1
 
         def _est(rng: Dict[str, Any]) -> int:
@@ -4983,22 +5030,44 @@ class AuditService:
                 batches.append(current)
             units_patched += 1
             ranges_covered += len(missing)
+
+            def _batch_key(batch: List[Dict[str, Any]]) -> str:
+                """Content-derived idempotency key (2026-12-12 review).
+
+                The ordinal key `patch:<uid>:<idx>` made a unit's SECOND,
+                different missing-set request collide with its completed first
+                batch (key `patch:<uid>:1` existed -> nothing enqueued -> the
+                new hole was unreachable forever). Identifying a request by
+                the normalized missing ranges makes the SAME request
+                idempotent and a DIFFERENT request a new task."""
+                canonical = json.dumps(
+                    [
+                        {
+                            "path": str(r.get("path") or ""),
+                            "line_start": int(r.get("line_start", 0)),
+                            "line_end": int(r.get("line_end", 0)),
+                        }
+                        for r in batch
+                    ],
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+                return f"patch:{uid}:b{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]}"
+
+            batch_keys = [_batch_key(batch) for batch in batches]
             if max_per_unit is not None:
-                # Dedup-aware per-unit quota: batch indices whose task_key is
+                # Dedup-aware per-unit quota: batches whose content key is
                 # already queued do not consume fresh quota; only genuinely
                 # NEW batches count against this unit's cap.
-                new_batch_keys = [
-                    f"patch:{uid}:{idx}" for idx in range(1, len(batches) + 1)
-                    if f"patch:{uid}:{idx}" not in existing_keys
-                ]
+                new_batch_keys = [k for k in batch_keys if k not in existing_keys]
                 already = existing_by_uid.get(uid, 0)
                 if already + len(new_batch_keys) > max_per_unit:
                     skipped_budget += len(batches)
                     continue
             base_spec_unit = dict(pu)
-            for idx, batch in enumerate(batches, start=1):
+            for idx, (batch, task_key) in enumerate(zip(batches, batch_keys), start=1):
                 patch_unit = dict(base_spec_unit)
-                patch_unit["unit_id"] = f"{uid}-patch{idx}"
+                patch_unit["unit_id"] = f"{uid}-patch{idx}-{task_key.rsplit(':', 1)[1][1:8]}"
                 patch_unit["ranges"] = batch
                 patch_unit["batch_kind"] = "continuation"
                 patch_unit["parent_unit_id"] = uid
@@ -5011,11 +5080,10 @@ class AuditService:
                 try:
                     spec = self._validated_task_spec(spec)
                 except Exception as exc:
-                    enqueue_failed.append({"task_key": f"patch:{uid}:{idx}", "reason": str(exc)[:200]})
+                    enqueue_failed.append({"task_key": task_key, "reason": str(exc)[:200]})
                     continue
-                task_key = f"patch:{uid}:{idx}"
                 if task_key in existing_keys:
-                    continue  # idempotent re-pass: queued patch tasks already exist
+                    continue  # idempotent re-pass: same normalized ranges already queued
                 try:
                     TaskQueue(conn).enqueue(
                         run_id=run_id,
@@ -6917,10 +6985,16 @@ class AuditService:
                 # skip-when-empty guard let a projection-loss failure finalize
                 # as complete with zero holes). Shares the single predicate
                 # with `_enqueue_patch_hole_tasks` so both sites can never
-                # disagree again.
-                unmet_context_units: List[str] = sorted(
+                # disagree again. The RANGES are kept (not just unit ids) so
+                # the terminal gap list in the finalize receipt, COVERAGE.md
+                # and the REPORT.md first screen all carry the same diff
+                # (2026-12-12 review: the event-derived hole list was blind to
+                # this kind -- patch-holes saw 3 missing ranges while every
+                # terminal gap surface showed an empty list).
+                missing_ranges_by_unit: Dict[str, List[Dict[str, Any]]] = (
                     self._plan_unit_missing_ranges(plan_dispatch_units, ctx_intervals_by_path)
                 )
+                unmet_context_units: List[str] = sorted(missing_ranges_by_unit)
                 overflow_records = [
                     e["payload"]
                     for e in events
@@ -7205,7 +7279,15 @@ class AuditService:
                 ]
                 # sf-007: COVERAGE.md leads with real holes, not the full
                 # bookkeeping trail (which stays in the finalize value).
-                coverage_summary["coverage_holes"] = self._coverage_hole_payloads(accounting_events)
+                # The interval-diff kind (`unmet_context`) merges here too --
+                # the event list alone was blind to it (2026-12-12 review).
+                coverage_summary["coverage_holes"] = (
+                    self._coverage_hole_payloads(accounting_events)
+                    + self._unmet_context_hole_payloads(missing_ranges_by_unit)
+                )
+                # SDR21-036 first screen: the terminal gap list is split from
+                # the historical accounting trail, both counts shown.
+                coverage_summary["coverage_gaps_total"] = len(accounting_events)
 
                 # SR-014 / DSR-070: assemble the real run statistics and hand them to
                 # the report generator as self-review inputs. Every input below is
@@ -7542,7 +7624,10 @@ class AuditService:
                     # quarantined/lost work); coverage_gaps stays the full
                     # append-only accounting trail incl. bookkeeping noise.
                     # Same predicate as the COVERAGE.md input (F12 single source).
-                    "coverage_holes": self._coverage_hole_payloads(accounting_events),
+                    "coverage_holes": (
+                        self._coverage_hole_payloads(accounting_events)
+                        + self._unmet_context_hole_payloads(missing_ranges_by_unit)
+                    ),
                     "budget_retained": [e["payload"] for e in budget_retained_events],
                 }
 
