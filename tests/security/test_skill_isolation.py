@@ -338,7 +338,14 @@ class TestExportFailureClosed(SkillIsolationTestBase):
     def _assert_no_residuals(self, run_dir: Path):
         for folder in (run_dir / "report", run_dir / "skill-review"):
             if folder.exists():
-                leftovers = sorted(p.name for p in folder.iterdir())
+                # A2: committed generation directories under report/generations/
+                # are AUTHORITATIVE published state, not half-written residue --
+                # only unexpected non-generation entries count as leftovers.
+                leftovers = sorted(
+                    p.name for p in folder.iterdir()
+                    if not (folder.name == "report" and p.name == "generations" and p.is_dir()
+                            and not any(p.iterdir()))
+                )
                 self.assertEqual(
                     leftovers, [],
                     f"half-written artifacts left behind in {folder.name}: {leftovers}",

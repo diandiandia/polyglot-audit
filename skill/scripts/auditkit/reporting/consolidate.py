@@ -335,6 +335,7 @@ def consolidate_runs(
     diagnostic_rows: List[Dict[str, str]] = []
     seen_diag_keys: set[Tuple[str, str]] = set()
     zero_cited_runs: List[str] = []
+    partition_languages: List[str] = []
 
     for rdir in paths:
         label = rdir.name or str(rdir)
@@ -346,6 +347,10 @@ def consolidate_runs(
         if isinstance(cov, dict) and cov.get("cards_cited_distinct") == 0:
             zero_cited_runs.append(label)
 
+        cfg_doc = _safe_load_json(rdir / "config.json")
+        part_lang = str((cfg_doc or {}).get("report_language") or "") if isinstance(cfg_doc, dict) else ""
+        if part_lang:
+            partition_languages.append(part_lang)
         raw_findings = _safe_load_json(_resolve_partition_file(rdir, "report/findings.json"))
         flist: List[Dict[str, Any]] = []
         if isinstance(raw_findings, list):
@@ -365,6 +370,7 @@ def consolidate_runs(
             "unverified": uv_cnt,
             "context_coverage_ratio": (cov or {}).get("context_coverage_ratio"),
             "token_total": (sk_metrics or {}).get("token_total"),
+            "report_language": part_lang or None,
         })
 
         for f in flist:
@@ -403,6 +409,12 @@ def consolidate_runs(
     all_findings = list(merged_findings.values())
     confirmed, needs_val, unverified = partition_and_sort_findings(all_findings)
 
+    # Mixed-language selection rule (2026-12-12 review B3): the merged report
+    # is Chinese only when EVERY language-declaring partition is zh; any en
+    # partition (or unknown) renders the neutral English template. The title
+    # line stays bilingual so either audience can identify the document.
+    is_zh = bool(partition_languages) and all(lang == "zh" for lang in partition_languages)
+
     # --- Build FINAL-SECURITY-ISSUES.md ---
     sec_lines: List[str] = [
         "# 最终信息安全问题汇总报告 (Consolidated Security Issues)",
@@ -416,7 +428,7 @@ def consolidate_runs(
             confirmed,
             needs_val,
             unverified,
-            is_zh=True,
+            is_zh=is_zh,
             show_partition_col=True,
         )
     )

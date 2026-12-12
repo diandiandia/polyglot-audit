@@ -43,6 +43,7 @@ SCHEMA_KEY_DOC_MANIFEST = {
         "host_adapter": ["SYSTEM_DESIGN_V2_1.md"],
         "context_window_tokens": ["SYSTEM_DESIGN_V2_1.md", "SOFTWARE_DESIGN_V2_1.md"],
         "packet_max_chars": ["SYSTEM_DESIGN_V2_1.md", "SOFTWARE_DESIGN_V2_1.md"],
+        "concurrency_probe_max": ["SYSTEM_DESIGN_V2_1.md", "SOFTWARE_DESIGN_V2_1.md"],
         "packet_continuation_budget_chars": ["SYSTEM_DESIGN_V2_1.md", "SOFTWARE_DESIGN_V2_1.md"],
         "packet_continuation_max_depth": ["SYSTEM_DESIGN_V2_1.md"],
         "continuation_cost_multiplier": ["SYSTEM_DESIGN_V2_1.md"],

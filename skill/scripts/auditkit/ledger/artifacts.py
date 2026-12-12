@@ -77,7 +77,7 @@ class ArtifactManager:
 
         sha256_hex = hashlib.sha256(content_bytes).hexdigest()
         size_bytes = len(content_bytes)
-        gen_int = int(report_generation_id if generation is None or str(generation).isdigit() else report_generation_id)
+        gen_int = int(report_generation_id)
         gen_str = str(generation if generation is not None else gen_int)
 
         try:

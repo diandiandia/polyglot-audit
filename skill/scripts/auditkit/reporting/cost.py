@@ -311,7 +311,12 @@ class CostTracker:
         executed = out.get("total_executed")
         stage_executed = out.get("stage_tasks_executed") or {}
         hunt_exec = stage_executed.get("hunt", 0)
-        hunt_share = round(hunt_exec / executed, 4) if executed else None
+        # B4 (2026-12-12 review): the denominator EXCLUDES the synthesized
+        # report stage — it is finalize's own rendering work, not dispatched
+        # audit work, and inflating the denominator understated hunt share.
+        report_exec = stage_executed.get("report", 0)
+        audit_executed = executed - report_exec if executed else executed
+        hunt_share = round(hunt_exec / audit_executed, 4) if audit_executed else None
 
         verify_exec = stage_executed.get("verify", 0)
         cand = self.candidate_count
@@ -329,12 +334,20 @@ class CostTracker:
         )
 
         if self.usage_covered is not None and self.usage_total:
+            # B4: this ratio measures TELEMETRY coverage over ATTEMPTS — it
+            # never claims total consumption is fully known; the denominator
+            # unit is disclosed in the reason so 0/2 cannot read as "checked,
+            # nothing consumed".
             usage_ratio = round(self.usage_covered / self.usage_total, 4)
+            usage_reason = f"denominator: {self.usage_total} attempts"
         else:
             usage_ratio = None
+            usage_reason = "usage telemetry coverage not recorded"
 
         def _m(value, status, reason=None):
-            return {"value": value, "status": status, **({"reason": reason} if reason else {})}
+            # B4: reason is ALWAYS present (null when the value is computed) —
+            # a known-zero must never be indistinguishable from unmeasured.
+            return {"value": value, "status": status, "reason": reason}
 
         redo_tasks = loss.get("redo_tasks")
         loss_exec = loss.get("executed_tasks")
@@ -363,7 +376,7 @@ class CostTracker:
                 else _m(None, "unknown", "no executed tasks")
             ),
             "usage_task_coverage_ratio": (
-                _m(usage_ratio, "computed") if usage_ratio is not None
+                _m(usage_ratio, "computed", usage_reason) if usage_ratio is not None
                 else _m(None, "unknown", "usage coverage not supplied by the ledger wiring")
             ),
             "protocol_overhead_ratio": (

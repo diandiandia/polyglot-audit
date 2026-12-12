@@ -380,6 +380,7 @@ class RunConfig(TypedDict, total=False):
     host_adapter: Literal["claude", "codex", "in_session", "session"]
     context_window_tokens: int
     packet_max_chars: int
+    concurrency_probe_max: int
     framework_packs: List[str]
     scope: RunScope
     budgets: Dict[str, Any]

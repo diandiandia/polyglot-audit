@@ -112,9 +112,15 @@ def probe_concurrency_limit(
                 outcomes = [f.result() for f in results]
             latencies = [o["latency"] for o in outcomes]
             kinds = [o["kind"] for o in outcomes]
+            # A LOCAL failure (spawn/IO error, format problem) never proves
+            # usable concurrency: it neither demonstrates the host answered
+            # nor bounds it, so the level is not-ok and the ladder stops
+            # honestly (baseline local failure => ceiling 0 => caller clamps
+            # to 1 with `baseline_failed` disclosed).
+            unproven = LIMIT_KINDS + (FAIL_ERROR,)
             return {
                 "n": n,
-                "ok": not any(k in LIMIT_KINDS for k in kinds),
+                "ok": not any(k in unproven for k in kinds),
                 "kinds": kinds,
                 "latency_median": statistics.median(latencies) if latencies else 0.0,
             }

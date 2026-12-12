@@ -99,6 +99,17 @@ class ClaudeDriverAdapter:
         resume_session_id: Optional[str] = None,
         task_cwd: Optional[str] = None,
     ) -> None:
+        self._init_kwargs = dict(
+            claude_binary=claude_binary, timeout_seconds=timeout_seconds,
+            max_consecutive_failures=max_consecutive_failures, max_retries=max_retries,
+            backoff_base=backoff_base, backoff_max=backoff_max,
+            rate_backoff_base=rate_backoff_base, rate_backoff_max=rate_backoff_max,
+            output_format=output_format, permission_mode=permission_mode,
+            setting_sources=setting_sources, tools=tools, add_dir=add_dir,
+            model=model, effort=effort, max_budget_usd=max_budget_usd,
+            json_schema=json_schema, resume_session_id=resume_session_id,
+            task_cwd=task_cwd,
+        )
         self.claude_binary = claude_binary
         self.timeout_seconds = timeout_seconds
         self.max_consecutive_failures = max_consecutive_failures
@@ -158,6 +169,15 @@ class ClaudeDriverAdapter:
 
 
 
+
+    def fork_for_probe(self):
+        """Fresh isolated clone for concurrency probing (SWR21-026 / sf-010).
+
+        The probe must never mutate the production breaker's counters, so it
+        runs against an identical throwaway instance built from the same
+        read-only constructor parameters."""
+        return type(self)(**dict(getattr(self, "_init_kwargs", {})))
+
     def execute_worker(
         self,
         prompt: str,
@@ -176,23 +196,46 @@ class ClaudeDriverAdapter:
         attempt = 0
         while True:
             try:
-                return self._execute_once(
+                result = self._execute_once(
                     prompt,
                     attempt_id,
                     timeout or self.timeout_seconds,
                     json_schema=json_schema,
                     resume_id=resume_id,
                 )
-            except (TerminationUncertainError, HostAuthError, CircuitOpenError):
+                # Breaker counters count LOGICAL tasks, not attempts
+                # (SDR21-013 / 2026-12-12 review B2): a timeout retried once
+                # and succeeded is zero; a timeout retried once and failed
+                # again is ONE. Per-attempt counting made every retry
+                # double-charge the breaker.
+                self.consecutive_failures = 0
+                self.consecutive_timeouts = 0
+                return result
+            except (TerminationUncertainError, HostAuthError, CircuitOpenError) as exc:
+                if not isinstance(exc, CircuitOpenError):
+                    self.consecutive_failures += 1
                 raise
             except HostFailureError as exc:
-                if not exc.retryable or attempt >= self.max_retries:
+                terminal = (
+                    (not exc.retryable)
+                    or attempt >= self.max_retries
+                    or (getattr(exc, "category", None) == CATEGORY_TIMEOUT and attempt >= 1)
+                )
+                if terminal:
+                    if getattr(exc, "category", None) == CATEGORY_TIMEOUT:
+                        self.consecutive_timeouts += 1
+                        if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                            raise CircuitOpenError(
+                                f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Claude task timeouts; "
+                                "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                                "(or set packet_max_chars/context_window_tokens so packets fit)"
+                            )
+                    else:
+                        self.consecutive_failures += 1
                     raise
                 # A timeout is retried at most once: the same oversized packet
                 # against the same clamp rarely succeeds on repeat, and each
                 # futile retry burns the full time budget again (sf-003).
-                if getattr(exc, "category", None) == CATEGORY_TIMEOUT and attempt >= 1:
-                    raise
                 attempt += 1
                 delay = backoff_delay_for_failure(
                     attempt,
@@ -238,7 +281,6 @@ class ClaudeDriverAdapter:
             ret_code = proc.returncode
 
             if ret_code != 0:
-                self.consecutive_failures += 1
                 category, retryable = classify_exit_failure(stderr, ret_code, stdout=stdout)
                 if category == CATEGORY_AUTH_ERROR:
                     raise HostAuthError(
@@ -257,9 +299,6 @@ class ClaudeDriverAdapter:
                     )
                 exc.category = category
                 raise exc
-
-            self.consecutive_failures = 0
-            self.consecutive_timeouts = 0
 
             envelope_usage_block = None
             work_text = stdout.strip()
@@ -296,7 +335,6 @@ class ClaudeDriverAdapter:
             return parsed, usage
 
         except subprocess.TimeoutExpired:
-            self.consecutive_timeouts += 1
             # Kill before any breaker raise: the breaker path must not leak the
             # timed-out worker process group (DA-05 / IFC-04, sf-009 audit F7).
             confirmed = self._kill_process_group(proc) if proc else False

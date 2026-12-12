@@ -181,7 +181,9 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
     def test_timeout_breaker_message_advises_task_timeout(self):
         binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
         adapter = self.make_claude(binary, timeout_seconds=1, max_retries=1)
-        adapter.max_consecutive_timeouts = 2
+        # B2 logical-task counting: the breaker threshold counts TASKS, so a
+        # threshold of 1 trips on the first timeout-retried-and-failed task.
+        adapter.max_consecutive_timeouts = 1
         with self.assertRaises(CircuitOpenError) as ctx:
             adapter.execute_worker("prompt")
         self.assertIn("task timeouts", str(ctx.exception))
@@ -195,8 +197,10 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
                 adapter.execute_worker("prompt")
         # attempt 0 + one timeout retry; the remaining retry budget is not burned
         # re-running the same oversized packet against the same clamp.
+        # B2 logical-task counting: one retried-and-failed task = ONE timeout
+        # (was per-attempt 2, SDR21-013).
         self.assertEqual(wrapped.call_count, 2)
-        self.assertEqual(adapter.consecutive_timeouts, 2)
+        self.assertEqual(adapter.consecutive_timeouts, 1)
 
     def test_derive_task_timeout_scales_with_packet_budget(self):
         from auditkit.app.service import AuditService
@@ -461,7 +465,9 @@ class TestCircuitBreaker(unittest.TestCase, RetryTestMixin):
         adapter = self.make_claude(binary, max_retries=1, backoff_base=0.0)
         with self.assertRaises(HostFailureError):
             adapter.execute_worker("prompt")
-        self.assertEqual(adapter.consecutive_failures, 2)
+        # B2 logical-task counting: a rate-limited task that exhausted its
+        # retry budget counts ONE failure (was per-attempt 2).
+        self.assertEqual(adapter.consecutive_failures, 1)
         adapter.execute_worker("prompt", attempt_id="t2")  # succeeds, resets counter
         self.assertEqual(adapter.consecutive_failures, 0)
 

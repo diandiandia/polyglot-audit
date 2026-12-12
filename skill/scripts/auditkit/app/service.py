@@ -5302,7 +5302,13 @@ class AuditService:
                         probe_cap = max(1, int(cap_raw))
                     except (TypeError, ValueError):
                         probe_cap = 8
-                    concurrency_probe_summary = probe_fn(driver_adapter, requested_cap=probe_cap)
+                    # SWR21-026 / 2026-12-12 review B2: the probe runs against
+                    # an ISOLATED adapter instance -- production breaker
+                    # counters must be untouched by probing.
+                    probe_target = driver_adapter
+                    if execute_fn is None and hasattr(driver_adapter, "fork_for_probe"):
+                        probe_target = driver_adapter.fork_for_probe()
+                    concurrency_probe_summary = probe_fn(probe_target, requested_cap=probe_cap)
                     self._save_concurrency_probe(run_path, concurrency_probe_summary)
                 probe_ceiling = max(1, int(concurrency_probe_summary.get("ceiling") or 1))
                 probe_effective = max(1, int(concurrency_probe_summary.get("effective") or 1))

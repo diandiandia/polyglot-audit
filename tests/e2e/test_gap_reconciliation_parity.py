@@ -124,7 +124,7 @@ class TestProjectionLossNeverFinalizesComplete(PipelineClosureBase):
 class TestPatchCapPerUnit(PipelineClosureBase):
     """B1: per-parent-unit quota, dedup-aware, with explicit enqueue failures."""
 
-    BIG_LINES = 11600  # 2900 blocks x 4 lines, ~90KB => estimated_tokens > 20k => own unit(s)
+    BIG_LINES = 8700  # 2900 blocks x 3 newlines/lines, ~90KB => estimated_tokens > 20k => own unit(s)
 
     def _two_unit_run(self):
         """Prepare a run with two big files whose slices go missing in rounds.
@@ -140,6 +140,7 @@ class TestPatchCapPerUnit(PipelineClosureBase):
         target = self.temp_dir / "target-two-unit"
         _shutil.copytree(FIXTURES_APP, target)
         big = "def _pad(i):\n    return i * 2\n\n" * 2900
+        assert len(big.splitlines()) == self.BIG_LINES
         (target / "big_a.py").write_text(big, encoding="utf-8")
         (target / "big_b.py").write_text(big, encoding="utf-8")
         cfg = self.make_config(

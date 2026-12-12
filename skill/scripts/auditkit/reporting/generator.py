@@ -417,6 +417,20 @@ class ReportGenerator:
         # the gates -- a G3/G4 rejection leaves nothing on disk.
         if extra_payloads:
             payloads.extend(tuple(p) for p in extra_payloads)
+            # B4: layer A payloads staged alongside B1/B2 get the SAME
+            # contract enforcement as the explicit export path — an
+            # auto-published dossier was previously never schema-checked.
+            from auditkit.contracts.schema_validator import SchemaValidator, load_schema
+
+            for p_kind, p_rel, _, p_content in payloads:
+                if p_rel == "candidates/chain-export.json":
+                    doc = json.loads(p_content.decode("utf-8"))
+                    violations = SchemaValidator(load_schema("dossier_export")).validate(doc)
+                    if violations:
+                        raise StorageError(
+                            f"staged layer-A payload {p_rel} violates dossier_export schema: "
+                            f"{'; '.join(str(v) for v in violations[:3])}"
+                        )
 
         b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
         if not b2_clean or portable_b2.get("export_locked") is not True:
@@ -937,7 +951,7 @@ class ReportGenerator:
             t("dashboard_heading"),
             "",
             f"- **{t('run_id')}**: `{self.run_id}` | **{t('snapshot_id')}**: `{self.snapshot_id}`",
-            f"- **{t('status')}**: `{self._state_label()}` | **{t('generation')}**: `{generation_id}`",
+            f"- **{t('status')}**: {self._state_label()} | **{t('generation')}**: `{generation_id}`",
             f"- **{t('fidelity_label')}**: {fid_str}",
             f"- **{t('coverage_label')}** (lines): snapshot_total={snap_total}, plan_scoped_total={plan_total}, context_supplied={ctx_disp}, observed_read={obs_disp}, verified_anchor={ver_disp}",
             f"- **{t('urgency_label')}**: P0={urg_counts['P0']}, P1={urg_counts['P1']}, P2={urg_counts['P2']}, P3={urg_counts['P3']} | **{t('confirmed_findings')}**: {len(confirmed)} | **{t('needs_validation')}**: {len(needs_val)} | **{t('unverified_count')}**: {len(unverified)}",
@@ -1077,13 +1091,31 @@ class ReportGenerator:
             return card, card_off
 
         used_bytes = len("\n".join(lines).encode("utf-8"))
+        # B3 (2026-12-12 review): reserve bytes for what the card-loop
+        # accounting previously ignored — the EXACT limitations tail and the
+        # offload-pointer note+rows. Without the reservation the "budget"
+        # only bounded the prefix; the final hard-cap pass below catches any
+        # residual drift by paging summary-table rows.
+        tail_lines = [
+            t("limitations"),
+            "",
+            t("limitation_static"),
+            t("limitation_env"),
+            t("limitation_secrets"),
+        ]
+        tail_bytes = len("\n".join(["", *tail_lines, ""]).encode("utf-8"))
+        pointer_note_bytes = len(
+            f"> {t('card_moved_note')} `report/details/` (main report budget {main_report_max_bytes} bytes):".encode("utf-8")
+        ) + 192
+        tail_allowance = tail_bytes + pointer_note_bytes
+        effective_budget = max(0, main_report_max_bytes - tail_allowance) if main_report_max_bytes > 0 else 0
         budget_note_emitted = False
         for f in sorted_confirmed:
           try:
             card, card_off = _card(f, inline_body_max_bytes)
             card_bytes = len("\n".join(card).encode("utf-8")) + 1
-            if main_report_max_bytes > 0 and (
-                budget_note_emitted or used_bytes + card_bytes > main_report_max_bytes
+            if effective_budget > 0 and (
+                budget_note_emitted or used_bytes + card_bytes > effective_budget
             ):
                 # Total main-report budget exceeded: the whole card moves to
                 # report/details/<fid>.md; the summary table keeps its row.
@@ -1122,13 +1154,84 @@ class ReportGenerator:
 
         if budget_note_emitted:
             lines.append("")
-        lines.append(t("limitations"))
-        lines.append("")
-        lines.append(t("limitation_static"))
-        lines.append(t("limitation_env"))
-        lines.append(t("limitation_secrets"))
+        lines.extend(tail_lines)
 
-        return "\n".join(lines), offloaded
+        report_text = "\n".join(lines)
+        # B3 hard cap: the FINAL UTF-8 byte length is what the budget bounds.
+        # If accounting drift (or a huge summary table) still pushes the full
+        # document over, the summary table pages to an attachment — first
+        # screen stats and priority rows stay inline, a pointer notes the move.
+        if main_report_max_bytes > 0:
+            report_text, paged = self._page_summary_table_if_over(
+                report_text, main_report_max_bytes, generation_id, t,
+            )
+            offloaded.extend(paged)
+        return report_text, offloaded
+
+    def _page_summary_table_if_over(
+        self,
+        report_text: str,
+        budget: int,
+        generation_id: str,
+        t: Any,
+    ) -> Tuple[str, List[Tuple[str, str]]]:
+        """Page summary-table rows to `report/details/findings-table.md` until
+        the FULL report fits the hard byte budget (SDR21-036, B3). The first
+        screen and at least the top row stay inline; if even the minimal
+        document exceeds the budget the overshoot is disclosed inline rather
+        than silently accepted."""
+        if len(report_text.encode("utf-8")) <= budget:
+            return report_text, []
+        lines = report_text.split("\n")
+        heading_idx = next((i for i, ln in enumerate(lines) if ln.strip() == str(t("findings_summary")).strip()), None)
+        detail_idx = next((i for i, ln in enumerate(lines) if ln.strip() == str(t("detailed_findings")).strip()), None)
+        if heading_idx is None or detail_idx is None or detail_idx <= heading_idx:
+            return report_text, []
+        block = lines[heading_idx + 1:detail_idx]
+        col_header_i = next((i for i, ln in enumerate(block) if ln.startswith("| ")), None)
+        if col_header_i is None:
+            return report_text, []
+        col_header = block[col_header_i]
+        col_sep = block[col_header_i + 1] if col_header_i + 1 < len(block) and block[col_header_i + 1].startswith("|") else "|---|---|---|---|---|---|"
+        rows = [ln for ln in block[col_header_i + 2:] if ln.startswith("|")]
+        if not rows:
+            return report_text, []
+        moved: List[str] = []
+
+        def _rebuild(kept: List[str], moved_rows: List[str]) -> str:
+            new_block = (
+                block[:col_header_i + 2]
+                + kept
+                + ["", f"> {t('table_paged_note')} `details/findings-table.md` ({len(moved_rows)} rows)"]
+            )
+            lines[heading_idx + 1:detail_idx] = new_block
+            return "\n".join(lines)
+
+        paged_text = report_text
+        while len(rows) > 1 and len(paged_text.encode("utf-8")) > budget:
+            moved.insert(0, rows.pop())
+            paged_text = _rebuild(rows, moved)
+        if len(paged_text.encode("utf-8")) > budget:
+            # Budget unattainable even with a single table row: disclose the
+            # overshoot honestly instead of silently violating the cap.
+            over = len(paged_text.encode("utf-8")) - budget
+            paged_text += (
+                f"\n\n> [budget-overshoot] main report exceeds the configured "
+                f"byte budget by {over} bytes even with the summary table paged; "
+                "raise `main_report_max_bytes` or accept the overshoot explicitly."
+            )
+        if not moved:
+            return report_text, []
+        attachment = "\n".join([
+            "# Findings Table (paged from REPORT.md)",
+            f"- **Generation**: `{generation_id}`",
+            f"- **Run ID**: `{self.run_id}`",
+            "",
+            col_header,
+            col_sep,
+            *moved,
+        ])
+        return paged_text, [("report/details/findings-table.md", attachment)]
 
     def _state_label(self) -> str:
         """Render the terminal-state label in the resolved report language.
@@ -1776,13 +1879,15 @@ class ReportGenerator:
                 if not isinstance(v, dict) or "value" not in v:
                     continue
                 entry: Dict[str, Any] = {"value": _num(v.get("value"))}
+                # B4: reason is ALWAYS carried (null when computed) — the
+                # nullable_metric contract requires it so a known-zero is
+                # never indistinguishable from an unmeasured observation.
                 reason = v.get("reason")
-                if isinstance(reason, str) and reason.strip():
-                    entry["reason"] = reason.strip()[:64]
+                entry["reason"] = reason.strip()[:64] if isinstance(reason, str) and reason.strip() else None
                 metrics[str(k)[:64]] = entry
         if not metrics:
             total_exec = cost_metrics.get("total_executed", cost_metrics.get("total_tasks"))
-            metrics["total_tasks_executed"] = {"value": _num(total_exec)}
+            metrics["total_tasks_executed"] = {"value": _num(total_exec), "reason": None}
         return metrics
 
     @staticmethod

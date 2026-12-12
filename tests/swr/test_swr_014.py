@@ -281,8 +281,10 @@ class TestSWR014WriteFailure(unittest.TestCase):
         from auditkit.ledger.db import init_database
         import sqlite3
         init_database(db_path)
-        self.conn = sqlite3.connect(str(db_path))
-        self.conn.row_factory = sqlite3.Row
+        # Production connection semantics (autocommit, synchronous=FULL): the
+        # A2 commit protocol issues explicit BEGIN IMMEDIATE, which collides
+        # with a stray implicit transaction from a default-isolation connect.
+        self.conn = get_db_connection(db_path)
         self.conn.execute(
             """
             INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version,

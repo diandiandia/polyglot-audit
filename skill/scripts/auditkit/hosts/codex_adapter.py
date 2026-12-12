@@ -69,14 +69,6 @@ def _extract_codex_stdout_envelope(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _extract_codex_stdout_usage(text: str) -> Optional[Dict[str, Any]]:
-    """Extract JSONL envelope `usage` block from Codex stdout safely."""
-    env = _extract_codex_stdout_envelope(text)
-    if isinstance(env, dict) and isinstance(env.get("usage"), dict):
-        return env["usage"]
-    return None
-
-
 def _extract_codex_json(text: str) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """Strip markdown fences / JSONL envelopes / outer prose cleanly without mutating semantics."""
     clean = (text or "").strip()
@@ -150,6 +142,16 @@ class CodexDriverAdapter:
         resume_session_id: Optional[str] = None,
         task_cwd: Optional[str] = None,
     ) -> None:
+        self._init_kwargs = dict(
+            codex_binary=codex_binary, timeout_seconds=timeout_seconds,
+            max_consecutive_failures=max_consecutive_failures, max_retries=max_retries,
+            backoff_base=backoff_base, backoff_max=backoff_max,
+            rate_backoff_base=rate_backoff_base, rate_backoff_max=rate_backoff_max,
+            sandbox_mode=sandbox_mode, use_json_events=use_json_events,
+            model=model, config_overrides=list(config_overrides or []),
+            output_schema=output_schema, resume_session_id=resume_session_id,
+            task_cwd=task_cwd,
+        )
         self.codex_binary = codex_binary
         self.timeout_seconds = timeout_seconds
         self.max_consecutive_failures = max_consecutive_failures
@@ -202,6 +204,15 @@ class CodexDriverAdapter:
 
 
 
+
+    def fork_for_probe(self):
+        """Fresh isolated clone for concurrency probing (SWR21-026 / sf-010).
+
+        The probe must never mutate the production breaker's counters, so it
+        runs against an identical throwaway instance built from the same
+        read-only constructor parameters."""
+        return type(self)(**dict(getattr(self, "_init_kwargs", {})))
+
     def execute_worker(
         self,
         prompt: str,
@@ -219,21 +230,43 @@ class CodexDriverAdapter:
         attempt = 0
         while True:
             try:
-                return self._execute_once(
+                result = self._execute_once(
                     prompt,
                     attempt_id,
                     timeout or self.timeout_seconds,
                     output_schema=output_schema,
                     resume_id=resume_id,
                 )
-            except (TerminationUncertainError, HostAuthError, CircuitOpenError):
+                # Breaker counters count LOGICAL tasks, not attempts
+                # (SDR-013 / 2026-12-12 review B2; parity with Claude):
+                # a timeout retried once and succeeded is zero; retried once
+                # and failed again is ONE.
+                self.consecutive_failures = 0
+                self.consecutive_timeouts = 0
+                return result
+            except (TerminationUncertainError, HostAuthError, CircuitOpenError) as exc:
+                if not isinstance(exc, CircuitOpenError):
+                    self.consecutive_failures += 1
                 raise
             except HostFailureError as exc:
-                if not exc.retryable or attempt >= self.max_retries:
+                terminal = (
+                    (not exc.retryable)
+                    or attempt >= self.max_retries
+                    or (getattr(exc, "category", None) == CATEGORY_TIMEOUT and attempt >= 1)
+                )
+                if terminal:
+                    if getattr(exc, "category", None) == CATEGORY_TIMEOUT:
+                        self.consecutive_timeouts += 1
+                        if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                            raise CircuitOpenError(
+                                f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
+                                "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                                "(or set packet_max_chars/context_window_tokens so packets fit)"
+                            )
+                    else:
+                        self.consecutive_failures += 1
                     raise
                 # Timeouts are retried at most once (sf-003, parity with Claude).
-                if getattr(exc, "category", None) == CATEGORY_TIMEOUT and attempt >= 1:
-                    raise
                 attempt += 1
                 delay = backoff_delay_for_failure(
                     attempt,
@@ -289,7 +322,6 @@ class CodexDriverAdapter:
 
             stdout, stderr = proc.communicate(input=prompt + "\n", timeout=effective_timeout)
             if proc.returncode != 0:
-                self.consecutive_failures += 1
                 category, retryable = classify_exit_failure(stderr, proc.returncode, stdout=stdout)
                 if category == CATEGORY_AUTH_ERROR:
                     raise HostAuthError(
@@ -309,15 +341,7 @@ class CodexDriverAdapter:
                 exc.category = category
                 raise exc
 
-            self.consecutive_failures = 0
-            self.consecutive_timeouts = 0
-
             stdout_envelope = _extract_codex_stdout_envelope(stdout)
-            stdout_usage_block = (
-                stdout_envelope.get("usage")
-                if isinstance(stdout_envelope, dict) and isinstance(stdout_envelope.get("usage"), dict)
-                else None
-            )
             raw_output = stdout
             if output_file and os.path.isfile(output_file):
                 try:
@@ -330,22 +354,20 @@ class CodexDriverAdapter:
             parsed, env_usage_block = _extract_codex_json(raw_output)
             raw_envelope = _extract_codex_stdout_envelope(raw_output)
             usage = None
+            # env_usage_block non-None implies a usage-bearing event existed,
+            # so _extract_codex_stdout_envelope found the same envelope: the
+            # bare-usage / bare-envelope fallbacks were unreachable (Q8-5).
             if raw_envelope is not None and env_usage_block is not None:
                 eff_envelope = dict(raw_envelope)
                 eff_envelope["usage"] = env_usage_block
                 usage = build_usage_envelope(eff_envelope, attempt_id, source=type(self).__name__)
-            elif env_usage_block is not None:
-                usage = build_usage_envelope({"usage": env_usage_block}, attempt_id, source=type(self).__name__)
             elif stdout_envelope is not None:
                 usage = build_usage_envelope(stdout_envelope, attempt_id, source=type(self).__name__)
-            elif stdout_usage_block is not None:
-                usage = build_usage_envelope({"usage": stdout_usage_block}, attempt_id, source=type(self).__name__)
             if usage is None:
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage
 
         except subprocess.TimeoutExpired:
-            self.consecutive_timeouts += 1
             # Kill before any breaker raise: no worker process-group leak on the
             # breaker path (DA-05 / IFC-04, sf-009 audit F7; parity with Claude).
             confirmed = self._kill_process_group(proc) if proc else False

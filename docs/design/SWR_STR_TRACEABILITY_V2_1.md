@@ -147,7 +147,7 @@
 | 账本 | `STR21-116` | SWR21-010, SWR21-013 | L1, L2 | salvage_run 从 events 重放重建 budget_dimensions 与 attempts 投影 | test_event_replay | EVIDENCED |
 | 宿主 | `STR21-117` | SWR21-015, SWR21-018 | L1 | driver stripped schema/--add-dir/Codex --json；output_contract 契约合规及 prompt 禁顶层 id | test_v21_fixes_regression | EVIDENCED |
 | 契约 | `STR21-118` | SWR21-001, SWR21-012, SWR21-021 | L1 | session host_adapter/Schema 嵌套块补全；write_validation_log 校验 validation_log 拒多余键 | test_v21_fixes_regression, test_contracts | EVIDENCED |
-| 门禁 | `STR21-119` | SWR21-005 | L1 | GateEngine fail-closed 默认 False、G1 unmet_context_units 与全量 check_architecture_dag | test_contracts, test_v21_fixes_regression, test_v21_registry_and_dag | EVIDENCED |
+| 门禁 | `STR21-119` | SWR21-005 | L1 | GateEngine fail-closed 默认 False、G1 unmet_context_units 与全量 check_architecture_dag；投影丢失零记录判 incomplete（A1 反例） | test_contracts, test_v21_fixes_regression, test_v21_registry_and_dag, test_gap_reconciliation_parity | EVIDENCED |
 | 索引 | `STR21-120` | SWR21-009, SWR21-020 | L1 | plan_run 按 scope 过滤 --snapshot-from 文件并通过 G0；verify_max_hops 透传及软上限降级 | test_v21_fixes_regression | EVIDENCED |
 | 索引 | `STR21-121` | SWR21-009 | L1 | scope 的 `*`/`?` 单段匹配：`src/*.py` 不跨 `/`、`src/**/*.py` 匹配零或多层目录 | test_dotfile_prefix_matching | EVIDENCED |
 | 流水线 | `STR21-122` | SWR21-018 | L1 | cards_cited 按卡索引强制校验：非法卡片 ID 触发 ValidationRejected | test_cards_cited_enforcement | EVIDENCED |
@@ -156,9 +156,9 @@
 | 报告 | `STR21-125` | SWR21-024, SWR21-025 | L1 | SWD §4 全量签名一致与 S6 protocol_overhead_ratio 非源码体积/total_tokens | test_design_doc_consistency, test_s6_slo_gap_metrics | EVIDENCED |
 | 故障恢复 | `STR21-126` | SWR21-012, SWR21-013 | L1, L2 | driver 孤儿回收三路径（run 重启/resume/pause --reclaim），in_session 租约不受影响 | test_crash_injection | EVIDENCED |
 | 故障恢复 | `STR21-127` | SWR21-013 | L1 | salvage 中断滞留 salvaging 后幂等重入重放并保持 salvaged_from_corrupt | test_event_replay | EVIDENCED |
-| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断 | test_concurrency_probe | EVIDENCED |
+| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断、隔离实例探测、本地失败不证明并发 | test_concurrency_probe, test_probe_isolation | EVIDENCED |
 | 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 阻断、普通披露进检查消息 | test_swr_026, test_pipeline_closure | EVIDENCED |
-| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes） | test_patch_holes | EVIDENCED |
+| 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes）；finalize 与补洞共用单一缺口谓词，零记录不得解释为无可审；每单元限额先去重后核算 | test_patch_holes, test_gap_reconciliation_parity | EVIDENCED |
 | 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters | EVIDENCED |
 | 宿主 | `STR21-132` | SWR21-017 | L1 | `--task-timeout` 未指定时按 max(600, min(3600, 120 + packet_max_chars//300)) 推导并在 run 回执 `task_timeout_effective` 披露 | test_adapters | EVIDENCED |
 | 流水线 | `STR21-133` | SWR21-018 | L1 | repair-context 注入信任边界：被拒载荷摘录（≤4000 chars）经 `<untrusted_derived>` 包裹 + 闭合标签转义进续跑包 | test_repair_context | EVIDENCED |

@@ -182,6 +182,7 @@ LABELS: Dict[str, Dict[str, str]] = {
         "card_provenance": "Provenance",
         "card_provenance_none": "not recorded",
         "card_moved_note": "Main report size budget reached; full finding card moved to",
+        "table_paged_note": "Summary table paged to attachment to honour the main-report byte budget:",
     },
     "zh": {
         "report_title": "# 源代码安全审计报告 (Source Code Security Audit Report)",
@@ -302,6 +303,7 @@ LABELS: Dict[str, Dict[str, str]] = {
         "card_provenance": "溯源 (Provenance)",
         "card_provenance_none": "未记录",
         "card_moved_note": "主报告体积预算已用尽，完整发现卡片已外移至",
+        "table_paged_note": "发现总表超出主报告字节预算，完整总表已分页至附件：",
     },
 }
 

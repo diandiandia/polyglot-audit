@@ -1938,7 +1938,8 @@
       "evidence": [
         "tests/contracts/test_contracts.py",
         "tests/cli/test_v21_fixes_regression.py",
-        "tests/contracts/test_v21_registry_and_dag.py"
+        "tests/contracts/test_v21_registry_and_dag.py",
+        "tests/e2e/test_gap_reconciliation_parity.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2080,7 +2081,8 @@
       ],
       "clause": "run --concurrency auto 派发前经 probe_concurrency_limit 阶梯探测：认证/限流/超时为受限信号、格式错误为成功信号、中位延迟超基线×比率判饱和；AIMD initial=floor(ceiling×safety_factor)、maximum=ceiling；探测直调 _execute_once 不递增熔断计数器；probes/concurrency.json mtime-TTL 缓存命中免重探并在回执 concurrency_probe 披露",
       "evidence": [
-        "tests/hosts/test_concurrency_probe.py"
+        "tests/hosts/test_concurrency_probe.py",
+        "tests/hosts/test_probe_isolation.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2112,7 +2114,8 @@
       ],
       "clause": "resume --patch-holes：缺口对账与 finalize unmet 同源、patch: 任务键幂等（重复 pass 零新增）、ready/complete 等非法态 StateError、与 --top-up/--cede-verify 互斥、长锁冲突入控制信箱；run 双分支（driver/session）从 incomplete 激活须存在 pending 任务，补洞任务可被驱动消费；遇活跃 long 锁经 control/ 收件箱投递 patch-holes 消息且由 driver 消费（CONTROL_KINDS 白名单，2026-12-11 外审修复）",
       "evidence": [
-        "tests/e2e/test_patch_holes.py"
+        "tests/e2e/test_patch_holes.py",
+        "tests/e2e/test_gap_reconciliation_parity.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

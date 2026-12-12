@@ -284,7 +284,7 @@ flowchart TB
 
 2. **严格分层提取**：适配器允许剥离传输层代码围栏与前后散文包裹；**严禁做业务语义修复**（缺字段、错误键名一律拒收为可重试格式错误，记录原始被拒载荷到 `tasks/<id>/validation.json`。`submit` / `in-session` 模式下每个 attempt 至多允许 2 轮原会话修复，第 3 次拒收即判该 attempt 可重试失败、释放额度并重排任务；`driver` 模式下每次校验拒收直接按 `max_retries` 计次释放额度并重排新 attempt，可选通过 `--resume <session>` 做适配器续接）。
 3. **双流故障分类与温和熔断**：联合解析 `stderr` ∪ `stdout`（认证失败等不可重试，无明确诊断签名的异常退出默认可重试以防误隔离）；限流采取分钟级退避日程并钳制指数上界。**超时独立计数熔断**（〔实现细化〕2026-12-10，`SDR21-013`/`SWR21-015`）：单任务超时与普通失败分设计数器（超时阈值 = `max(4, 2×连续失败阈值)`），超时任务先按原超时值至多重试 1 次再计次，避免慢宿主被普通失败熔断误伤；熔断错误消息点名 `--task-timeout` / `packet_max_chars` 调节方向。触发连续失败熔断时，**调度器将 Run 安全置为 `paused` 并将触达任务重排回队列，绝不级联批量隔离**。
-4. **并发上限探测（〔实现细化〕2026-12-09，SDR21-055/SWR21-026）**：`run --concurrency auto` 在派发循环启动前用**廉价探测 prompt**（直调适配器 `_execute_once`，不递增熔断计数器）做阶梯并发探测——认证/限流/超时为受限信号，输出格式错误视为宿主已受理（成功）；各级中位延迟超过基线 ×比率判饱和。探测天花板 ×安全系数为 AIMD 初值，天花板为 `ConcurrencyController.maximum`（AIMD 只在已证实的上限内自适应）；结果落 `probes/concurrency.json`（mtime TTL 内的 resume 免重探）并在 run 回执 `concurrency_probe` 披露。探测消耗的调用量为 O(log cap) 级廉价调用，替代以完整 worker 任务撞限流的高代价发现路径。
+4. **并发上限探测（〔实现细化〕2026-12-09，SDR21-055/SWR21-026；2026-12-12 修订）**：`run --concurrency auto` 在派发循环启动前用**廉价探测 prompt** 对**隔离适配器实例**（`fork_for_probe()` 克隆，生产熔断计数器零污染）做阶梯并发探测——认证/限流/超时为受限信号；**本地失败（进程拉起/IO/输出格式）不证明可用并发**：该级判不 ok，基线本地失败直接 `ceiling=0` 并披露 `baseline_failed`（调用方钳 1）；各级中位延迟超过基线 ×比率判饱和。探测天花板 ×安全系数为 AIMD 初值，天花板为 `ConcurrencyController.maximum`（AIMD 只在已证实的上限内自适应）；结果落 `probes/concurrency.json`（mtime TTL 内的 resume 免重探）并在 run 回执 `concurrency_probe` 披露。探测轮数为 O(log cap)，成功跑完整个阶梯的总调用次数为线性（上限 8 时 4 轮 15 次调用量级），替代以完整 worker 任务撞限流的高代价发现路径；`RunConfig.concurrency_probe_max`（1–64，默认 8）为阶梯上限。
 
 #### 五、 标准 API 面与机制契约注册表
 
@@ -301,7 +301,7 @@ flowchart TB
 | `status` | 查询阶段进度、分层覆盖计数、三桶余额与能力未知项 | 纯只读，不取锁 |
 | `pause` | 安全暂停派发并报告在途状态（支持 `--reclaim` 立即失效/释放 `in-session` 在领租约与 driver 死亡遗留的孤儿 `claimed` attempt） | 长锁→投 `control/`；无锁→`short` 锁写 `paused` |
 | `resume` | 核验摘要与工件完整后恢复（支持 `--salvage` 事件重放，含中断滞留 `salvaging` 态的幂等续跑；恢复 `active` 时回收 driver 孤儿 attempt）；`--top-up bucket=N` **可重复传参多桶成对应用**（单短锁内逐对结算，回执逐桶披露 `verify_sync_rule` 耦合公式；〔实现细化〕sf-001），`--cede-verify N` 把桶 2 终局残余显式让渡给桶 3，二者**均不修改 `paused` 等 Run 状态**；`--patch-holes`（〔实现细化〕2026-12-10，SDR21-057/SWR21-028/STR21-130）：对账计划原始单元的 `context_supplied` 并集缺口（与 finalize `unmet` 同源计算），为每个缺段按冻结行宽贪婪打包入队**定向续查任务**（`patch:` 前缀 task_key 幂等、走桶 1），并为 `incomplete` 终态补上唯一合法消费路径——`incomplete → active` 仅允许经 `run`（含 patch-holes 后续跑），禁止裸 `resume` 激活 | 恢复路径取 `short` 锁、遇长锁非阻塞拒启；`--top-up`/`--cede-verify`/`--patch-holes` 遇长锁走控制请求（`control/`） |
-| `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁原子多代发布（先文件后 DB） |
+| `finalize` | 收敛评 `G1～G4`、按层 B1/B2 渲染产物、落终态；`--adjudicate` 补充 `E1` 外部事实复核 | `short` 锁单事务提交点发布（`A2`：完整清单+代次推进+终态同事务，先暂存代次目录后镜像遗留路径） |
 | `report` | 读取最近完整代次报告与摘要（`--export sarif\|csv\|portable\|chains`，支持 `--merge-runs` 跨多分区目录合并产出 `FINAL-SECURITY-ISSUES.md` 与 `FINAL-LESSONS.md`） | 对卷宗只读，不取锁；**仅显式 `--out-dir` 时**写出 `FINAL-*` 两个文件，且 `--out-dir` 落在任一参与 run 的 `snapshot/` 或审计 `target` 内（含相等）一律 `InvalidInputError` 拒绝（2026-12-05 P3 修订：不再表述为无条件"纯只读"） |
 | `mcp` | 为 `in-session` 暴露固定四工具（`next`/`submit`/`status`/`read_artifact`）标准 JSON-RPC 服务 | 传输薄封装；`read_artifact` 严格按 `artifact_id` 查 `artifacts` 表读取已发布工件，**严禁按任意相对路径读取未发布文件或 `events.db`** |
 

@@ -436,6 +436,13 @@ class SelfReviewCollector:
         )
         total_cand_or_find = len(findings_list)
 
+        def _norm_metric(v: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            """Caller-supplied six-ten dicts always gain a reason key (B4)."""
+            d = dict(v or {})
+            if "reason" not in d:
+                d["reason"] = None
+            return d
+
         slos: Dict[str, Dict[str, Any]] = {
             "context_coverage_ratio": _ratio(
                 ctx_lines, inv_lines, "context_supplied or inventoried lines unavailable"
@@ -448,19 +455,19 @@ class SelfReviewCollector:
                 total_cand_or_find if findings_list else None,
                 "no findings recorded to compute verification ratio",
             ),
-            "hunt_share_of_executed": dict(
+            "hunt_share_of_executed": _norm_metric(
                 six_ten.get("hunt_share_of_executed")
                 or {"value": None, "status": "unknown", "reason": "executed counts unavailable"}
             ),
-            "verify_tasks_per_candidate": dict(
+            "verify_tasks_per_candidate": _norm_metric(
                 six_ten.get("verify_tasks_per_candidate")
                 or {"value": None, "status": "unknown", "reason": "candidate or verify counts unavailable"}
             ),
-            "invalid_task_ratio": dict(
+            "invalid_task_ratio": _norm_metric(
                 six_ten.get("invalid_task_ratio")
                 or {"value": None, "status": "unknown", "reason": "executed counts unavailable"}
             ),
-            "usage_task_coverage_ratio": dict(
+            "usage_task_coverage_ratio": _norm_metric(
                 six_ten.get("usage_task_coverage_ratio")
                 or {"value": None, "status": "unknown", "reason": "usage_missing: host telemetry not recorded"}
             ),
@@ -666,7 +673,11 @@ class SelfReviewCollector:
             },
             "metrics": {
                 k: (
-                    {"value": v.get("value"), **({"reason": str(v["reason"])} if v.get("reason") else {})}
+                    # B4: a nullable metric ALWAYS carries its reason — the
+                    # reason documents WHY the value is unknown; dropping it
+                    # when falsy erased the distinction between "known zero"
+                    # and "unmeasured".
+                    {"value": v.get("value"), "reason": (str(v["reason"]) if v.get("reason") is not None else None)}
                 )
                 for k, v in slos.items()
             },

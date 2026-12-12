@@ -111,6 +111,12 @@
         "heterogeneous",
         "reverse_challenge"
       ]
+    },
+    "concurrency_probe_max": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64,
+      "description": "Upper bound of the `run --concurrency auto` ladder probe (sf-010); defaults to 8 when absent"
     }
   },
   "$defs": {

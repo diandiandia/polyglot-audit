@@ -115,14 +115,16 @@
     "nullable_metric": {
       "type": "object",
       "required": [
-        "value"
+        "value",
+        "reason"
       ],
       "additionalProperties": false,
       "properties": {
         "value": {
           "oneOf": [
             {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             {
               "type": "null"
@@ -130,7 +132,16 @@
           ]
         },
         "reason": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the value is unknown/null; present for every metric (B4: known-zero is never confused with unmeasured)"
         }
       }
     },
@@ -274,7 +285,9 @@
         "context_coverage_ratio": {
           "oneOf": [
             {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             },
             {
               "type": "null"
@@ -284,7 +297,8 @@
         "cards_cited_distinct": {
           "oneOf": [
             {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0
             },
             {
               "type": "null"

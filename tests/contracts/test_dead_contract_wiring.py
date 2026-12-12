@@ -124,10 +124,6 @@ class TestDeadContractWiring(unittest.TestCase):
                 )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRemainingSchemaWiring(unittest.TestCase):
     """2026-12-11 external review: the wiring guard only pinned 2 of the 8
     authoritative schemas. Every schema with a real producer now gets a

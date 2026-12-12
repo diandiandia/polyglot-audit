@@ -838,7 +838,17 @@ class TestV21ReportingContracts(ReportingTestBase):
         positions = [card.index(m) for m in markers]
         self.assertEqual(positions, sorted(positions))
 
-        budget = len(md[:md.index("### F-002")].encode("utf-8")) + 40
+        # B3 hard-cap semantics: the budget bounds the FULL document — head,
+        # ONE inline card, the limitations tail, and slack. (The old
+        # prefix-only budget now correctly offloads every card.)
+        card1_text = md[md.index("### F-001"):md.index("### F-002")]
+        tail = md[md.index("## 3. Limitations"):]
+        budget = (
+            len(md[:md.index("### F-001")].encode("utf-8"))
+            + len(card1_text.encode("utf-8"))
+            + len(tail.encode("utf-8"))
+            + 320  # pointer-note line + one pointer row per offloaded card
+        )
         md_b, off_b = gen._render_main_report_with_offload(
             findings, sample_coverage_summary(), "gen-1", main_report_max_bytes=budget
         )
@@ -852,7 +862,38 @@ class TestV21ReportingContracts(ReportingTestBase):
         self.assertIn("**Remediation**", detail)
         for i in range(1, 4):
             self.assertIn(f"| F-00{i} | **P0** |", md_b)
-        self.assertLessEqual(len(md_b[:md_b.index("> Main report size budget")].encode("utf-8")), budget)
+        self.assertLessEqual(len(md_b.encode("utf-8")), budget)
+
+    def test_main_report_hard_budget_pages_summary_table(self):
+        """B3 (2026-12-12 review): the FINAL UTF-8 length — pointers and
+        limitations tail included — honours the hard budget; overflow pages
+        the summary table to report/details/findings-table.md with a pointer,
+        keeping the first priority rows and the first screen inline."""
+        gen = self.make_generator()
+        findings = []
+        for i in range(1, 13):
+            f = json.loads(json.dumps(sample_findings()[0]))
+            f["finding_id"] = f"F-{i:03d}"
+            f["title"] = f"Finding number {i} with a fairly long descriptive title"
+            findings.append(f)
+        tiny = 2600
+        md, off = gen._render_main_report_with_offload(
+            findings, sample_coverage_summary(), "gen-9", main_report_max_bytes=tiny
+        )
+        self.assertLessEqual(
+            len(md.encode("utf-8")), tiny,
+            "hard budget must bound the FINAL document bytes, not just the card prefix",
+        )
+        paged = [content for path, content in off if path == "report/details/findings-table.md"]
+        self.assertTrue(paged, "overflowing table rows must page to the attachment")
+        self.assertIn("details/findings-table.md", md)
+        # The inline table keeps a PREFIX of the priority-ordered rows; the
+        # paged tail lands in the attachment in order.
+        self.assertIn("| F-001 | **P0** |", md)
+        self.assertNotIn("| F-012 | **P0** |", md)
+        self.assertIn("| F-012 | **P0** |", paged[0])
+        first_paged = md.count("| F-0")  # inline rows only
+        self.assertEqual(first_paged, 12 - 8)  # attachment holds 8 rows
 
 
 

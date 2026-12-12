@@ -1,0 +1,116 @@
+"""B2 (2026-12-12 review): concurrency-probe isolation and logical-task counters.
+
+SWR21-026/SDR21-055 promise probes never touch production breaker counters —
+the old code drove the production adapter's `_execute_once`, which incremented
+`consecutive_failures` per attempt (and treated local spawn/IO errors as
+"host answered"). Pinned here:
+
+- probes run against `fork_for_probe()` clones; production counters unchanged;
+- local failures are NOT proof of concurrency: baseline local failure stops
+  the ladder with ceiling 0 + `baseline_failed` (caller clamps to 1);
+- breaker counters count logical tasks: a timeout retried once and failed
+  again adds ONE (not two); success resets both counters (SDR21-013).
+"""
+
+import json
+import subprocess
+import unittest
+from unittest import mock
+
+from auditkit.contracts.errors import HostFailureError
+from auditkit.hosts.claude_adapter import ClaudeDriverAdapter
+from auditkit.hosts.codex_adapter import CodexDriverAdapter
+from auditkit.hosts.concurrency_probe import probe_concurrency_limit
+
+
+def _fake_proc(stdout_text="", returncode=0, communicate_exc=None):
+    proc = mock.Mock()
+    if communicate_exc is not None:
+        proc.communicate.side_effect = communicate_exc
+    else:
+        proc.communicate.return_value = (stdout_text, "")
+    proc.returncode = returncode
+    proc.pid = 4242
+    return proc
+
+
+def _ok_stdout():
+    # JSONL event stream + final result line — the shape `codex exec --json`
+    # produces (mirrors test_v21_fixes_regression).
+    return "\n".join([
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}),
+        json.dumps({"result": json.dumps({"ok": True})}),
+    ]) + "\n"
+
+
+class TestProbeIsolation(unittest.TestCase):
+
+    def test_probe_never_mutates_production_counters(self):
+        adapter = CodexDriverAdapter(use_json_events=True)
+        fake = _fake_proc(stdout_text=_ok_stdout())
+        with mock.patch("subprocess.Popen", return_value=fake):
+            summary = probe_concurrency_limit(adapter, requested_cap=2)
+        self.assertEqual(adapter.consecutive_failures, 0)
+        self.assertEqual(adapter.consecutive_timeouts, 0)
+        self.assertGreaterEqual(int(summary.get("ceiling") or 0), 1)
+
+    def test_local_errors_do_not_prove_concurrency(self):
+        adapter = CodexDriverAdapter(use_json_events=True)
+        with mock.patch("subprocess.Popen", side_effect=OSError("spawn denied")):
+            summary = probe_concurrency_limit(adapter, requested_cap=8)
+        self.assertEqual(
+            summary.get("stop_reason"), "baseline_failed",
+            "a baseline that cannot run locally must not certify any concurrency",
+        )
+        self.assertEqual(int(summary.get("ceiling") or 0), 0)
+        self.assertEqual(adapter.consecutive_failures, 0)
+
+    def test_fork_for_probe_is_fresh_instance(self):
+        adapter = ClaudeDriverAdapter(max_retries=5, timeout_seconds=99)
+        clone = adapter.fork_for_probe()
+        self.assertIsNot(clone, adapter)
+        self.assertEqual(clone.max_retries, 5)
+        self.assertEqual(clone.timeout_seconds, 99)
+        self.assertEqual(clone.consecutive_failures, 0)
+
+
+class TestLogicalTaskCounters(unittest.TestCase):
+
+    def test_timeout_retried_once_counts_one(self):
+        adapter = ClaudeDriverAdapter()
+        with mock.patch("subprocess.Popen", return_value=_fake_proc(communicate_exc=subprocess.TimeoutExpired(cmd="claude", timeout=2))), \
+             mock.patch.object(ClaudeDriverAdapter, "_kill_process_group", return_value=True):
+            with self.assertRaises(HostFailureError):
+                adapter.execute_worker("prompt", timeout=2, attempt_id="att-t")
+        self.assertEqual(
+            adapter.consecutive_timeouts, 1,
+            "one logical task with a timeout + failed retry = ONE timeout (was 2)",
+        )
+        self.assertEqual(adapter.consecutive_failures, 0)
+
+    def test_success_resets_both_counters(self):
+        adapter = CodexDriverAdapter(use_json_events=True)
+        adapter.consecutive_failures = 2
+        adapter.consecutive_timeouts = 1
+        fake = _fake_proc(stdout_text=_ok_stdout())
+        with mock.patch("subprocess.Popen", return_value=fake):
+            parsed, _ = adapter.execute_worker("prompt", attempt_id="att-ok")
+        self.assertEqual(parsed, {"ok": True})
+        self.assertEqual(adapter.consecutive_failures, 0)
+        self.assertEqual(adapter.consecutive_timeouts, 0)
+
+    def test_non_retryable_failure_counts_one_failure(self):
+        adapter = CodexDriverAdapter(use_json_events=True)
+        # A single non-zero exit with a retryable=False classification path:
+        # plain "other" category errors ARE retryable by default; force the
+        # terminal branch via max_retries=0.
+        adapter = CodexDriverAdapter(use_json_events=True, max_retries=0)
+        failing = _fake_proc(stdout_text="", returncode=1)
+        with mock.patch("subprocess.Popen", return_value=failing):
+            with self.assertRaises(HostFailureError):
+                adapter.execute_worker("prompt", attempt_id="att-f")
+        self.assertEqual(adapter.consecutive_failures, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
