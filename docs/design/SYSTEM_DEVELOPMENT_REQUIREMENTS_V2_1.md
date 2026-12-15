@@ -61,7 +61,7 @@ flowchart LR
 
 ---
 
-## 2. 系统开发需求规范清单（`SDR21-001` ～ `SDR21-057`）
+## 2. 系统开发需求规范清单（`SDR21-001` ～ `SDR21-058`）
 
 ### 域 A · 契约、Schema、注册表与门禁框架（`CON`）
 
@@ -164,6 +164,7 @@ flowchart LR
 | **`SDR21-055`** | [§3.2 四/4](SYSTEM_DESIGN_V2_1.md) | `M1` / `SDR21-013` | 并发上限探测：`run --concurrency auto` 在派发循环前用廉价探测 prompt 做阶梯并发探测（对隔离适配器实例 `fork_for_probe()` 直调 `_execute_once`，生产熔断计数器零污染；认证/限流/超时=受限信号，本地失败〔拉起/IO/格式〕不证明可用并发——该级不 ok，基线本地失败 ceiling=0 并披露 `baseline_failed`，**每一档都检查 ok**、高档本地失败保留最后成功档并披露 `local_failure:<kinds>`〔2026-12-12 外审修订〕；延迟饱和判停；`concurrency_probe_max` 阶梯上限默认 8）；AIMD 初值=天花板×安全系数、maximum=天花板；结果缓存 `probes/concurrency.json`（mtime TTL）并回执披露。 | 探测阶梯按设计升级并在首个受限级停止；`--concurrency auto` 派发的 AIMD 初值/上限与探测结果一致；缓存 TTL 内 resume 不重探；探测前后生产适配器熔断计数器逐位不变；本地错误注入下天花板不被抬升且 `baseline_failed` 披露；首档成功、后续档全本地失败时天花板保留首档并披露 `local_failure:<kinds>`，不返回请求上限。 |
 | **`SDR21-056`** | [§3.4 四](SYSTEM_DESIGN_V2_1.md)、[§3.3 三/2](SYSTEM_DESIGN_V2_1.md) | `M1` / `SDR21-005` | **G1 gap 分类学**：溢出残余以写时 `disposition` 分类（程序侧记录 `queued_followup`/`uncovered_tail`；**worker 自报 disposition 不作判别依据**，分类器按 reason 形态对 legacy 保守回判）；`unexamined_categories` 声明分流——**强信号域（auth/permission/token/secret/credential/password/crypt/verif 词表）保持阻断**，其余跨边界声明降为 `declared_scope_categories` 非阻断披露，使库目标 `complete` 重新可达。 | 强信号声明阻断、普通声明披露的反例夹具齐备；worker 自报 queued_followup 无程序侧拆分佐证时仍判 `uncovered_tail`；legacy 无 `strong_signal` 载荷按文本回判继承补偿控制。 |
 | **`SDR21-057`** | [§3.2 五](SYSTEM_DESIGN_V2_1.md)、[§3.4 一](SYSTEM_DESIGN_V2_1.md) | `M1` / `SDR21-055` | **补洞机制**：`resume --patch-holes` 对账计划原始单元的 `context_supplied` 并集缺口（与 finalize `unmet_context_units` 同源计算），按冻结行宽与包字符预算贪婪打包入队 `patch:` 前缀幂等定向续查任务（hunt、走桶 1），幂等键按规范化缺段内容派生（`patch:<unit_id>:b<digest>`）——同请求重放零新增、同单元先后缺不同段为新请求各得任务〔2026-12-12 外审修订：原序号键与已完成首批撞键致新洞永不入队〕；每单元限额只计在途任务（已完成批次不冻结单元，防并发裂变语义不变）；`incomplete → active` 为 FSM 合法边，`run` 仅在存在 pending 任务时允许激活 incomplete（裸重跑拒绝）——incomplete 由此获得唯一合法消费路径。 | 缺段对账与 finalize unmet 同源一致；`patch:` 任务键内容幂等（同请求重放零新增；同单元不同缺段得到新任务，不与已完成批次撞键）；ready/complete 等非法态拒绝；激活后 patch 任务可被驱动消费；裸 run 无 pending 拒绝；遇活跃 `long` 锁经 `control/` 收件箱投递 `patch-holes` 消息且由 driver 消费（投递端 kind 白名单含 `patch-holes`，2026-12-11 外审修复）。 |
+| **`SDR21-058`** | [§3.4 二](SYSTEM_DESIGN_V2_1.md)、[§3.4 五/1](SYSTEM_DESIGN_V2_1.md) | `M3` / `SDR21-036` | 实现**同根因聚类派生视图**（〔实现细化〕2026-12-13 RUN-LESSONS D1，两真实 run 证据：confirmed 堆积在共享修复点上）：`reporting/clusters.py` 纯函数按**汇点精确恒等**（指纹归一化 `normalized_sink_path`+`normalized_sink_symbol`，缺失回退 sink dict，再缺空键永不合簇）对 `confirmed` 发现聚类（`needs_validation`/`rejected` 不聚类）；单例（无同汇点同伴）不入组且显式计数（恒等 confirmed−聚入数）；成员引用为紧凑只读视图（id/标题/严重度/紧迫度/来源路径/sink 行），**成员发现、链条、指纹与定级一律不合并不删改**；成员按紧迫度→严重度→id 排序、簇间按最高紧迫度→规模→路径确定性排序（相同输入逐字节恒等）；诚实披露"同汇点不等于同缺陷类"——聚类是阅读视图不是合并裁决；`SECURITY-ISSUES.md` 末尾附加节渲染（双语键固定、空态显式）。 | 相同输入重复计算逐字节一致；成员 ID 全部出现在渲染节内；`needs_validation`/`rejected` 不进任何簇；单例数与 confirmed−聚入数恒等；空输入显式空态；真实 run 复算聚类数与成员集一致。 |
 
 ---
 

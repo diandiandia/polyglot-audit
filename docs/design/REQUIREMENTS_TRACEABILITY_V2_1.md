@@ -2,7 +2,7 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游基线：[SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md)；需求基线：[SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) 与 [SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md)）。
-> - **文档地位**：系统开发需求（`SDR21-001`～`SDR21-057`）与软件开发需求（`SWR21-001`～`SWR21-028`）之间的**唯一绑定基线**。回答一个问题并机械保证它：**每个系统需求是否都被拆解为至少一个软件需求，且每个软件需求都可回溯到系统需求**。
+> - **文档地位**：系统开发需求（`SDR21-001`～`SDR21-058`）与软件开发需求（`SWR21-001`～`SWR21-029`）之间的**唯一绑定基线**。回答一个问题并机械保证它：**每个系统需求是否都被拆解为至少一个软件需求，且每个软件需求都可回溯到系统需求**。
 > - **机读同源**：本文件的矩阵内容以 [requirements_traceability_v2_1.json](requirements_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；本文件正文不得手工复制状态列。CI 校验见 `tests/contracts/test_requirements_traceability.py`。
 > - **效力与裁决**：本文件不含独立机制权力；`SDR`/`SWR` 条目冲突时以上游两份需求文档为准，需求与设计冲突时以 `SYSTEM_DESIGN_V2_1.md` 为准。
 
@@ -10,8 +10,8 @@
 
 ## 1. 绑定规则（拆解与覆盖纪律）
 
-1. **全覆盖（无遗漏）**：`SDR21-001`～`SDR21-057` 共 57 条系统需求，每条 **必须** 映射到 **至少一个主拆解**（`primary_swr`，即承载其验收责任的软件需求条目）；允许零或多个 **支撑拆解**（`supporting_swr`，即分担其部分不变量的条目）。
-2. **无孤儿（无凭空软件需求）**：`SWR21-001`～`SWR21-028` 共 28 条软件需求，每条 **必须** 被至少一条 `SDR` 的正向映射引用。仅存在于软件需求侧的实现细化不得脱离 `SDR` 溯源独立存在。
+1. **全覆盖（无遗漏）**：`SDR21-001`～`SDR21-058` 共 58 条系统需求，每条 **必须** 映射到 **至少一个主拆解**（`primary_swr`，即承载其验收责任的软件需求条目）；允许零或多个 **支撑拆解**（`supporting_swr`，即分担其部分不变量的条目）。
+2. **无孤儿（无凭空软件需求）**：`SWR21-001`～`SWR21-029` 共 29 条软件需求，每条 **必须** 被至少一条 `SDR` 的正向映射引用。仅存在于软件需求侧的实现细化不得脱离 `SDR` 溯源独立存在。
 3. **双向可走**：正向（SDR→SWR）回答"这条系统需求由谁实现"；反向（SWR→SDR）回答"这个软件需求为哪些系统需求服务"。两向均由 CI 从 JSON 数据机械推导并断言。
 4. **验证层标注**：每条映射标注其证据落点（`L1` 确定性单测/契约交叉、`L2` 故障注入与并发恢复、`L3` 安全对抗诱捕、`L4` 合成 150 格与留出评测、`L5` 双宿主 E2E 矩阵），与两份需求文档的"主要验证层"一致。
 5. **状态单一来源**：实现状态（`IMPLEMENTED`/`PARTIAL`/`PENDING`）只存在于 JSON 的 `status` 字段，以**实测证据**为准（2026-11-29 六域逐条代码核验 + 同日 P0 接线修复批；file:line 证据在核验报告中）；`PARTIAL` 必须携带 `residual_gap`（残留缺口 + 优先级）。
@@ -82,6 +82,7 @@
 | `SDR21-055` | §3.2 四/3 | `SWR21-026` | `SWR21-015` | HOST / `hosts.concurrency_probe`、`app.service` | L1 |
 | `SDR21-056` | §3.4 四、§3.3 三/2 | `SWR21-027` | `SWR21-005`, `SWR21-018` | GATE / `contracts.gates`、`app.service` | L1 |
 | `SDR21-057` | §3.2 五、§3.4 一 | `SWR21-028` | `SWR21-013`, `SWR21-015` | GATE / `app.service`、`registry.events` | L1, L2 |
+| `SDR21-058` | §3.4 二、§3.4 五/1 | `SWR21-029` | — | RPT / `reporting.clusters`、`reporting.generator` | L1, L2 |
 
 ---
 
@@ -117,6 +118,7 @@
 | `SWR21-026` | HOST / `hosts.concurrency_probe`、`app.service` | `SDR21-055` | — |
 | `SWR21-027` | GATE / `contracts.gates`、`app.service` | `SDR21-056` | — |
 | `SWR21-028` | GATE / `app.service`、`registry.events` | `SDR21-057` | — |
+| `SWR21-029` | RPT / `clusters.py`、`generator.py` | `SDR21-058` | — |
 
 ---
 
@@ -128,7 +130,7 @@
 2. **命题 B（反向无孤儿）**：`{SWR21-001..028}` 中每一条都至少被一条映射的 `primary_swr` 或 `supporting_swr` 引用。
 3. **命题 C（引用有效性）**：矩阵中出现的每个 `SDR21-*`/`SWR21-*` 标识都能在两份上游需求文档的条目表中找到（防止编号笔误造成幽灵引用）；同时文档条目集合与矩阵集合**完全相等**（防止"文档有、矩阵漏"）。
 
-当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核 + 2026-12-09 并发探测批 + 2026-12-10 G1 分类学回写批、补洞机制批与九问追溯回写批，见 JSON `status` 字段，实测证据口径）：57/57 覆盖、28/28 回溯、无幽灵引用；`IMPLEMENTED` 50 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地；2026-12-10 九问追溯回写批：`SDR21-011/013/019/026` 的 flag 面/超时推导/扇出公式/包预算优先级条款按代码现状回写，状态不变）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
+当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核 + 2026-12-09 并发探测批 + 2026-12-10 G1 分类学回写批、补洞机制批与九问追溯回写批，见 JSON `status` 字段，实测证据口径）：58/58 覆盖、29/29 回溯、无幽灵引用；`IMPLEMENTED` 51 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地；2026-12-10 九问追溯回写批：`SDR21-011/013/019/026` 的 flag 面/超时推导/扇出公式/包预算优先级条款按代码现状回写，状态不变）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。
 
 > **与 STR 状态的口径差异**：当前 7 条 `PARTIAL`（`SDR21-039..043` 发布证据类 + `SDR21-051/054` §4.4 行级披露类；`SDR21-047/048` 已于 2026-12-06 改判 `IMPLEMENTED` + `residual_gap`）表示 **V2.1 统一出证尚未发生**——`docs/evidence/` 未按 `2.1.0` 重新生成（需真宿主凭据与 `doctor --probe` 实测，由 `tools/generate_release_evidence.py` 执行）；而 [`swr_str_traceability_v2_1.json`](swr_str_traceability_v2_1.json) 中对应 STR 的 `EVIDENCED` 仅表示**测试资产已存在且可执行**。两者不矛盾：STR 状态证明“能出证”，SDR 状态记录“已出证”。
 

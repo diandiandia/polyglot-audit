@@ -1410,6 +1410,12 @@ class ReportGenerator:
                 unverified_candidates=unverified_candidates,
             )
         )
+        # RUN-LESSONS D1 appendix: root-cause cluster view by exact sink
+        # identity (pure derived view; members never merged or removed).
+        from auditkit.reporting.clusters import build_clusters, render_cluster_section
+
+        lines.append("")
+        lines.extend(render_cluster_section(build_clusters(findings), is_zh=is_zh))
         lines.append("")
         return "\n".join(lines)
 

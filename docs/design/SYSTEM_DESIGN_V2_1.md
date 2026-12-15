@@ -436,7 +436,7 @@ stateDiagram-v2
   inventory/ & plan/ & recon/      # [层 A] 清点统计、三桶计划、目标类型与守卫基线
   tasks/<task-id>/                 # [层 A] packet.json、result.json、validation.json、usage.json、attempts/<attempt_id>/claim.json
   candidates/ & findings/ & prove/ # [层 A] 去重候选、chain-export.json、逐条验证历史、可选 S4 证明
-  report/                          # [层 B1 · 凭据字面值脱敏] REPORT.md、SECURITY-ISSUES.md、findings.json、NEEDS-VALIDATION.md、COVERAGE.md/coverage.csv、AUDIT-TRAIL.md、COST.md、lessons.md
+  report/                          # [层 B1 · 凭据字面值脱敏] REPORT.md、SECURITY-ISSUES.md（末尾含同根因聚类附加节〔RUN-LESSONS D1〕：按汇点精确恒等纯派生只读视图，confirmed 专属、单例不入组、成员链不合并）、findings.json、NEEDS-VALIDATION.md、COVERAGE.md/coverage.csv、AUDIT-TRAIL.md、COST.md、lessons.md
                                  # lessons.md 由 finalize 自动派生：模板注入运行元信息表、SelfReview 自审结论、遥测摘要（total_tokens、cards_cited 引用率）与基于 events.db 的 AUTO-xx 运行诊断行（attempt_failed 计数、expired/superseded 租约、analysis_gaps 分布、cards_cited 零引用告警等，逐行带证据与修复方向）；跨分区合并输出 FINAL-LESSONS.md 同机制
   skill-review/SKILL-REVIEW.md     # [层 B1 · 本地诊断体检]
   skill-review/portable.json       # [层 B2 · 匿名可移植导出] 始终生成，外传默认锁闭

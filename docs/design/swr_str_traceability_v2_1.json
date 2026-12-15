@@ -2341,6 +2341,22 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-144",
+      "source_swr": [
+        "SWR21-029"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "clause": "同根因聚类派生视图（RUN-LESSONS D1）：键=指纹归一化 sink path+symbol 回退 sink dict（build_clusters/render_cluster_section）；仅 confirmed、单例不入组且显式计数、成员链不合并；成员/簇确定性排序相同输入逐字节恒等；诚实披露\"同汇点≠同缺陷类\"；SECURITY-ISSUES.md 附加节空态显式",
+      "evidence": [
+        "tests/reporting/test_clusters.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

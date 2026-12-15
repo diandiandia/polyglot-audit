@@ -17,7 +17,7 @@
 
 ---
 
-## 2. 软件开发需求清单（`SWR21-001` ～ `SWR21-028`）
+## 2. 软件开发需求清单（`SWR21-001` ～ `SWR21-029`）
 
 ### 组 1 · 契约、注册表与统一门禁（`CON`）
 
@@ -76,6 +76,7 @@
 | **`SWR21-026`** | `HOST` / `M1` / `SWR21-015` | [SWD §4.6](SOFTWARE_DESIGN_V2_1.md)、[SD §3.2 四/4](SYSTEM_DESIGN_V2_1.md) ← `SDR21-055` | `auditkit/hosts/concurrency_probe.py`（`新增`）+ `app/service.py`（`改造`） | 实现 `probe_concurrency_limit` 阶梯并发上限探测与 `--concurrency auto`：探测对隔离实例（`fork_for_probe()`）直调 `_execute_once`，生产熔断计数器零污染；认证/限流/超时记受限信号、本地失败〔拉起/IO/格式〕不证明可用并发（该级不 ok，基线本地失败 ceiling=0 披露 `baseline_failed`；每一档都检查 ok，高档本地失败保留最后成功档并披露 `local_failure:<kinds>`〔2026-12-12 外审修订〕）；中位延迟超基线×比率判饱和停止；AIMD 初值=`floor(ceiling×safety_factor)`、`maximum=ceiling`；结果写 `probes/concurrency.json`（mtime TTL 缓存〔常规 3600s、`baseline_failed` 短 TTL 600s——瞬时本地故障不得把后续启动钉在保守下限，RUN-LESSONS M2〕、resume 免重探）并在 run 回执 `concurrency_probe` 披露。**验收**：探测阶梯在首个受限级停止且 `stop_reason` 准确分类（含 `local_failure:<kinds>`）；`auto` 派发的 AIMD 初值/上限与探测结果一致；缓存命中不重探（`baseline_failed` 缓存过短 TTL 后重新探测）；探测调用不触发熔断置 paused。 |
 | **`SWR21-027`** | `GATE` / `M1` / `SWR21-005`, `SWR21-018` | [SWD §4.2/§4.7](SOFTWARE_DESIGN_V2_1.md)、[SD §3.4 四](SYSTEM_DESIGN_V2_1.md) ← `SDR21-056` | `auditkit/contracts/gates.py`（`改造`）+ `app/service.py`（`改造`） | 实现 `classify_overflow_payload` 溢出分类学与 G1 强信号分流：程序侧 claim-time/service 记录带写时 `disposition`，worker 提交的 `hunter_overflow` 剥离 disposition 交 reason 兜底保守回判；`unexamined_categories` 写时按词表标记 `strong_signal`、读时 legacy 载荷文本回判，仅强信号进 `unexamined_blockers` 阻断，其余以 `declared_scope_categories` 披露进 `G1-2` 检查消息。**验收**：强信号声明阻断 `complete`、普通声明披露；worker 自报 queued_followup 无拆分佐证判 `uncovered_tail`；legacy 载荷文本回判继承控制。 |
 | **`SWR21-028`** | `GATE` / `M1` / `SWR21-013`, `SWR21-015` | [SWD §2.2/§4.5/§5.2](SOFTWARE_DESIGN_V2_1.md)、[SD §3.4 四](SYSTEM_DESIGN_V2_1.md) ← `SDR21-057` | `app/service.py`（`改造`：`_enqueue_patch_hole_tasks`、`resume --patch-holes`、`run` 双分支 incomplete 激活）+ `registry/events.json`（`incomplete → active` 边） | 实现补洞机制：按 `plan/plan.json` 原始单元与 `coverage_intervals(context_supplied)` 缺口求差（`subtract_intervals` 同源），缺失段按 `_continuation_config` 字符预算贪心打包入队 `patch:<unit_id>:b<digest>` **内容派生键**幂等 hunt 任务〔2026-12-12 外审修订：原序号键使同单元第二个不同缺段请求与已完成首批撞键、新洞永不入队；同请求重放零新增〕（`max_continuation_per_unit` 按**父单元**记账、只计在途任务，且先去重后核算新增额度〔2026-12-12 外审 B1 修复：原全运行计数使单元 B 为单元 A 买单〕，超限记 `skipped_budget_cap`，校验/入队失败以 `enqueue_failed` 显式入回执而非静默跳过）；`resume --patch-holes` 仅允许 `incomplete/paused/active`，长锁冲突走控制信箱；`run` 从 incomplete 激活须存在 pending 任务。**验收**：缺口对账、幂等重入（同请求零新增）、同单元不同缺段获得新任务、非法态拒绝、incomplete 激活驱动补洞任务全链路。 |
+| **`SWR21-029`** | `RPT` / `M3` / `SWR21-024` | [SWD §4.9](SOFTWARE_DESIGN_V2_1.md)、[SD §3.4 二/五](SYSTEM_DESIGN_V2_1.md) ← `SDR21-058` | `auditkit/reporting/clusters.py`（`新增`）+ `auditkit/reporting/generator.py`（`改造`） | 实现 `build_clusters(findings, *, min_members=2)` 纯函数与 `render_cluster_section(payload, *, is_zh)` 渲染器并接入 `SECURITY-ISSUES.md` 附加节：聚类键=指纹归一化 sink path+symbol（回退 sink dict，缺则空键永不合簇）；仅 `confirmed` 聚类；单例不入组且显式计数；成员引用为紧凑只读视图；成员/簇确定性排序；诚实披露"同汇点≠同缺陷类"，聚类为阅读视图绝不合并删改成员。**验收**：相同输入逐字节一致；成员 ID 全部渲染；`needs_validation`/`rejected` 不聚类；单例计数恒等 confirmed−聚入数；空输入显式空态；真实 run 复算一致。 |
 
 ---
 
