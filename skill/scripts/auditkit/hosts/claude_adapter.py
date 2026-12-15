@@ -194,12 +194,20 @@ class ClaudeDriverAdapter:
             )
 
         attempt = 0
+        # RUN-LESSONS M1 (2026-12-13, two-run evidence): the derived per-task
+        # budget (e.g. 600s from an 88KB packet) killed the SAME oversized
+        # tasks on two real targets; a manual 3x override eliminated every
+        # timeout. The single timeout retry therefore runs at 3x the base
+        # budget (capped at 3600s) instead of repeating a budget that already
+        # proved too small -- the futile-retry concern (sf-003) is bounded by
+        # the retry-at-most-once rule below.
+        attempt_timeout = timeout or self.timeout_seconds
         while True:
             try:
                 result = self._execute_once(
                     prompt,
                     attempt_id,
-                    timeout or self.timeout_seconds,
+                    attempt_timeout,
                     json_schema=json_schema,
                     resume_id=resume_id,
                 )
@@ -237,6 +245,8 @@ class ClaudeDriverAdapter:
                 # against the same clamp rarely succeeds on repeat, and each
                 # futile retry burns the full time budget again (sf-003).
                 attempt += 1
+                if getattr(exc, "category", None) == CATEGORY_TIMEOUT:
+                    attempt_timeout = min(3600, max(attempt_timeout, 1) * 3)
                 delay = backoff_delay_for_failure(
                     attempt,
                     getattr(exc, "category", None),

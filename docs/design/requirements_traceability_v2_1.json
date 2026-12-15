@@ -647,7 +647,8 @@
    ],
    "supporting_swr": [],
    "modules": [
-    "reporting.coverage"
+    "reporting.coverage",
+    "app.service"
    ],
    "layers": [
     "L1",

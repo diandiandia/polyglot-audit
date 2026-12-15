@@ -189,6 +189,63 @@ class TestExitClassification(unittest.TestCase, RetryTestMixin):
         self.assertIn("task timeouts", str(ctx.exception))
         self.assertIn("--task-timeout", str(ctx.exception))
 
+    def test_timeout_retry_runs_at_escalated_budget(self):
+        """RUN-LESSONS M1 (2026-12-13, two-run evidence): the derived budget
+        (600s from an 88KB packet) killed the SAME oversized tasks on two real
+        C-target runs; a manual 3x override eliminated every timeout. The
+        single timeout retry must run at 3x the base budget (capped 3600s)
+        instead of repeating a budget that already proved too small."""
+        binary = fake_hosts.create_fake_host(self.temp_dir, "claude")
+        adapter = self.make_claude(binary, timeout_seconds=600, max_retries=3)
+        calls = []
+
+        def fake_execute(prompt, attempt_id, timeout, **kwargs):
+            calls.append(timeout)
+            if len(calls) == 1:
+                exc = HostFailureError("Claude execution timed out after 600s", retryable=True)
+                exc.category = CATEGORY_TIMEOUT
+                raise exc
+            return {"ok": True}
+
+        with mock.patch.object(adapter, "_execute_once", side_effect=fake_execute):
+            result = adapter.execute_worker("prompt")
+        self.assertEqual(calls, [600, 1800], "retry attempt must get 3x the base budget")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(adapter.consecutive_timeouts, 0, "retry succeeded -> counter reset")
+
+    def test_timeout_retry_escalation_is_capped_at_3600(self):
+        binary = fake_hosts.create_fake_host(self.temp_dir, "claude")
+        adapter = self.make_claude(binary, timeout_seconds=2000, max_retries=3)
+        calls = []
+
+        def fake_execute(prompt, attempt_id, timeout, **kwargs):
+            calls.append(timeout)
+            exc = HostFailureError("Claude execution timed out", retryable=True)
+            exc.category = CATEGORY_TIMEOUT
+            raise exc
+
+        with mock.patch.object(adapter, "_execute_once", side_effect=fake_execute):
+            with self.assertRaises(HostFailureError):
+                adapter.execute_worker("prompt")
+        self.assertEqual(calls, [2000, 3600], "escalation clamps at 3600s; no second timeout retry")
+
+    def test_codex_timeout_retry_runs_at_escalated_budget(self):
+        binary = fake_hosts.create_fake_host(self.temp_dir, "codex")
+        adapter = self.make_codex(binary, timeout_seconds=600, max_retries=3)
+        calls = []
+
+        def fake_execute(prompt, attempt_id, timeout, **kwargs):
+            calls.append(timeout)
+            if len(calls) == 1:
+                exc = HostFailureError("Codex execution timed out", retryable=True)
+                exc.category = CATEGORY_TIMEOUT
+                raise exc
+            return {"ok": True}
+
+        with mock.patch.object(adapter, "_execute_once", side_effect=fake_execute):
+            adapter.execute_worker("prompt")
+        self.assertEqual(calls, [600, 1800])
+
     def test_timeout_retried_at_most_once(self):
         binary = fake_hosts.create_fake_host(self.temp_dir, "claude", sleep_seconds=30)
         adapter = self.make_claude(binary, timeout_seconds=1, max_retries=3)

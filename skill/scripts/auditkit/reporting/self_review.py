@@ -209,12 +209,17 @@ class SelfReviewCollector:
         else:
             out = []
             if cost.get("token_availability") != "exact":
+                # RUN-LESSONS M5: a `subtotal` availability carries its
+                # denominator basis (token_basis_reason) — the lesson line
+                # must show WHY the sum is partial, not just that it is.
+                _basis = cost.get("token_basis_reason")
+                _detail = cost.get("unavailable_reason") or _basis
                 out.append(self._anomaly(
                     "cost",
-                    f"token_availability={cost.get('token_availability')} reason={cost.get('unavailable_reason')}",
+                    f"token_availability={cost.get('token_availability')} reason={_detail}",
                     "cost-per-work metrics are unavailable; budget discipline cannot be reviewed",
                     "wire host-supplied token usage into the usage ledger",
-                    unknown_note=cost.get("unavailable_reason"),
+                    unknown_note=_detail,
                 ))
             if cost.get("tasks_per_kloc") is None:
                 out.append(self._anomaly(

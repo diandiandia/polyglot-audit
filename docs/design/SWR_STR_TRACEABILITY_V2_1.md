@@ -129,7 +129,7 @@
 | 流水线 | `STR21-098` | SWR21-020 | L1 | verify_max_files 透传(v2.1)/driver 第二意见反向挑战引导 | test_v21_fixes_regression | EVIDENCED |
 | 报告 | `STR21-099` | SWR21-023 | L1 | context_supplied 扣除例外与溢出区间并集 | test_reporting, test_continuation_batching | EVIDENCED |
 | 报告 | `STR21-100` | SWR21-024 | L1 | finalize 发布 chain-export.json(layer=A) 与 report --export | test_v21_fixes_regression, test_reporting, test_cli | EVIDENCED |
-| 报告 | `STR21-101` | SWR21-024 | L1, L3 | COST.md(含 tasks_per_finding)/invalid_task_ratio 与 untrusted_derived 告警 | test_v21_fixes_regression, test_self_review, test_s6_slo_gap_metrics | EVIDENCED |
+| 报告 | `STR21-101` | SWR21-024 | L1, L3 | COST.md(含 tasks_per_finding)/invalid_task_ratio 与 untrusted_derived 告警；usage_task_coverage_ratio 分母构成披露（expired 未执行剔除、reason 携带排除数，RUN-LESSONS M4）与 token subtotal basis 进自审异常（RUN-LESSONS M5） | test_v21_fixes_regression, test_self_review, test_s6_slo_gap_metrics, test_run_lessons_m_batch | EVIDENCED |
 | 索引 | `STR21-102` | SWR21-009 | L1 | scope.include/exclude 路径感知 ** 匹配顶层与嵌套文件 | test_v21_fixes_regression | EVIDENCED |
 | 账本 | `STR21-103` | SWR21-012 | L1 | submit 严格核验 worker_result.kind == task_kind | test_v21_fixes_regression | EVIDENCED |
 | 入口 | `STR21-104` | SWR21-013, SWR21-017 | L1, L2 | prepare 默认桶1按扇出估算包数（est_hunt_packets，大文件不按单元数低估扇出）+recon 续查余量；next 自动回收与 stop_reason 透出 | test_v21_fixes_regression | EVIDENCED |
@@ -147,7 +147,7 @@
 | 账本 | `STR21-116` | SWR21-010, SWR21-013 | L1, L2 | salvage_run 从 events 重放重建 budget_dimensions 与 attempts 投影 | test_event_replay | EVIDENCED |
 | 宿主 | `STR21-117` | SWR21-015, SWR21-018 | L1 | driver stripped schema/--add-dir/Codex --json；output_contract 契约合规及 prompt 禁顶层 id | test_v21_fixes_regression | EVIDENCED |
 | 契约 | `STR21-118` | SWR21-001, SWR21-012, SWR21-021 | L1 | session host_adapter/Schema 嵌套块补全；write_validation_log 校验 validation_log 拒多余键 | test_v21_fixes_regression, test_contracts | EVIDENCED |
-| 门禁 | `STR21-119` | SWR21-005 | L1 | GateEngine fail-closed 默认 False、G1 unmet_context_units 与全量 check_architecture_dag；投影丢失零记录判 incomplete（A1 反例） | test_contracts, test_v21_fixes_regression, test_v21_registry_and_dag, test_gap_reconciliation_parity | EVIDENCED |
+| 门禁 | `STR21-119` | SWR21-005 | L1 | GateEngine fail-closed 默认 False、G1 unmet_context_units 与全量 check_architecture_dag；投影丢失零记录判 incomplete（A1 反例）；budget_exhausted 终态理由按活条件（排队工作 ∧ 供资桶空），历史缺口事件仅留台账（RUN-LESSONS D3a） | test_contracts, test_v21_fixes_regression, test_v21_registry_and_dag, test_gap_reconciliation_parity, test_run_lessons_m_batch | EVIDENCED |
 | 索引 | `STR21-120` | SWR21-009, SWR21-020 | L1 | plan_run 按 scope 过滤 --snapshot-from 文件并通过 G0；verify_max_hops 透传及软上限降级 | test_v21_fixes_regression | EVIDENCED |
 | 索引 | `STR21-121` | SWR21-009 | L1 | scope 的 `*`/`?` 单段匹配：`src/*.py` 不跨 `/`、`src/**/*.py` 匹配零或多层目录 | test_dotfile_prefix_matching | EVIDENCED |
 | 流水线 | `STR21-122` | SWR21-018 | L1 | cards_cited 按卡索引强制校验：非法卡片 ID 触发 ValidationRejected | test_cards_cited_enforcement | EVIDENCED |
@@ -156,15 +156,15 @@
 | 报告 | `STR21-125` | SWR21-024, SWR21-025 | L1 | SWD §4 全量签名一致与 S6 protocol_overhead_ratio 非源码体积/total_tokens | test_design_doc_consistency, test_s6_slo_gap_metrics | EVIDENCED |
 | 故障恢复 | `STR21-126` | SWR21-012, SWR21-013 | L1, L2 | driver 孤儿回收三路径（run 重启/resume/pause --reclaim），in_session 租约不受影响 | test_crash_injection | EVIDENCED |
 | 故障恢复 | `STR21-127` | SWR21-013 | L1 | salvage 中断滞留 salvaging 后幂等重入重放并保持 salvaged_from_corrupt | test_event_replay | EVIDENCED |
-| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探、探测不污染熔断、隔离实例探测、本地失败不证明并发（每档检查 ok，高档本地失败保留最后成功档并披露 local_failure 判停） | test_concurrency_probe, test_probe_isolation | EVIDENCED |
+| 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探（baseline_failed 判停结果短 TTL 600s 过期重探，RUN-LESSONS M2）、探测不污染熔断、隔离实例探测、本地失败不证明并发（每档检查 ok，高档本地失败保留最后成功档并披露 local_failure 判停） | test_concurrency_probe, test_probe_isolation, test_run_lessons_m_batch | EVIDENCED |
 | 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 阻断、普通披露进检查消息 | test_swr_026, test_pipeline_closure | EVIDENCED |
 | 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes）；finalize 与补洞共用单一缺口谓词，零记录不得解释为无可审；每单元限额先去重后核算且只计在途任务；幂等键按规范化缺段内容派生（同请求零新增、同单元不同缺段新任务） | test_patch_holes, test_gap_reconciliation_parity | EVIDENCED |
-| 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters | EVIDENCED |
+| 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次（升压重试 min(3600, 3×attempt_timeout)，RUN-LESSONS M1）、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters, test_run_lessons_m_batch | EVIDENCED |
 | 宿主 | `STR21-132` | SWR21-017 | L1 | `--task-timeout` 未指定时按 max(600, min(3600, 120 + packet_max_chars//300)) 推导并在 run 回执 `task_timeout_effective` 披露 | test_adapters | EVIDENCED |
 | 流水线 | `STR21-133` | SWR21-018 | L1 | repair-context 注入信任边界：被拒载荷摘录（≤4000 chars）经 `<untrusted_derived>` 包裹 + 闭合标签转义进续跑包 | test_repair_context | EVIDENCED |
 | 报告 | `STR21-134` | SWR21-024 | L1, L2 | COVERAGE.md 维度图例（union of lines, not sums）与 `coverage_holes` 洞清单前置于台账；洞清单合并 `unmet_context` 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式） | test_v21_fixes_regression, test_reporting | EVIDENCED |
 | 入口 | `STR21-135` | SWR21-013, SWR21-017 | L1, L2 | `--top-up` 可重复多桶成对应用（单短锁逐对结算）、逐桶回执含 `verify_sync_rule` 公式披露、不解除 paused | test_cli | EVIDENCED |
-| 流水线 | `STR21-136` | SWR21-013, SWR21-017, SWR21-018 | L1, L2 | 包预算三级优先（packet_max_chars > 窗口公式 > 16000）如实生效（24000 配置不回落）；prepare 扇出估算 est_hunt_packets/warnings 告警接线 | test_packet_budget_precedence, test_v21_fixes_regression | EVIDENCED |
+| 流水线 | `STR21-136` | SWR21-013, SWR21-017, SWR21-018 | L1, L2 | 包预算三级优先（packet_max_chars > 窗口公式 > 16000）如实生效（24000 配置不回落）；prepare 扇出估算 est_hunt_packets/warnings 告警接线；bucket_3 种子含扇出项 max(4, ⌈0.2×units⌉, ⌈0.1×est_hunt_packets⌉) 且未显式配置触底告警（RUN-LESSONS M3） | test_packet_budget_precedence, test_v21_fixes_regression, test_run_lessons_m_batch | EVIDENCED |
 | 报告 | `STR21-137` | SWR21-024 | L1 | fidelity_report 跨 run 分保真度披露：卷宗只读、按语言×保真层聚合裁决计数、缺失 null+原因、零排名声明 | test_fidelity_report | EVIDENCED |
 | 宿主 | `STR21-138` | SWR21-015 | L1, L5 | usage 信封已核证遥测字段（cost/上下文窗口/模型/缓存/子代理）：宿主缺即键不出现、unavailable 不增补、Codex 无 cost、过权威 Schema；适配器整封传入 + `build_usage` 九字段透传 usage.json | test_usage_envelope_claude_fields | EVIDENCED |
 | 报告 | `STR21-139` | SWR21-024 | L1 | cards_cited 引用率权威源=磁盘 result.json（X-01：账本回执瘦身曾致 5/5 run 恒 0/150）；缺盘回退账本回执 | test_v21_service_features | EVIDENCED |

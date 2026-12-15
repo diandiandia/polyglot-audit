@@ -106,6 +106,51 @@ class TestProbeIsolation(unittest.TestCase):
         self.assertEqual(int(summary["ceiling"]), 4)
         self.assertTrue(summary["stop_reason"].startswith("local_failure:"))
 
+    def test_baseline_failed_probe_cache_expires_quickly(self):
+        """RUN-LESSONS M2: a baseline-failed probe verdict is honest but its
+        evidence (one transient local outage) must not pin the NEXT driver
+        start at the conservative floor for the full hour -- the cache entry
+        expires on a short TTL so the next start re-probes. A normal summary
+        keeps the full TTL."""
+        import json as _json
+        import os
+        import tempfile
+        import time
+        from pathlib import Path as _Path
+        from auditkit.app.service import AuditService
+
+        tmp = _Path(tempfile.mkdtemp(prefix="probe-ttl-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        probes = tmp / "probes"
+        probes.mkdir()
+
+        def _write(stop_reason):
+            (probes / "concurrency.json").write_text(
+                _json.dumps({"ceiling": 0 if stop_reason == "baseline_failed" else 8,
+                             "stop_reason": stop_reason}),
+                encoding="utf-8",
+            )
+
+        def _age(seconds):
+            st = (probes / "concurrency.json").stat()
+            os.utime(probes / "concurrency.json", (time.time() - seconds, time.time() - seconds))
+
+        # Baseline-failed: fresh -> cached; aged past the short TTL -> re-probe.
+        _write("baseline_failed")
+        self.assertIsNotNone(AuditService._load_concurrency_probe(tmp))
+        _age(700)
+        self.assertIsNone(
+            AuditService._load_concurrency_probe(tmp),
+            "baseline_failed cache must expire on the short TTL (700s > 600s)",
+        )
+        _age(300)
+        self.assertIsNotNone(AuditService._load_concurrency_probe(tmp))
+
+        # Normal success keeps the full 3600s TTL at the same age.
+        _write("requested_reached")
+        _age(700)
+        self.assertIsNotNone(AuditService._load_concurrency_probe(tmp))
+
     def test_fork_for_probe_is_fresh_instance(self):
         adapter = ClaudeDriverAdapter(max_retries=5, timeout_seconds=99)
         clone = adapter.fork_for_probe()

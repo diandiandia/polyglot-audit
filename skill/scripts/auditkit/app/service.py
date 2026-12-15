@@ -887,9 +887,32 @@ class AuditService:
                 b2_limit = int(budgets_cfg.get("bucket_2_verify", b2_default))
                 # Bucket 3 always reserves High/Critical second-opinion capacity (SD §3.4:
                 # second opinion + optional S4); only the S4 share defaults to 0 and is
-                # gated separately (`s4_limit`) by `--enable-s4`.
-                b3_default = max(4, math.ceil(0.2 * max(1, len(dispatch_units))))
+                # gated separately (`s4_limit`) by `--enable-s4`. RUN-LESSONS M3
+                # (2026-12-13): second-opinion demand scales with CONFIRMED candidates,
+                # which scale with dispatch volume, so the seed also reads the fan-out
+                # estimate -- two real runs exhausted a units-only floor mid-run and
+                # needed repeated manual top-ups to drain second-opinion tails.
+                # (Precise calibration waits on the candidate-density baseline, D4.)
+                b3_default = max(
+                    4,
+                    math.ceil(0.2 * max(1, len(dispatch_units))),
+                    math.ceil(0.1 * est_hunt_packets),
+                )
                 b3_limit = int(budgets_cfg.get("bucket_3_escalate", b3_default))
+                if (
+                    "bucket_3_escalate" not in budgets_cfg
+                    and b3_limit <= max(4, math.ceil(0.2 * max(1, len(dispatch_units))))
+                ):
+                    # An EXPLICITLY configured bucket_3 is the operator's
+                    # decision -- only a DEFAULT that landed on the floor is a
+                    # hidden risk worth a warning (sf-002 disclosure pattern).
+                    prepare_warnings.append(
+                        f"bucket_3_escalate is at the units floor ({b3_limit}): second-opinion "
+                        "demand scales with confirmed findings, which the plan cannot predict at "
+                        "prepare time -- a run that confirms many candidates will exhaust it "
+                        "mid-run. Plan a resume --top-up bucket_3_escalate (or set budgets."
+                        "bucket_3_escalate explicitly)."
+                    )
 
                 budget_ledger = BudgetLedger(conn)
                 budget_ledger.init_three_buckets(
@@ -4854,6 +4877,13 @@ class AuditService:
         return 16000
 
     PROBE_CACHE_TTL_SECONDS = 3600
+    # RUN-LESSONS M2 (2026-12-13): a baseline-failed probe result must NOT
+    # pin the run at concurrency 1 for the full cache TTL -- one transient
+    # 429 during a real run's probe locked the dispatch tail at concurrency 1
+    # for hours. The conservative ceiling-0 verdict stays (local failure does
+    # not prove concurrency), but its cache entry expires quickly so the
+    # next driver start re-probes once the transient outage passes.
+    PROBE_BASELINE_FAILED_TTL_SECONDS = 600
 
     STRONG_SIGNAL_CATEGORY_MARKERS = (
         # Security-declaring an unexamined category in these domains stays a
@@ -5127,24 +5157,38 @@ class AuditService:
             return n
         raise InvalidInputError(f"--concurrency must be an integer or 'auto', got {value!r}")
 
-    @staticmethod
-    def _load_concurrency_probe(run_path: Path, ttl_seconds: int = PROBE_CACHE_TTL_SECONDS) -> Optional[Dict[str, Any]]:
+    @classmethod
+    def _load_concurrency_probe(cls, run_path: Path, ttl_seconds: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Fresh (mtime-based) probe summary from probes/concurrency.json, else None.
 
         Resume cycles reuse the probed ceiling instead of re-spending probe
         calls; stale or corrupt caches are ignored and re-probed (`sf-010`).
+        A `baseline_failed` summary expires on a much SHORTER TTL
+        (`PROBE_BASELINE_FAILED_TTL_SECONDS`): the verdict is honest but its
+        evidence (one transient local outage) does not warrant pinning the
+        next driver start at the conservative floor for a full hour
+        (RUN-LESSONS M2).
         """
         path = Path(run_path) / "probes" / "concurrency.json"
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not (isinstance(obj, dict) and obj.get("ceiling") is not None):
+            return None
+        if ttl_seconds is None:
+            ttl_seconds = (
+                cls.PROBE_BASELINE_FAILED_TTL_SECONDS
+                if obj.get("stop_reason") == "baseline_failed"
+                else cls.PROBE_CACHE_TTL_SECONDS
+            )
         try:
             age = time.time() - path.stat().st_mtime
             if age > ttl_seconds:
                 return None
-            obj = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:
             return None
-        if isinstance(obj, dict) and obj.get("ceiling") is not None:
-            return obj
-        return None
+        return obj
 
     @staticmethod
     def _save_concurrency_probe(run_path: Path, summary: Dict[str, Any]) -> None:
@@ -6939,8 +6983,29 @@ class AuditService:
                     "WHERE t.run_id = ? AND (u.attempt_id IS NULL OR u.availability = 'unavailable')",
                     (run_id,),
                 ).fetchone()["cnt"]
+                # RUN-LESSONS M4 (2026-12-13): an EXPIRED lease never executed,
+                # so it cannot consume tokens and must not depress the
+                # telemetry-coverage ratio -- but a FAILED attempt DID reach the
+                # host (its tokens are consumed and genuinely unmeasured), so it
+                # stays in the denominator. Split the composition out and carry
+                # it into the disclosure instead of one undifferentiated
+                # "<100% measured" signal.
+                _att_expired_no_usage = conn.execute(
+                    "SELECT count(*) AS cnt FROM attempts a JOIN tasks t ON a.task_id = t.task_id "
+                    "LEFT JOIN usage_records u ON u.attempt_id = a.attempt_id "
+                    "WHERE t.run_id = ? AND a.status = 'expired' "
+                    "AND (u.attempt_id IS NULL OR u.availability = 'unavailable')",
+                    (run_id,),
+                ).fetchone()["cnt"]
+                _att_measurable_total = max(0, _att_total - _att_expired_no_usage)
                 cost_tracker.set_usage_coverage(
-                    max(0, _att_total - _att_missing), _att_total
+                    max(0, _att_measurable_total - _att_missing),
+                    _att_measurable_total,
+                    denominator_note=(
+                        f"expired-pre-execution excluded: {_att_expired_no_usage}"
+                        if _att_expired_no_usage
+                        else None
+                    ),
                 )
                 # SDR21-038: retry/quarantine loss accounting from the ledger.
                 cost_tracker.set_loss_stats(self._attempt_loss_stats(conn, run_id))
@@ -7224,21 +7289,33 @@ class AuditService:
                 ):
                     incomplete_reasons.append(UNPROCESSED_UNITS_REASON)
 
-                has_budget_exhausted = any(
-                    e["event_type"] == "analysis_gap_recorded"
-                    and (e.get("payload") or {}).get("gap_kind") == "budget_exhausted"
-                    for e in events
-                )
-                if not has_budget_exhausted:
-                    queued_tasks_cnt = conn.execute(
-                        "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state IN ('pending', 'failed', 'queued')",
-                        (run_id,),
-                    ).fetchone()["cnt"]
-                    if queued_tasks_cnt > 0:
-                        b1_rem = BudgetLedger(conn).get_remaining(run_id, BUCKET_1_HUNT)
-                        b2_rem = BudgetLedger(conn).get_remaining(run_id, BUCKET_2_VERIFY)
-                        if b1_rem <= 0 or b2_rem <= 0:
-                            has_budget_exhausted = True
+                # RUN-LESSONS D3a (2026-12-13): budget exhaustion is a LIVE
+                # condition -- queued work exists AND the bucket that would
+                # fund it is empty. A historical `budget_exhausted` gap event
+                # no longer forces the terminal state by itself: the control
+                # -inbox top-up is the designed mid-run remediation, and a run
+                # that drained its queue after topping up is not honestly
+                # described as budget-exhausted (two real runs finalized
+                # incomplete through exactly this paradox). The event stays in
+                # the accounting trail (`coverage_gaps`).
+                _queued_by_kind: Dict[str, int] = {}
+                for _q in conn.execute(
+                    "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? "
+                    "AND state IN ('pending', 'failed', 'queued') GROUP BY kind",
+                    (run_id,),
+                ).fetchall():
+                    _queued_by_kind[str(_q["kind"])] = int(_q["cnt"])
+                has_budget_exhausted = False
+                if _queued_by_kind:
+                    b1_rem = BudgetLedger(conn).get_remaining(run_id, BUCKET_1_HUNT)
+                    b2_rem = BudgetLedger(conn).get_remaining(run_id, BUCKET_2_VERIFY)
+                    b3_rem = BudgetLedger(conn).get_remaining(run_id, BUCKET_3_ESCALATE)
+                    _hunt_queued = sum(n for k, n in _queued_by_kind.items() if k in ("hunt", "recon"))
+                    _verify_queued = sum(n for k, n in _queued_by_kind.items() if k == "verify")
+                    if (_hunt_queued > 0 and b1_rem <= 0) or (
+                        _verify_queued > 0 and b2_rem <= 0 and b3_rem <= 0
+                    ):
+                        has_budget_exhausted = True
                 if has_budget_exhausted:
                     incomplete_reasons.append("budget_exhausted")
 

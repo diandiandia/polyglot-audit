@@ -60,6 +60,7 @@ class CostTracker:
         self.candidate_count: Optional[int] = None
         self.usage_covered: Optional[int] = None
         self.usage_total: Optional[int] = None
+        self.usage_denominator_note: Optional[str] = None
         self.stage_tasks: Dict[str, int] = {"recon": 0, "hunt": 0, "verify": 0, "prove": 0, "report": 0}
         # O-03: executed tasks per stage (settled done / quarantined / failed
         # work actually processed), recorded by the LED wiring. Empty until a
@@ -178,10 +179,15 @@ class CostTracker:
         """Caller-supplied confirmed-candidate count for §6.10 rates."""
         self.candidate_count = count
 
-    def set_usage_coverage(self, covered: int, total: int) -> None:
-        """Caller-supplied usage telemetry coverage (G-2 §6.10: 带 token 用量的任务比例)."""
+    def set_usage_coverage(self, covered: int, total: int, denominator_note: Optional[str] = None) -> None:
+        """Caller-supplied usage telemetry coverage (G-2 §6.10: 带 token 用量的任务比例).
+
+        ``denominator_note`` carries the denominator composition (e.g. how many
+        attempts were excluded as expired-pre-execution, RUN-LESSONS M4) into
+        the metric disclosure."""
         self.usage_covered = covered
         self.usage_total = total
+        self.usage_denominator_note = denominator_note
 
     def set_protocol_overhead(self, overhead: int, source: str = "exact") -> None:
         """Record caller-supplied protocol-overhead telemetry (never defaulted).
@@ -361,6 +367,8 @@ class CostTracker:
             # nothing consumed".
             usage_ratio = round(self.usage_covered / self.usage_total, 4)
             usage_reason = f"denominator: {self.usage_total} attempts"
+            if self.usage_denominator_note:
+                usage_reason += f"; {self.usage_denominator_note}"
         else:
             usage_ratio = None
             usage_reason = "usage telemetry coverage not recorded"
