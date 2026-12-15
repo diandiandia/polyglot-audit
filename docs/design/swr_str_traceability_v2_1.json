@@ -1936,13 +1936,14 @@
       "layers": [
         "L1"
       ],
-      "clause": "GateEngine 安全关键前提 fail-closed 默认 False（three_roots_verified/portable_present/skill_review_present）、G1 校验 unmet_context_units 与全量 check_architecture_dag；budget_exhausted 终态理由按活条件判定（存在排队工作 ∧ 供资桶余额为零）；历史缺口事件仅留台账不单独强制 incomplete（RUN-LESSONS D3a）",
+      "clause": "GateEngine 安全关键前提 fail-closed 默认 False（three_roots_verified/portable_present/skill_review_present）、G1 校验 unmet_context_units 与全量 check_architecture_dag；budget_exhausted 终态理由按活条件判定（存在排队工作 ∧ 供资桶余额为零）；历史缺口事件仅留台账不单独强制 incomplete（RUN-LESSONS D3a）；budget_exhausted 活条件 + 事件级计数器降为披露残差、G1-1 队列排空 residual-pass、coverage_gap 事件不再独立强制 incomplete（RUN-LESSONS D3a/D3b）",
       "evidence": [
         "tests/contracts/test_contracts.py",
         "tests/cli/test_v21_fixes_regression.py",
         "tests/contracts/test_v21_registry_and_dag.py",
         "tests/e2e/test_gap_reconciliation_parity.py",
-        "tests/e2e/test_run_lessons_m_batch.py"
+        "tests/e2e/test_run_lessons_m_batch.py",
+        "tests/e2e/test_d2_d3_batch.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2179,10 +2180,11 @@
         "L1",
         "L2"
       ],
-      "clause": "COVERAGE.md 渲染覆盖维度语义图例（dimension_legend，标注区间并集口径 union of lines, not sums）与 finalize 终态值 coverage_holes 洞清单（前置于台账明细，超 50 条折叠为计数指针）；洞清单合并 unmet_context 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式呈现）",
+      "clause": "COVERAGE.md 渲染覆盖维度语义图例（dimension_legend，标注区间并集口径 union of lines, not sums）与 finalize 终态值 coverage_holes 洞清单（前置于台账明细，超 50 条折叠为计数指针）；洞清单合并 unmet_context 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式呈现）；complete-with-residual 结论标签（残差计数与回执同源）与未连接半链 record_kind 分型（frontier/sink_probe/other）（RUN-LESSONS D3b/D2-A）",
       "evidence": [
         "tests/cli/test_v21_fixes_regression.py",
-        "tests/reporting/test_reporting.py"
+        "tests/reporting/test_reporting.py",
+        "tests/e2e/test_d2_d3_batch.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

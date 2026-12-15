@@ -294,6 +294,26 @@ class GateEngine:
                     f"All {total_units} plan_scoped original units processed (excluding continuations)",
                 )
             )
+        elif ctx.get("queue_drained"):
+            # RUN-LESSONS D3b (2026-12-15): a unit whose tasks all reached
+            # terminal states but whose coverage still has gaps has those
+            # gaps in the single-predicate unmet book (same source as
+            # patch-holes); with the queue fully drained there is no
+            # in-run consumer left, so unit incompleteness is an accounted
+            # residual — G1-2 still blocks while the unmet book is
+            # non-empty, so nothing silently passes.
+            checks.append(
+                GateCheck(
+                    "G1-1",
+                    "Original Unit Completeness",
+                    "pass",
+                    (
+                        f"Residual-pass: {completed_units}/{total_units} original units fully processed; "
+                        "queue drained — remaining units' uncovered ranges are accounted in the "
+                        "unmet-context book (complete-with-residual)"
+                    ),
+                )
+            )
         else:
             checks.append(
                 GateCheck(
@@ -306,13 +326,9 @@ class GateEngine:
 
         skipped = ctx.get("unresolved_skipped_ranges") or ctx.get("skipped_ranges") or []
         unmet_context_units = ctx.get("unmet_context_units") or []
-        # Taxonomy (`RUN-LESSONS sf-004`): only real coverage holes block G1.
-        # Packet/hunter overflow records split into "uncovered_tail" (ranges
-        # dropped by caps -- a hole) vs "queued_followup" (split succeeded, tail
-        # became queued continuations -- bookkeeping). unexamined_categories are
-        # worker-declared cross-boundary scope (inherently present for library
-        # targets, growing with every hunt dispatch), so they are disclosed as
-        # declared_scope_categories instead of blocking completeness forever.
+        # Taxonomy (`RUN-LESSONS sf-004`): overflow records split into
+        # "uncovered_tail" (ranges dropped by caps) vs "queued_followup"
+        # (split succeeded, tail became queued continuations -- bookkeeping).
         overflows = ctx.get("overflow_records") or []
         overflow_holes = ctx.get("overflow_holes")
         if overflow_holes is None:
@@ -324,17 +340,33 @@ class GateEngine:
         declared_scope = int(ctx.get("declared_scope_categories", len(unexamined_blockers)))
         bookkeeping = int(ctx.get("overflow_bookkeeping", len(overflows) - len(overflow_holes)))
 
-        if skipped or unexamined_blockers or overflow_holes or unmet_context_units:
+        # RUN-LESSONS D3b (2026-12-15, three-run evidence): the ACTIONABLE
+        # book is the single-predicate unmet set -- the same computation
+        # patch-holes consumes, so a non-empty book always has an in-run
+        # consumer and must block `complete`. The event-level counters
+        # (skipped_ranges declarations, uncovered-tail overflow,
+        # strong-signal unexamined categories) have NO in-run consumer:
+        # their range truth lives in the unmet book / they are inherently
+        # unconsumable, and blocking `complete` forever on them made three
+        # real converged runs permanently incomplete (one gen-2 run: 911
+        # overflow + 300 strong-signal + 38 skipped declarations with the
+        # queue drained and budgets settled). They are DISCLOSED
+        # residuals: the pass message names every count, the finalize
+        # receipt carries `complete_residual`, and the report first screen
+        # renders the same numbers. (D2-B overflow→followup tasks would
+        # give overflow a consumer and move it back to actionable.)
+        if unmet_context_units:
             checks.append(
                 GateCheck(
                     "G1-2",
                     "Analysis Gaps & Overflow",
                     "fail",
                     (
-                        f"Undigested coverage holes block complete: "
+                        f"Actionable coverage book non-empty: unmet_context_units={len(unmet_context_units)} "
+                        f"(consumable via resume --patch-holes); disclosed residual: "
                         f"skipped_ranges={len(skipped)}, uncovered_tail_overflow={len(overflow_holes)}, "
-                        f"unexamined_blockers={len(unexamined_blockers)}, unmet_context_units={len(unmet_context_units)}; "
-                        f"disclosed non-blocking: declared_scope_categories={declared_scope}, "
+                        f"unexamined_blockers={len(unexamined_blockers)}; "
+                        f"declared_scope_categories={declared_scope}, "
                         f"queued_followup_overflow={bookkeeping}"
                     ),
                 )
@@ -346,8 +378,11 @@ class GateEngine:
                     "Analysis Gaps & Overflow",
                     "pass",
                     (
-                        "No unresolved coverage holes or packet overflows; "
-                        f"disclosed non-blocking: declared_scope_categories={declared_scope}, "
+                        "Actionable coverage book exhausted (unmet_context_units=0); "
+                        "complete-with-residual, structural residual disclosed: "
+                        f"skipped_ranges={len(skipped)}, uncovered_tail_overflow={len(overflow_holes)}, "
+                        f"unexamined_blockers={len(unexamined_blockers)}; "
+                        f"declared_scope_categories={declared_scope}, "
                         f"queued_followup_overflow={bookkeeping}"
                     ),
                 )

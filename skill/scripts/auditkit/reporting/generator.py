@@ -974,8 +974,34 @@ class ReportGenerator:
             lines.append(f"  - {sample}{more} — {t('gaps_full_list')}")
         else:
             lines.append(f"  - {t('no_terminal_gaps')}")
+        # RUN-LESSONS D3b: a complete-with-residual run discloses the same
+        # structural counts the receipt carried (single source: finalize
+        # classification) — the conclusion may not read as a bare
+        # "complete" while structural residual exists.
+        residual = coverage_summary.get("complete_residual")
+        if residual:
+            res_parts = [
+                f"uncovered_tail_overflow={residual.get('uncovered_tail_overflow', 0)}",
+                f"strong_signal_unexamined={residual.get('strong_signal_unexamined', 0)}",
+                f"unresolved_skipped_ranges={residual.get('unresolved_skipped_ranges', 0)}",
+            ]
+            if residual.get("unprocessed_units"):
+                res_parts.append(f"unprocessed_units={residual['unprocessed_units']}")
+            lines.append(f"- **{t('complete_residual_label')}**: {', '.join(res_parts)}")
         if half_chains:
-            lines.append(f"- **{t('half_chain_section').strip('# ').strip()}**: {len(half_chains)}")
+            # RUN-LESSONS D2-A: the unconnected half-chain count is
+            # stratified by record kind — frontier leads (exploratory) vs
+            # sink_probe (sink-probe evidence exists; D2-B follow-up
+            # candidates). Unknown kinds keep an explicit bucket.
+            fk = sum(1 for h in half_chains if h.get("record_kind") == "frontier")
+            sk = sum(1 for h in half_chains if h.get("record_kind") == "sink_probe")
+            ok = len(half_chains) - fk - sk
+            strat = f"{t('half_chain_frontier')}={fk}, {t('half_chain_sink_probe')}={sk}"
+            if ok:
+                strat += f", other={ok}"
+            lines.append(
+                f"- **{t('half_chain_section').strip('# ').strip()}**: {len(half_chains)} ({strat})"
+            )
         if cap_warn:
             lines.append("")
             lines.append(

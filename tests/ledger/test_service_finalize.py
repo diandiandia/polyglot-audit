@@ -220,7 +220,11 @@ class TestServiceFinalize(unittest.TestCase):
         self.assertTrue(any("budget_exhausted" in r for r in fin["incomplete_reasons"]))
 
     def test_finalize_incomplete_after_quarantine(self):
-        """Quarantined tasks are coverage gaps and yield an incomplete run (DSR-065)."""
+        """Quarantined tasks are coverage gaps: disclosed in the trail, and the
+        run stays incomplete because the quarantined ranges are in the
+        actionable unmet book (RUN-LESSONS D3b single-predicate semantics —
+        the old duplicate event-level `coverage_gaps_present` reason is gone,
+        the blocking job belongs to G1/unmet)."""
         prep, config = self._prepared_run()
         run_id, run_dir = prep["run_id"], Path(config["run_dir"])
         claim = self.app.next(run_id, run_dir, batch_size=1)[0]
@@ -236,8 +240,12 @@ class TestServiceFinalize(unittest.TestCase):
 
         fin = self.app.finalize(run_id, run_dir, findings=[])
         self.assertEqual(fin["final_state"], "incomplete")
-        self.assertTrue(any("coverage_gaps" in r for r in fin["incomplete_reasons"]))
         self.assertEqual(len(fin["coverage_gaps"]), 1)
+        self.assertTrue(
+            any("gate_failed" in r or "unprocessed_units" in r for r in fin["incomplete_reasons"]),
+            f"quarantined ranges must block via the actionable book, got {fin['incomplete_reasons']}",
+        )
+        self.assertNotIn("coverage_gaps_present", fin["incomplete_reasons"])
 
     # ------------------------------------------------------------------
     # DSR-076: complete path with real gate inputs and usage (DSR-033)

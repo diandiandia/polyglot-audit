@@ -205,14 +205,25 @@ class TestSWR026RuntimeGates(unittest.TestCase):
             "reason": "per-unit continuation cap 8 reached (10 existing cont: tasks); remaining ranges stay uncovered",
             "disposition": "uncovered_tail",
         }
-        # Explicit dispositions: followup passes, tail blocks.
+        # Explicit dispositions: followup is bookkeeping; an uncovered tail
+        # is a hole — under RUN-LESSONS D3b it is a DISCLOSED residual (the
+        # gate passes and names the count; the actionable unmet book still
+        # blocks, see test_f9 below / test_d2_d3_batch).
         self.assertEqual(_g1(2, 2, [split_ok], 5).status, "pass")
-        self.assertEqual(_g1(2, 2, [cap_hole], 5).status, "fail")
+        res_tail = _g1(2, 2, [cap_hole], 5)
+        res_tail_check = [c for c in res_tail.checks if c.check_id == "G1-2"][0]
+        self.assertEqual(res_tail.status, "pass")
+        self.assertIn("uncovered_tail_overflow=1", res_tail_check.message)
         # Legacy reason-only events classify by their recorded reason shape.
         legacy_split = {"gap_kind": "packet_overflow", "reason": split_ok["reason"]}
         legacy_tail = {"gap_kind": "packet_overflow", "reason": cap_hole["reason"]}
         self.assertEqual(_g1(2, 2, [legacy_split], 5).status, "pass")
-        self.assertEqual(_g1(2, 2, [legacy_tail], 5).status, "fail")
+        res_legacy_tail = _g1(2, 2, [legacy_tail], 5)
+        self.assertEqual(res_legacy_tail.status, "pass")
+        self.assertIn(
+            "uncovered_tail_overflow=1",
+            [c for c in res_legacy_tail.checks if c.check_id == "G1-2"][0].message,
+        )
         # Declared scope (unexamined) is disclosed, non-blocking.
         self.assertEqual(_g1(2, 2, [], 5).status, "pass")
         ctx = {
@@ -226,9 +237,12 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         self.assertIn("declared_scope_categories=39", g12[0].message)
 
 
-    def test_f9_strong_signal_unexamined_still_blocks(self):
-        """F9 compensating control: security-domain declared categories keep
-        blocking completeness; ordinary out-of-snapshot scope stays disclosed."""
+    def test_f9_strong_signal_unexamined_disclosed(self):
+        """F9 compensating control, D3b semantics: security-domain declared
+        categories are still DETECTED by the strong-signal word list and
+        PROMINENTLY DISCLOSED (gate message + complete_residual + first
+        screen) — they no longer block completeness forever (no in-run
+        consumer); ordinary out-of-snapshot scope stays disclosed."""
         from auditkit.app.service import AuditService
         is_strong = AuditService._is_strong_signal_unexamined
         self.assertTrue(is_strong("unexamined: OIDC token validation consumers"))
@@ -244,8 +258,11 @@ class TestSWR026RuntimeGates(unittest.TestCase):
             "declared_scope_categories": 5, "revision": 5,
         }
         res = _ENGINE.evaluate("", "G1", ctx)
-        self.assertEqual(res.status, "fail")
-        self.assertIn("unexamined_blockers=1", res.reason or "")
+        self.assertEqual(res.status, "pass")
+        self.assertIn(
+            "unexamined_blockers=1",
+            [c for c in res.checks if c.check_id == "G1-2"][0].message,
+        )
 
 
     def test_g1_uncovered_tail_reasons(self):

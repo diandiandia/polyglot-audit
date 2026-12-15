@@ -60,6 +60,10 @@ LABELS: Dict[str, Dict[str, str]] = {
         "confirmed_findings": "Confirmed Findings",
         "terminal_gaps": "Terminal Coverage Gaps",
         "no_terminal_gaps": "none disclosed (empty gap list is shown explicitly, never omitted)",
+        # RUN-LESSONS D3b/D2-A: complete-with-residual label + half-chain stratification.
+        "complete_residual_label": "Complete (with residual disclosure)",
+        "half_chain_frontier": "frontier",
+        "half_chain_sink_probe": "sink_probe",
         "coverage_trail": "accounting-trail entries",
         "gaps_full_list": "full list: COVERAGE.md 'Coverage holes'",
         "needs_validation": "Needs Validation",
@@ -198,6 +202,10 @@ LABELS: Dict[str, Dict[str, str]] = {
         "confirmed_findings": "已确认发现 (Confirmed Findings)",
         "terminal_gaps": "终态覆盖缺口 (Terminal Coverage Gaps)",
         "no_terminal_gaps": "无（空清单显式呈现，不省略）",
+        # RUN-LESSONS D3b/D2-A：complete-with-residual 标签与半链分型。
+        "complete_residual_label": "complete（含残差披露）",
+        "half_chain_frontier": "frontier 型（探索前沿）",
+        "half_chain_sink_probe": "sink_probe 型（带汇点探测证据）",
         "coverage_trail": "台账记账条目",
         "gaps_full_list": "完整清单见 COVERAGE.md『Coverage holes』",
         "needs_validation": "待验证 (Needs Validation)",

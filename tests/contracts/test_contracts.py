@@ -394,7 +394,10 @@ class TestContractsV21(unittest.TestCase):
             {"plan_units": g1_units, "completed_unit_ids": {"u-orig-1"}, "revision": 1},
         )
         self.assertEqual(g1.status, "pass")
-        g1_gap = engine.evaluate(
+        # RUN-LESSONS D3b: skipped declarations are disclosed residual — the
+        # gate passes and NAMES the count; the actionable book (unmet) still
+        # blocks.
+        g1_skipped = engine.evaluate(
             "run-1",
             "G1",
             {
@@ -404,7 +407,23 @@ class TestContractsV21(unittest.TestCase):
                 "revision": 1,
             },
         )
+        self.assertEqual(g1_skipped.status, "pass")
+        self.assertIn(
+            "skipped_ranges=1",
+            [c for c in g1_skipped.checks if c.check_id == "G1-2"][0].message,
+        )
+        g1_gap = engine.evaluate(
+            "run-1",
+            "G1",
+            {
+                "plan_units": g1_units,
+                "completed_unit_ids": {"u-orig-1"},
+                "unmet_context_units": ["u-orig-1"],
+                "revision": 1,
+            },
+        )
         self.assertEqual(g1_gap.status, "fail")
+        self.assertIn("unmet_context_units=1", g1_gap.reason or "")
 
         # G2 conservation + second opinion enforcement
         g2_fail = engine.evaluate(

@@ -438,7 +438,14 @@ class TestV21ServiceFeatures(unittest.TestCase):
         self.assertIn("skipped_ranges", gap_kinds)
 
         fin = self.app.finalize(run_id, run_dir)
-        self.assertEqual(fin["final_state"], "incomplete")
+        # RUN-LESSONS D3b: with the queue drained, skipped/unexamined
+        # declarations are disclosed residual — the run completes and the
+        # receipt names the counts; the skipped-retry cap and gap-event
+        # assertions above remain the core of this test.
+        self.assertEqual(fin["final_state"], "complete")
+        residual = fin.get("complete_residual") or {}
+        self.assertEqual(residual.get("unresolved_skipped_ranges"), 1)
+        self.assertEqual(residual.get("strong_signal_unexamined"), 0)
 
     # ---------------------------------------------- enable_s4 (SandboxUnavailable + E2->E3 prove)
     def test_enable_s4_sandbox_unavailable_keeps_e2_and_valid_sandbox_upgrades_e3(self):

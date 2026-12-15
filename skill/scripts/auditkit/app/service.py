@@ -7060,6 +7060,24 @@ class AuditService:
                     self._plan_unit_missing_ranges(plan_dispatch_units, ctx_intervals_by_path)
                 )
                 unmet_context_units: List[str] = sorted(missing_ranges_by_unit)
+                # RUN-LESSONS D3b: G1-1's live condition — an incomplete
+                # unit with queued work is actionable (fail); with the
+                # queue fully drained its ranges live in the unmet book
+                # and the unit incompleteness is an accounted residual.
+                _drain_pending = conn.execute(
+                    "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? "
+                    "AND state IN ('pending', 'failed', 'queued')",
+                    (run_id,),
+                ).fetchone()["cnt"]
+                _drain_inflight = conn.execute(
+                    """
+                    SELECT count(*) AS cnt FROM attempts a
+                    JOIN tasks t ON a.task_id = t.task_id
+                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND a.expires_at >= ?
+                    """,
+                    (run_id, utc_now_iso()),
+                ).fetchone()["cnt"]
+                queue_drained = _drain_pending == 0 and _drain_inflight == 0
                 overflow_records = [
                     e["payload"]
                     for e in events
@@ -7111,6 +7129,7 @@ class AuditService:
                     ],
                     "declared_scope_categories": len(unresolved_unexamined),
                     "unmet_context_units": unmet_context_units,
+                    "queue_drained": queue_drained,
                     "revision": current_rev,
                 }
                 if plan_dispatch_units:
@@ -7328,14 +7347,16 @@ class AuditService:
                             "reason": f.get("unverified_reason") or "; ".join(f.get("blockers", [])) or None,
                         })
 
-                coverage_gap_events = [
-                    e for e in events
-                    if e["event_type"] == "analysis_gap_recorded"
-                    and (e.get("payload") or {}).get("gap_kind") in ("coverage_gap", "termination_uncertain_budget_retained")
-                ]
-                if coverage_gap_events:
-                    incomplete_reasons.append("coverage_gaps_present")
-
+                # RUN-LESSONS D3b: `coverage_gap` events (task quarantines,
+                # collector disclosures) are accounting-trail entries whose
+                # range truth lives in the single-predicate unmet book —
+                # G1-2 already blocks while that book is non-empty. The
+                # event list stays in `coverage_gaps` (trail) and in
+                # `complete_residual` disclosure on complete; it no longer
+                # duplicates the actionable book as an incomplete reason.
+                # `termination_uncertain_budget_retained` keeps its own
+                # dedicated blocking reason below (unknown execution state
+                # must never finalize complete).
                 budget_retained_events = [
                     e for e in events
                     if e["event_type"] == "analysis_gap_recorded"
@@ -7351,6 +7372,36 @@ class AuditService:
                     "complete" if pre_gates_passed and not incomplete_reasons else "incomplete"
                 )
 
+                # RUN-LESSONS D3b: a complete run with structural residual
+                # publishes WHAT it is NOT claiming — every count is the
+                # same number the G1-2 pass message disclosed. Incomplete
+                # runs carry no residual block (their gaps are already the
+                # blocking subject of incomplete_reasons).
+                complete_residual: Optional[Dict[str, Any]] = None
+                if provisional_state == "complete":
+                    _res_counts = {
+                        "uncovered_tail_overflow": len(overflow_holes),
+                        "strong_signal_unexamined": len(
+                            g1_ctx.get("unexamined_blockers") or []
+                        ),
+                        "unresolved_skipped_ranges": len(unresolved_skipped),
+                        "declared_scope_categories": int(
+                            g1_ctx.get("declared_scope_categories") or 0
+                        ),
+                        "unprocessed_units": max(
+                            0,
+                            len(g1_ctx.get("plan_units") or [])
+                            - len(g1_ctx.get("completed_unit_ids") or []),
+                        ),
+                    }
+                    if any(_res_counts.values()):
+                        _res_counts["note"] = (
+                            "complete-with-residual (RUN-LESSONS D3b): actionable coverage "
+                            "book exhausted (unmet_context_units=0); the counts below are "
+                            "disclosed structural residual with no in-run consumer"
+                        )
+                        complete_residual = _res_counts
+
                 accounting_events = [
                     e for e in events if e["event_type"] == "analysis_gap_recorded"
                 ]
@@ -7365,6 +7416,10 @@ class AuditService:
                 # SDR21-036 first screen: the terminal gap list is split from
                 # the historical accounting trail, both counts shown.
                 coverage_summary["coverage_gaps_total"] = len(accounting_events)
+                # RUN-LESSONS D3b: first screen renders the same residual the
+                # receipt disclosed (single source: the classification above).
+                if complete_residual is not None:
+                    coverage_summary["complete_residual"] = complete_residual
 
                 # SR-014 / DSR-070: assemble the real run statistics and hand them to
                 # the report generator as self-review inputs. Every input below is
@@ -7692,6 +7747,7 @@ class AuditService:
                         "G4": g4_res.status,
                     },
                     "incomplete_reasons": incomplete_reasons,
+                    "complete_residual": complete_residual,
                     "unverified": unverified,
                     "verify": verify_stats,
                     "second_opinion_pending": second_opinion_pending,
