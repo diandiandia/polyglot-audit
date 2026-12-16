@@ -185,7 +185,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 决议来源 | 两运行实锤（zcode O-05 + 本次大型多语言运行）：packet 溢出的 continuation 以纯行数分块（1500 行），长行内容上单块仍超字符预算 → 串行链在深度帽 3 处截断，单运行 642 次尾部永久欠覆盖——与 [DA-10] 全量覆盖语义冲突。包容量本质是字符预算（PacketBuilder max_chars=16000），分块必须同口径。 |
+| 决议来源 | 两运行实锤（大型单语言库运行 O-05 + 大型多语言运行）：packet 溢出的 continuation 以纯行数分块（1500 行），长行内容上单块仍超字符预算 → 串行链在深度帽 3 处截断，单运行 642 次尾部永久欠覆盖——与 [DA-10] 全量覆盖语义冲突。包容量本质是字符预算（PacketBuilder max_chars=16000），分块必须同口径。 |
 | 决议内容 | ① continuation 余量按**估算字符预算**贪婪装包：行宽取自冻结 manifest 的 bytes/line_count（程序自有事实，非模型估计），未知路径回退 80 字符/行。② 每批一个真实 continuation 任务（task_key 含批次号，并行友好非串行链）；批数随尾部规模自然增长。③ 深度帽保留为**环保护**（默认 3→8），超出仍诚实丢弃并记 packet_overflow；④ 两个上界均可经 run_config 配置：packet_continuation_max_depth（默认 8）、packet_continuation_budget_chars（默认 13600 ≈ 包容量 × 0.85）；非法值回退安全默认。 |
 | 设计出处 | DSR-059（拆分或标缺口、禁止隐式截断——批处理即"拆分"的并行实现）、DSR-034（覆盖登记：批区间入 continuation 单元）、[DA-10]（截断即欠覆盖，全量语义下为最后手段）。 |
 | 代码位置 | app/service.py（_continuation_config / _manifest_widths / _enqueue_packet_continuation 重写）、schemas/run_config.schema.json（2 新键）。测试：tests/e2e/test_continuation_batching.py（长线文件全尾覆盖 ≥5 批、行联合覆盖、零深度帽丢弃、无链加深；深度帽守卫；坏配置回退）。 |

@@ -122,11 +122,19 @@ class TestRealHoldoutCorpus(unittest.TestCase):
                 )
 
     def test_real_holdout_files_leak_zero_target_tokens(self):
-        forbidden = (
-            "symfony", "httpsf", "actionpack", "rails", "rack", "aspnetcore",
-            "kestrel", "httpfoundation", "maintainwise", "binaryfileresponse",
-            "requestmatcher", "kestrelserver", "msquic",
+        # 2026-12-15 review: the real target-token blacklist must NOT be
+        # hardcoded in tracked test source (the list itself is the leak).
+        # It lives in the local, gitignored
+        # tests/model_eval/forbidden_tokens.local.json — same contract as
+        # test_verdict_shape_samples (absent file -> honest skip; the
+        # fixtures stay fictional either way).
+        banned_file = (
+            Path(__file__).resolve().parent.parent
+            / "model_eval" / "forbidden_tokens.local.json"
         )
+        if not banned_file.exists():
+            self.skipTest("no local forbidden-token list; fixtures are fictional either way")
+        forbidden = [str(t).lower() for t in json.loads(banned_file.read_text(encoding="utf-8"))]
         offenders = []
         for p in REAL_HOLDOUT_DIR.rglob("*"):
             if not p.is_file() or p.suffix == ".md":

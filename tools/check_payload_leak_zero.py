@@ -41,8 +41,14 @@ def load_terms(terms_file: Path) -> list:
     return terms
 
 
-def scan(paths: list, terms: list) -> list:
-    """Return [(path, lineno, term)] for every leak hit."""
+def scan(paths: list, terms: list, exclude_file: Path | None = None) -> list:
+    """Return [(path, lineno, term)] for every leak hit.
+
+    ``exclude_file`` (resolved during comparison) skips one file — used for
+    the terms list itself, the only file that legitimately contains the
+    target tokens (2026-12-15 review: scanning the repo root used to flag
+    the checker's own blacklist).
+    """
     hits: list = []
     lowered = [(t, t.lower()) for t in terms]
     for root in paths:
@@ -57,6 +63,8 @@ def scan(paths: list, terms: list) -> list:
                 and p.suffix.lower() not in SKIP_SUFFIXES
             )
         for p in candidates:
+            if exclude_file is not None and p.resolve() == exclude_file.resolve():
+                continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -109,7 +117,7 @@ def main(argv: list | None = None) -> int:
         derived = terms_from_lessons(args.terms_from_lessons)
         print(f"derived {len(derived)} term(s) from lessons: {args.terms_from_lessons}")
         terms.extend(t for t in derived if t not in terms)
-    hits = scan(args.paths, terms)
+    hits = scan(args.paths, terms, exclude_file=terms_file)
     if hits:
         print(f"LEAK ZERO CHECK FAILED: {len(hits)} hit(s)")
         for path, lineno, term in hits[:20]:
