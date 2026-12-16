@@ -637,6 +637,12 @@ class EventStore:
                         (int(lim), settled_val, reserved_val, json.dumps(merged_meta), run_id, b_id),
                     )
                 else:
+                    # v2.1 boundary (2026-12-15 review): `budget_adjusted`
+                    # payloads carry no `mode` field, so the original policy
+                    # is not event-sourced; every v2.1 bucket initializes as
+                    # 'enforced' (see BudgetLedger.init_three_buckets). If a
+                    # non-enforced mode is ever introduced, extend the
+                    # `budget_adjusted` payload FIRST so salvage can replay it.
                     self.conn.execute(
                         """
                         INSERT INTO budget_dimensions (run_id, dimension, mode, limit_val, settled, reserved, unit, metadata_json)

@@ -615,7 +615,6 @@ class Collector:
     def freeze(
         self,
         target: Path | str,
-        scope: Dict[str, Any],
         snapshot_dest_dir: Path | str,
         *,
         is_excluded_fn: Optional[Callable[[str], Tuple[bool, str]]] = None,

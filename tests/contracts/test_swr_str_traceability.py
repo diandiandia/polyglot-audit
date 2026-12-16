@@ -162,7 +162,7 @@ class TestSwrStrTraceability(unittest.TestCase):
         self.assertEqual(int(chain_m.group(1)), len(self.strs))
 
     def test_full_chain_counts_consistent_with_sdr_swr_binding(self):
-        # Cross-check with the SDR<->SWR binding baseline: same 25 SWRs, and the
+        # Cross-check with the SDR<->SWR binding baseline: same 29 SWRs, and the
         # five-layer structure (SDR21-039..043) is mirrored by STR L-tags.
         other = json.loads(
             (DESIGN_DIR / "requirements_traceability_v2_1.json").read_text(encoding="utf-8")

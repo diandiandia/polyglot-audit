@@ -62,7 +62,7 @@ class TestV21SnapshotIsolationAndSharing(unittest.TestCase):
     def test_mount_shared_unprivileged_hardlink_survives_prior_delete_and_privileged_blocks_hardlink(self):
         collector = Collector()
         rules = ExclusionRules()
-        m1 = collector.freeze(self.target, {}, self.run1 / "snapshot", is_excluded_fn=rules.evaluate)
+        m1 = collector.freeze(self.target, self.run1 / "snapshot", is_excluded_fn=rules.evaluate)
         self.assertEqual(validate(m1.to_dict(), load_schema("snapshot_manifest")), [])
 
         # Privileged UID (euid=0) must refuse hardlink and fall back to copy on auto
@@ -92,7 +92,7 @@ class TestV21SnapshotIsolationAndSharing(unittest.TestCase):
     def test_mount_shared_verifies_source_write_bits_before_linking(self):
         """SDR21-006: write-bit verification precedes os.link; failure never yields a hardlink."""
         collector = Collector()
-        collector.freeze(self.target, {}, self.run1 / "snapshot", is_excluded_fn=ExclusionRules().evaluate)
+        collector.freeze(self.target, self.run1 / "snapshot", is_excluded_fn=ExclusionRules().evaluate)
         calls = []
         real_verify = Collector._lock_and_verify_readonly
         real_link = Collector._hardlink_tree

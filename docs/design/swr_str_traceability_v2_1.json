@@ -7,7 +7,7 @@
     "test_traceability_doc": "SWR_STR_TRACEABILITY_V2_1.md"
   },
   "rules": {
-    "completeness": "every SWR21-xxx (28 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
+    "completeness": "every SWR21-xxx (29 items) is covered by at least one STR21-yyy; every STR21-yyy traces back to at least one SWR21-xxx and cites at least one real test asset that exists in the repository",
     "no_orphans": true,
     "bidirectional": true,
     "layers_valid": [
@@ -625,7 +625,8 @@
       "clause": "unexamined_categories 零派生；残余按 G1 gap 分类学：强信号域声明（词表命中，写时 strong_signal / 读时文本回判）阻断 complete，普通跨边界声明转 declared_scope_categories 非阻断披露（SDR21-056/SWR21-027 批改写）",
       "evidence": [
         "tests/cli/test_v21_service_features.py",
-        "tests/swr/test_swr_026.py"
+        "tests/swr/test_swr_026.py",
+        "tests/e2e/test_d2_d3_batch.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2103,7 +2104,8 @@
       "clause": "classify_overflow_payload 溢出分类：程序侧写时 disposition 可信、worker 提交剥离 disposition 后按 reason 保守回判（无形态默认 uncovered_tail）；G1-2 仅强信号 unexamined_blockers 与 uncovered_tail/skipped/unmet 阻断，declared_scope_categories 非阻断披露进检查消息",
       "evidence": [
         "tests/swr/test_swr_026.py",
-        "tests/e2e/test_pipeline_closure.py"
+        "tests/e2e/test_pipeline_closure.py",
+        "tests/e2e/test_d2_d3_batch.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2313,11 +2315,12 @@
       "layers": [
         "L1"
       ],
-      "clause": "长锁冲突下 `resume` 让渡命令经 `ControlInbox` 投递 `cede` 请求并在 driver tick 消费执行 `cede_bucket2_to_bucket3`（未结任务存在时拒绝并记录原因）；`salvage_run` 重放事件流时完整保留 `rating_adjusted` 评级修改并调用 `cleanup_orphaned_temps` 清理孤立暂存文件",
+      "clause": "长锁冲突下 `resume` 让渡命令经 `ControlInbox` 投递 `cede` 请求并在 driver tick 消费执行 `cede_bucket2_to_bucket3`（未结任务存在时拒绝并记录原因）；`salvage_run` 重放事件流时完整保留 `rating_adjusted` 评级修改并调用 `cleanup_orphaned_temps` 清理孤立暂存文件；区间投影从磁盘回执再水化（insert-only 幂等、存留行不重复）",
       "evidence": [
         "tests/ledger/test_reserve_integrity.py",
         "tests/cli/test_v21_fixes_regression.py",
-        "tests/ledger/test_event_replay.py"
+        "tests/ledger/test_event_replay.py",
+        "tests/ledger/test_salvage_interval_rehydration.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -2356,6 +2359,21 @@
       "clause": "同根因聚类派生视图（RUN-LESSONS D1）：键=指纹归一化 sink path+symbol 回退 sink dict（build_clusters/render_cluster_section）；仅 confirmed、单例不入组且显式计数、成员链不合并；成员/簇确定性排序相同输入逐字节恒等；诚实披露\"同汇点≠同缺陷类\"；SECURITY-ISSUES.md 附加节空态显式",
       "evidence": [
         "tests/reporting/test_clusters.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-145",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "SKILL.md CLI 表覆盖守卫（外评五 2026-12-15）：12 子命令齐全；resume 的 --patch-holes/--top-up/--cede-verify/--salvage、run 的 --concurrency auto/--task-timeout、finalize --adjudicate、report 的 --merge-runs/--out-dir/--export 等关键恢复/修复 flag 与 incomplete 补洞消费路径（patch: 任务键、裸 resume 拒绝）在 SKILL.md 显呈现；追溯文档全篇陈旧计数（57/28/25）反回归",
+      "evidence": [
+        "tests/contracts/test_skill_md_flag_guard.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

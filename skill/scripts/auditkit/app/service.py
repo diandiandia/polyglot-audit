@@ -3485,7 +3485,7 @@ class AuditService:
                 # the candidate_deduplicated event (replayed by salvage) and
                 # candidates/final.json's dedup_records.
                 self._patch_verify_spec_with_merged_source(
-                    conn, run_id, merge["representative_id"], mid, in_tx=in_tx
+                    conn, run_id, merge["representative_id"], mid
                 )
             self._record_gap(
                 store,
@@ -3527,8 +3527,6 @@ class AuditService:
         run_id: str,
         representative_id: str,
         merged_candidate_id: str,
-        *,
-        in_tx: bool = False,
     ) -> None:
         """Record a merged duplicate on an already-enqueued representative's verify spec.
 
@@ -4489,25 +4487,6 @@ class AuditService:
     # ------------------------------------------------------------------
     # §10.1 dossier alignment: candidates/ and findings/<id>/ publication.
     # ------------------------------------------------------------------
-    def _publish_dossier_records(
-        self,
-        art_mgr: ArtifactManager,
-        run_id: str,
-        findings: List[Dict[str, Any]],
-        events: List[Dict[str, Any]],
-    ) -> None:
-        """Delegate dossier candidate/finding publication to `auditkit.app.dossier_ops`."""
-        dossier_ops.publish_dossier_records(
-            art_mgr,
-            run_id,
-            findings,
-            events,
-            candidate_pool_kind=CANDIDATE_POOL_ARTIFACT_KIND,
-            finding_record_kind=FINDING_RECORD_ARTIFACT_KIND,
-            finding_history_kind=FINDING_HISTORY_ARTIFACT_KIND,
-            transition_event_types=FINDING_TRANSITION_EVENT_TYPES,
-        )
-
     def _collect_final_candidates(self, conn: Any, run_id: str) -> List[Dict[str, Any]]:
         return dossier_ops.collect_final_candidates(conn, run_id)
 
@@ -6206,6 +6185,79 @@ class AuditService:
             raise InvalidInputError("Invalid --top-up specification: no bucket/amount pairs given")
         return pairs
 
+    def _rehydrate_coverage_intervals(self, conn: Any, run_id: str, run_path: Path) -> Dict[str, int]:
+        """Rebuild the coverage_intervals projection from on-disk receipts.
+
+        2026-12-15 review (salvage blind spot): ``coverage_intervals`` is a
+        direct-write projection that event replay does NOT rebuild. If
+        corruption damages its rows while the events page still passes
+        ``quick_check``, a salvaged run would finish with missing/gone
+        intervals and G1/patch-holes would misread planned ranges as unmet.
+        The submitted worker_result payloads survive on disk
+        (``tasks/<id>/result.json``), so salvage rehydrates the projection
+        from those receipts. Insert-only: intact rows are kept (partial
+        damage loses nothing), and rows are deduplicated on
+        (attempt_id, dimension, path, start_line, end_line).
+        """
+        import json as _json
+
+        tasks_dir = run_path / "tasks"
+        if not tasks_dir.is_dir():
+            return {"tasks_read": 0, "intervals_rehydrated": 0, "malformed_skipped": 0}
+        existing = {
+            (r["attempt_id"], r["dimension"], r["path"], int(r["start_line"]), int(r["end_line"]))
+            for r in conn.execute(
+                "SELECT attempt_id, dimension, path, start_line, end_line FROM coverage_intervals WHERE run_id = ?",
+                (run_id,),
+            ).fetchall()
+        }
+        tasks_read = 0
+        rehydrated = 0
+        malformed = 0
+        for result_file in sorted(tasks_dir.glob("*/result.json")):
+            try:
+                payload = _json.loads(result_file.read_text(encoding="utf-8"))
+                attempt_id = str(payload["attempt_id"])
+                coverage = payload.get("coverage") or []
+            except (OSError, ValueError, KeyError):
+                malformed += 1
+                continue
+            tasks_read += 1
+            for cov in coverage:
+                if not isinstance(cov, dict):
+                    malformed += 1
+                    continue
+                try:
+                    snap_id = str(cov["snapshot_id"])
+                    uid = str(cov["unit_id"])
+                    dim = str(cov["dimension"])
+                    src = str(cov.get("source") or "salvage_rehydrated")
+                    conf = str(cov.get("confidence") or "exact")
+                    ranges = cov.get("ranges") or []
+                except KeyError:
+                    malformed += 1
+                    continue
+                for rng in ranges:
+                    try:
+                        key = (attempt_id, dim, str(rng["path"]), int(rng["line_start"]), int(rng["line_end"]))
+                    except (KeyError, ValueError, TypeError):
+                        malformed += 1
+                        continue
+                    if key in existing:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO coverage_intervals (
+                            run_id, snapshot_id, unit_id, path, dimension,
+                            start_line, end_line, attempt_id, source, confidence
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (run_id, snap_id, uid, key[2], dim, key[3], key[4], attempt_id, src, conf),
+                    )
+                    existing.add(key)
+                    rehydrated += 1
+        return {"tasks_read": tasks_read, "intervals_rehydrated": rehydrated, "malformed_skipped": malformed}
+
     def resume(
         self,
         run_id: str,
@@ -6358,6 +6410,10 @@ class AuditService:
                     # so a failure simply leaves the run untouched.
                     ArtifactManager(run_path, conn).verify_artifacts(eff_run_id)
                     salvage_res = EventStore(conn).salvage_run(eff_run_id, manifest_verifier=_verify_snap)
+                    # Rehydrate the direct-write interval projection from the
+                    # on-disk receipts (event replay does not rebuild it —
+                    # see _rehydrate_coverage_intervals).
+                    interval_stats = self._rehydrate_coverage_intervals(conn, eff_run_id, run_path)
                     ArtifactManager(run_path, conn).cleanup_orphaned_temps()
                     return {
                         "run_id": eff_run_id,
@@ -6365,6 +6421,7 @@ class AuditService:
                         "salvaged_from_corrupt": True,
                         "verified": True,
                         "events_replayed": int(salvage_res.get("events_replayed", salvage_res.get("revision", 0))),
+                        "coverage_intervals_rehydrated": interval_stats,
                     }
 
                 if state != "paused":
@@ -7073,7 +7130,8 @@ class AuditService:
                     """
                     SELECT count(*) AS cnt FROM attempts a
                     JOIN tasks t ON a.task_id = t.task_id
-                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND a.expires_at >= ?
+                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
+                      AND (a.expires_at IS NULL OR a.expires_at = 'driver-no-lease' OR a.expires_at >= ?)
                     """,
                     (run_id, utc_now_iso()),
                 ).fetchone()["cnt"]
@@ -7193,7 +7251,8 @@ class AuditService:
                     SELECT count(*) AS cnt
                     FROM attempts a
                     JOIN tasks t ON a.task_id = t.task_id
-                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND a.expires_at >= ?
+                    WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
+                    AND (a.expires_at IS NULL OR a.expires_at = 'driver-no-lease' OR a.expires_at >= ?)
                     """,
                     (run_id, utc_now_iso()),
                 ).fetchone()["cnt"]
@@ -7706,22 +7765,11 @@ class AuditService:
                     else "incomplete"
                 )
 
-                if final_state != provisional_state:
-                    # Terminal state flipped after gate evaluation (honest
-                    # incompleteness): re-stage with the final state label and
-                    # re-run the gate evaluation once before publishing.
-                    staging["generator"].cleanup_staged(staging)
-                    staging = _stage_reports(final_state)
-                    gate_eval = _evaluate_staged(staging)
-                    if gate_eval["g3"].status != "pass" or gate_eval["g4"].status != "pass":
-                        staging["generator"].cleanup_staged(staging)
-                        raise StorageError(
-                            f"finalize aborted by post-restaging gate failure: "
-                            f"G3={gate_eval['g3'].status} G4={gate_eval['g4'].status}"
-                        )
-                    g3_res, g4_res = gate_eval["g3"], gate_eval["g4"]
-                    g4_detail = gate_eval["g4_detail"]
-                    gen_id = gate_eval["gen_id"]
+                # (2026-12-15 review: the former `final_state != provisional_state`
+                # re-staging branch was unreachable — any G3/G4 failure raises
+                # at the post-staging gate check above, and salvaged_flag is
+                # subsumed into incomplete_reasons, so the two states are
+                # equal whenever control reaches here.)
 
                 # All gates passed: publish (Phase C) — the SINGLE commit point
                 # (`A2`): one ledger transaction registers the complete artifact
@@ -7785,6 +7833,14 @@ class AuditService:
         out_dir: Optional[str | Path] = None,
     ) -> Dict[str, Any]:
         """Lock-free read of latest complete generation report, optional `--export`, or multi-run consolidation."""
+        # 2026-12-15 review: `--out-dir` is only consumed by consolidation;
+        # passed alone it used to be silently ignored (and skipped the
+        # protected-path check). Refuse loudly instead.
+        if out_dir is not None and not merge_runs:
+            raise InvalidInputError(
+                "--out-dir requires --merge-runs (single-run reports always read; "
+                "they are never written outside the run directory)"
+            )
         if merge_runs:
             from auditkit.reporting.consolidate import consolidate_runs
 

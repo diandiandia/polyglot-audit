@@ -19,7 +19,7 @@
 
 ---
 
-## 2. 正向拆解矩阵（SDR21 → SWR21，57 条全覆盖）
+## 2. 正向拆解矩阵（SDR21 → SWR21，58 条全覆盖）
 
 > 主 = 主拆解（承载验收责任）；支 = 支撑拆解。责任域包按软件设计 §3.3。
 
@@ -79,14 +79,14 @@
 | `SDR21-052` | §4.4/6 | `SWR21-012` | `SWR21-016` | LED+HST / `ledger.task_queue`、`hosts` | L1, L2 |
 | `SDR21-053` | §4.4/7 | `SWR21-009` | — | SNP / `inventory.slicer` | L1 |
 | `SDR21-054` | §4.4/8 | `SWR21-025` | `SWR21-015` | INT+QAV / `hosts`、`tools/generate_release_evidence.py` | L5 |
-| `SDR21-055` | §3.2 四/3 | `SWR21-026` | `SWR21-015` | HOST / `hosts.concurrency_probe`、`app.service` | L1 |
+| `SDR21-055` | §3.2 四/4 | `SWR21-026` | `SWR21-015` | HOST / `hosts.concurrency_probe`、`app.service` | L1 |
 | `SDR21-056` | §3.4 四、§3.3 三/2 | `SWR21-027` | `SWR21-005`, `SWR21-018` | GATE / `contracts.gates`、`app.service` | L1 |
 | `SDR21-057` | §3.2 五、§3.4 一 | `SWR21-028` | `SWR21-013`, `SWR21-015` | GATE / `app.service`、`registry.events` | L1, L2 |
 | `SDR21-058` | §3.4 二、§3.4 五/1 | `SWR21-029` | — | RPT / `reporting.clusters`、`reporting.generator` | L1, L2 |
 
 ---
 
-## 3. 反向覆盖索引（SWR21 → SDR21，28 条无孤儿）
+## 3. 反向覆盖索引（SWR21 → SDR21，29 条无孤儿）
 
 | 软件需求 | 责任域 / 目标模块 | 覆盖的系统需求（主） | 覆盖的系统需求（支撑） |
 |---|---|---|---|
@@ -126,8 +126,8 @@
 
 本文件保证以下三个命题，全部由 CI（`tests/contracts/test_requirements_traceability.py`）机械断言：
 
-1. **命题 A（正向全覆盖）**：`{SDR21-001..057}` 中每一条都在 JSON 矩阵中出现，且 `primary_swr` 非空。
-2. **命题 B（反向无孤儿）**：`{SWR21-001..028}` 中每一条都至少被一条映射的 `primary_swr` 或 `supporting_swr` 引用。
+1. **命题 A（正向全覆盖）**：`{SDR21-001..058}` 中每一条都在 JSON 矩阵中出现，且 `primary_swr` 非空。
+2. **命题 B（反向无孤儿）**：`{SWR21-001..029}` 中每一条都至少被一条映射的 `primary_swr` 或 `supporting_swr` 引用。
 3. **命题 C（引用有效性）**：矩阵中出现的每个 `SDR21-*`/`SWR21-*` 标识都能在两份上游需求文档的条目表中找到（防止编号笔误造成幽灵引用）；同时文档条目集合与矩阵集合**完全相等**（防止"文档有、矩阵漏"）。
 
 当前状态（2026-11-29 基线 + 设计审查修复批 + 残余缺口清理批复核 + 2026-12-09 并发探测批 + 2026-12-10 G1 分类学回写批、补洞机制批与九问追溯回写批，见 JSON `status` 字段，实测证据口径）：58/58 覆盖、29/29 回溯、无幽灵引用；`IMPLEMENTED` 51 条、`PARTIAL` 7 条、`PENDING` 0 条（2026-12-06 设计审计批：`SDR21-047`/`SDR21-048` 按本文 §4 约定改判 `IMPLEMENTED` + `residual_gap`——前者探针单向性是设计裁决、后者同模型缺口是已披露设计边界且缓解机制全部落地；2026-12-10 九问追溯回写批：`SDR21-011/013/019/026` 的 flag 面/超时推导/扇出公式/包预算优先级条款按代码现状回写，状态不变）。`PARTIAL` 残留缺口清单（P1/P2/P3 优先级）全部记录在 JSON `residual_gap`，是后续 P1 批次的直接输入；`IMPLEMENTED` 条目也可携带 `residual_gap`，仅用于记录不影响需求主体的加固项或已披露的设计边界。

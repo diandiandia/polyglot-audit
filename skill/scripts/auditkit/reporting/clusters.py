@@ -33,7 +33,7 @@ Standard library only.
 
 from __future__ import annotations
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 # Severity/urgency ranks for deterministic rollups and ordering (lower =
 # more urgent). Unknown labels sort last so a malformed label can never
