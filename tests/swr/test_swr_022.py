@@ -1,6 +1,6 @@
 """SWR-022 acceptance tests: driver and in-session are equally supported work modes.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-022 | SR-022 -> SD-01、SD-09 | P2 / SWR-018、SWR-023 | 实现 driver 和 in-session 共用调度、
   领取、提交及暂停切换；同一合成案例状态/报告等价，不支持委派时如实降级。 |
 

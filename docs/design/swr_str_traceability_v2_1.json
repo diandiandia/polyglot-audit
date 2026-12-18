@@ -910,6 +910,8 @@
     {
       "str": "STR21-055",
       "source_swr": [
+        "SWR21-022",
+        "SWR21-023",
         "SWR21-025"
       ],
       "layers": [
@@ -927,6 +929,8 @@
     {
       "str": "STR21-056",
       "source_swr": [
+        "SWR21-014",
+        "SWR21-017",
         "SWR21-025"
       ],
       "layers": [
@@ -2234,7 +2238,8 @@
         "SWR21-024"
       ],
       "layers": [
-        "L1"
+        "L1",
+        "L4"
       ],
       "clause": "fidelity_report 跨 run 分保真度披露：仅读卷宗（run.json 解析保真度矩阵 + report/findings.json + lessons.md 遥测），按语言×保真层聚合 confirmed/needs_validation/rejected/unverified；缺失输入 null+原因不虚填零；跨语言 finding 按列出的每个语言各计一次并披露；输出零排名声明",
       "evidence": [
@@ -2309,6 +2314,7 @@
     {
       "str": "STR21-142",
       "source_swr": [
+        "SWR21-010",
         "SWR21-011",
         "SWR21-013"
       ],

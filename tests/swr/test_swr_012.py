@@ -1,6 +1,6 @@
 """SWR-012 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-012 | SR-012 → SD-06、SD-08 | P2／SWR-018、SWR-021、SWR-025 |
     实现主报告、结果、未决、覆盖、轨迹、成本和终态渲染；
     正常/预算耗尽/中断对账，不可写显式失败。

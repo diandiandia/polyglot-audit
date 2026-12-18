@@ -32,8 +32,8 @@ Usage:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-047)
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-047)
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-029  留出集评测：检出/误报/未决/分母如实统计；缺语料或未运行标 unknown；
 #          禁止宣称客观排名或全覆盖。
 #   绑定实现: DSR-047

@@ -1,12 +1,12 @@
 # 通用多语言代码审计 Skill：系统设计
 
-> **⛔ 已归档（TOMBSTONE，2026-12-10）**：本文已被 [SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md) / [SOFTWARE_DESIGN_V2_1.md](SOFTWARE_DESIGN_V2_1.md) / [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) **正式取代，不再维护，不具任何基线效力**。本节下方保留的一切『以本文件为准/单一权威』表述均已失效；任何冲突一律以 `*_V2_1` 三件套与两份追溯基线（`REQUIREMENTS_TRACEABILITY_V2_1.md`、`SWR_STR_TRACEABILITY_V2_1.md`）为准。本文仅作历史决策追溯使用（设计审计 F2 修复）。
+> **⛔ 已归档（TOMBSTONE，2026-12-10）**：本文已被 [SYSTEM_DESIGN_V2_1.md](../SYSTEM_DESIGN_V2_1.md) / [SOFTWARE_DESIGN_V2_1.md](../SOFTWARE_DESIGN_V2_1.md) / [SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](../SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md) **正式取代，不再维护，不具任何基线效力**。本节下方保留的一切『以本文件为准/单一权威』表述均已失效；任何冲突一律以 `*_V2_1` 三件套与两份追溯基线（`REQUIREMENTS_TRACEABILITY_V2_1.md`、`SWR_STR_TRACEABILITY_V2_1.md`）为准。本文仅作历史决策追溯使用（设计审计 F2 修复）。
 
 > 状态：草案 v0.2（已按首轮评审修订）｜日期：2026-11-14｜工作代号：`polyglot-audit`（可更名）
 >
-> **后续需求分解说明**：本文是早期系统设计，部分实现主张已被后续审查修正，不应单独作为实现依据。正式需求编号及当前基线见[系统需求](./SYSTEM_REQUIREMENTS.md)；冲突时以[软件设计](./SOFTWARE_DESIGN.md)和[设计审查](./SOFTWARE_DESIGN_REVIEW.md)为准。原 SR-01～SR-10 仅保留为历史概括编号。
+> **后续需求分解说明**：本文是早期系统设计，部分实现主张已被后续审查修正，不应单独作为实现依据。正式需求编号及当前基线见[系统需求](./SYSTEM_REQUIREMENTS.md)；冲突时以[软件设计](./SOFTWARE_DESIGN.md)和[设计审查](../SOFTWARE_DESIGN_REVIEW.md)为准。原 SR-01～SR-10 仅保留为历史概括编号。
 >
-> 配套文档：[前代项目复盘](./PREDECESSOR_RETROSPECTIVE.md)（问题编号 P-xx、消耗根因 C-xx 的出处）、[语言问题目录草案](./LANGUAGE_CATALOG_DRAFT.md)、[决策记录](./DECISIONS.md)。
+> 配套文档：[前代项目复盘](./PREDECESSOR_RETROSPECTIVE.md)（问题编号 P-xx、消耗根因 C-xx 的出处）、[语言问题目录草案](./LANGUAGE_CATALOG_DRAFT.md)、[决策记录](../DECISIONS.md)。
 >
 > 约束：本文与仓库内任何文件都不出现被审计项目的名称、路径、标识符或结论（§12）。文中的示例路径与符号均为虚构。
 
@@ -904,7 +904,7 @@ CHANGELOG.md  README.md
 
 ### 19.3 决策状态
 
-首轮评审已对 D1–D10 给出结论，连同评审带来的设计调整一起记在[决策记录](./DECISIONS.md)里。本文已按这些结论修订。
+首轮评审已对 D1–D10 给出结论，连同评审带来的设计调整一起记在[决策记录](../DECISIONS.md)里。本文已按这些结论修订。
 
 ## 附录 A：复盘条目到设计章节
 

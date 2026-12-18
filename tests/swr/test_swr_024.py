@@ -1,11 +1,11 @@
 """SWR-024 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-024 | SR-024 → SD-09、SD-10 | P1／SWR-023 |
     用标准库实现核心及受支持的 Python 版本测试；干净离线环境无需第三方
     Python 包，最低版本由兼容矩阵确定。
 
-对应 DSR-023（docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
+对应 DSR-023（docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
     | DSR-023 | 编写 Python 版本矩阵与无第三方包环境测试套件；统一测试时运行，
       缺解释器记未测并阻止声明支持，不通过 pip 补充核心运行依赖。 |
 

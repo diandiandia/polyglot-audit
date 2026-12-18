@@ -5,7 +5,7 @@ One entry per card; every card carries real mechanism, source/sink, guard, and
 disqualification text. Entries cite only public references believed to exist
 (CWE pages, official Node.js and web-platform documentation).
 
-Follows docs/design/LANGUAGE_CATALOG_DRAFT.md (JavaScript section).
+Follows docs/design/archive/LANGUAGE_CATALOG_DRAFT.md (JavaScript section).
 """
 
 LANGUAGE = {

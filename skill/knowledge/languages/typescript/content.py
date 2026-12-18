@@ -5,7 +5,7 @@ One entry per card; every card carries real mechanism, source/sink, guard, and
 disqualification text. Entries cite only public references believed to exist
 (CWE pages, official TypeScript handbook documentation).
 
-Follows docs/design/LANGUAGE_CATALOG_DRAFT.md (TypeScript section).
+Follows docs/design/archive/LANGUAGE_CATALOG_DRAFT.md (TypeScript section).
 TypeScript's defect class is fundamentally different from JavaScript's: most
 of its guarantees exist only in the type checker and are erased by tsc, so
 several cards here are compile-time-only constructs whose abuse manifests at

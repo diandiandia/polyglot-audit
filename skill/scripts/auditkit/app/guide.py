@@ -11,8 +11,8 @@ Implements SR-001 / SWR-001 / DSR-032 / DSR-052 / SD-01:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-001  guide 模式：不创建正式运行卷宗，模糊请求不静默启动完整审计
 #   绑定实现: DSR-032, DSR-052
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。

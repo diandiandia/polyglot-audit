@@ -1,6 +1,6 @@
 # polyglot-audit 操作手册（OPERATIONS）
 
-对应需求：DSR-080 / SWR-012 / SWR-026 / SWR-029。设计依据：`docs/design/SOFTWARE_DESIGN.md`、`docs/design/INTERFACE_CONTRACTS.md`、`docs/design/SOFTWARE_DESIGN_REVIEW.md`。
+对应需求：DSR-080 / SWR-012 / SWR-026 / SWR-029。设计依据：`docs/design/archive/SOFTWARE_DESIGN.md`、`docs/design/archive/INTERFACE_CONTRACTS.md`、`docs/design/SOFTWARE_DESIGN_REVIEW.md`。
 
 > **状态声明**：本手册中所有"已支持版本""已验证能力"均为**候选**，实际支持范围由统一测试（`tools/run_all_tests.py` 与双宿主实测）结论决定；未实测能力一律保持 unknown，不标为受支持（设计原则 8：能观测的不靠声明）。发布前须完成 `docs/RELEASE-CHECKLIST.md` 中 GATE-01～07 证据。
 

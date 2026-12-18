@@ -23,8 +23,8 @@ attempt number and bound the retry count explicitly (max_retries default 2).
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-019  预算/重试约束：限流退避可配置、有限重试，不可控维度诚实降级
 #   绑定实现: DSR-064
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。

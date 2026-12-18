@@ -85,8 +85,8 @@ Cross-domain wiring owned here (ANA/LED, SNP/INT, HST/LED):
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-001  audit 流程：显式范围与预算、安全确认；预算与降级不用静默默认值
 #   绑定实现: DSR-032, DSR-053
 # SWR-012  终态渲染与对账：complete 只表示流程完整不表示安全；中断输出不完整报告
@@ -7573,7 +7573,11 @@ class AuditService:
                     rev_now = conn.execute(
                         "SELECT revision FROM runs WHERE run_id = ?", (run_id,)
                     ).fetchone()["revision"]
-                    rev_consistent = len(events_now) == rev_now
+                    max_event_rev = int(events_now[-1]["revision"]) if events_now else 0
+                    rev_consistent = (
+                        len(events_now) == int(rev_now or 0)
+                        and max_event_rev == int(rev_now or 0)
+                    )
                     gen_rows = [
                         r["generation"]
                         for r in conn.execute(
@@ -7613,7 +7617,7 @@ class AuditService:
                             "db_findings_count": ledger_findings_count,
                             "generation_id": marker,
                             "db_generation_id": db_gen,
-                            "db_revision": len(events_now),
+                            "db_revision": max_event_rev,
                             "revision": rev_now,
                             "salvaged_from_corrupt": salvaged_flag,
                             "target_terminal": cur_staging["run_state"]
@@ -7663,6 +7667,8 @@ class AuditService:
                             loaded_p = json.loads(payload_index["skill-review/portable.json"].decode("utf-8"))
                             if isinstance(loaded_p, dict):
                                 p_doc = loaded_p
+                                if p_doc.get("revision") != int(rev_now or 0):
+                                    rev_consistent = False
                                 layer_b2_ok, b2_errs = SecretMasker().check_layer_b2_clean(
                                     p_doc, forbidden_identifiers=list(self._target_identity_tokens(run_path))
                                 )
@@ -7697,8 +7703,6 @@ class AuditService:
                         "g3": g3,
                         "g4": g4,
                         "g4_detail": detail,
-                        "gen_id": marker,
-                        "post_events": events_now,
                         "post_rev": rev_now,
                     }
 
@@ -7706,7 +7710,6 @@ class AuditService:
                 g3_res = gate_eval["g3"]
                 g4_res = gate_eval["g4"]
                 g4_detail = gate_eval["g4_detail"]
-                gen_id = gate_eval["gen_id"]
 
                 if g3_res.status != "pass" or g4_res.status != "pass":
                     # §5.3: any post-staging gate failure aborts the pipeline --
@@ -7813,14 +7816,21 @@ class AuditService:
                 }
 
     @staticmethod
-    def _resolve_generation_file(run_path: Path, rel: str, generation_id: Optional[str]) -> Path:
-        """Authoritative-first dossier file resolution (`A2`): the committed
-        generation directory wins; the legacy fixed path is the fallback."""
+    def _is_a2_pinned(run_path: Path, generation_id: Optional[str]) -> bool:
+        """Whether the run uses A2 per-generation authoritative directories."""
         rp = Path(run_path)
-        if generation_id:
-            cand = rp / "report" / "generations" / str(generation_id) / rel
-            if cand.is_file():
-                return cand
+        return bool(generation_id and (rp / "report" / "generations").is_dir())
+
+    @staticmethod
+    def _resolve_generation_file(run_path: Path, rel: str, generation_id: Optional[str]) -> Path:
+        """Authoritative dossier file resolution (`A2`): when the run uses A2
+        generation directories and a committed generation_id is resolved, pin
+        ALL reads strictly to `report/generations/<gen>/` (missing payloads stay
+        missing rather than silently falling back to an older mirror); only
+        pre-A2 runs without `report/generations/` fall back to legacy fixed paths."""
+        rp = Path(run_path)
+        if generation_id and (rp / "report" / "generations").is_dir():
+            return rp / "report" / "generations" / str(generation_id) / rel
         return rp / rel
 
     def report(
@@ -7848,7 +7858,6 @@ class AuditService:
             merged = consolidate_runs(all_dirs, output_dir=out_dir)
             return merged
         run_path = Path(run_dir)
-        report_path = run_path / "report" / "REPORT.md"
 
         generation_id: Optional[str] = None
         report_generation_id = 0
@@ -7876,6 +7885,10 @@ class AuditService:
                 ).fetchone()
                 if arow and arow["generation"]:
                     generation_id = str(arow["generation"])
+                elif report_generation_id > 0:
+                    cand_gen = f"gen-{report_generation_id:08d}"
+                    if (run_path / "report" / "generations" / cand_gen).is_dir():
+                        generation_id = cand_gen
         # A2: resolve the COMMITTED generation first — the authoritative copy
         # lives in report/generations/<gen>/; the legacy fixed path is a
         # best-effort mirror and may trail a crash mid-mirror.
@@ -7899,10 +7912,10 @@ class AuditService:
         if export is not None:
             if export == "portable":
                 pfile = self._resolve_generation_file(run_path, "skill-review/portable.json", generation_id)
-                if not pfile.is_file():
+                if not pfile.is_file() and not self._is_a2_pinned(run_path, generation_id):
                     pfile = run_path / "report" / "portable.json"
                 if not pfile.is_file():
-                    raise InvalidInputError(f"Portable export not found at {run_path / 'skill-review' / 'portable.json'}")
+                    raise InvalidInputError(f"Portable export not found at {pfile}")
                 portable_data = json.loads(pfile.read_text(encoding="utf-8"))
                 SchemaValidator(load_schema("dossier_export", self.schemas_dir)).validate_or_raise(portable_data)
                 out["export_kind"] = "portable"
@@ -7915,8 +7928,20 @@ class AuditService:
                 out["export_text"] = cfile.read_text(encoding="utf-8")
             elif export == "sarif":
                 ffile = self._resolve_generation_file(run_path, "report/findings.json", generation_id)
-                raw_findings = json.loads(ffile.read_text(encoding="utf-8")) if ffile.is_file() else []
-                findings_list = raw_findings if isinstance(raw_findings, list) else raw_findings.get("findings", [])
+                if not ffile.is_file():
+                    raise InvalidInputError(f"SARIF export source findings not found at {ffile}")
+                try:
+                    raw_findings = json.loads(ffile.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise InvalidInputError(
+                        f"SARIF export source findings unreadable at {ffile}: {exc}"
+                    ) from exc
+                if isinstance(raw_findings, list):
+                    findings_list = raw_findings
+                elif isinstance(raw_findings, dict) and isinstance(raw_findings.get("findings"), list):
+                    findings_list = raw_findings["findings"]
+                else:
+                    raise InvalidInputError(f"SARIF export source findings malformed at {ffile}")
                 sarif_results = []
                 for f in findings_list:
                     src = (f.get("source") or {}) if isinstance(f, dict) else {}
@@ -7947,13 +7972,37 @@ class AuditService:
                         eff_snap = ""
                 findings_file = self._resolve_generation_file(run_path, "report/findings.json", generation_id)
                 pool_file = self._resolve_generation_file(run_path, "candidates/final.json", generation_id)
+                if not findings_file.is_file() and not pool_file.is_file():
+                    raise InvalidInputError(
+                        f"Chains export source files not found: {findings_file}, {pool_file}"
+                    )
                 records: List[Dict[str, Any]] = []
                 if findings_file.is_file():
-                    raw_f = json.loads(findings_file.read_text(encoding="utf-8"))
-                    records = raw_f if isinstance(raw_f, list) else raw_f.get("findings", [])
+                    try:
+                        raw_f = json.loads(findings_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as exc:
+                        raise InvalidInputError(
+                            f"Chains export source findings unreadable at {findings_file}: {exc}"
+                        ) from exc
+                    if isinstance(raw_f, list):
+                        records = raw_f
+                    elif isinstance(raw_f, dict) and isinstance(raw_f.get("findings"), list):
+                        records = raw_f["findings"]
+                    else:
+                        raise InvalidInputError(f"Chains export source findings malformed at {findings_file}")
                 if not records and pool_file.is_file():
-                    raw_pool = json.loads(pool_file.read_text(encoding="utf-8"))
-                    records = raw_pool if isinstance(raw_pool, list) else raw_pool.get("candidates", [])
+                    try:
+                        raw_pool = json.loads(pool_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as exc:
+                        raise InvalidInputError(
+                            f"Chains export candidate pool unreadable at {pool_file}: {exc}"
+                        ) from exc
+                    if isinstance(raw_pool, list):
+                        records = raw_pool
+                    elif isinstance(raw_pool, dict) and isinstance(raw_pool.get("candidates"), list):
+                        records = raw_pool["candidates"]
+                    else:
+                        raise InvalidInputError(f"Chains export candidate pool malformed at {pool_file}")
                 out["export_kind"] = "chains"
                 chain_doc = build_chain_export_doc(
                     eff_run_id,

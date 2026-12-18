@@ -1,7 +1,7 @@
 """SWR-016 acceptance tests: no old-run reads, no asset write-back, export
 off by default, and fail-closed admission of review data.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-016):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-016):
     "实现不读取旧 run、不写回资产及默认不导出；有限字段加人工审核，路径/标识/
     自由文本和风险字段反例失败关闭。"
 

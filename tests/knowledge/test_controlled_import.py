@@ -8,8 +8,8 @@ recorded blocking exception).
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md DSR-071
-# 设计依据: docs/design/SOFTWARE_DESIGN.md §8 (SD-11), SYSTEM_REQUIREMENTS.md SR-016/SR-028
+# 上层需求: docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md DSR-071
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md §8 (SD-11), SYSTEM_REQUIREMENTS.md SR-016/SR-028
 # SWR-016  导出只允许有限的无自由文本字段，经审核后才可用于升级；失败关闭
 # SWR-028  同类问题来自至少两次独立运行或属于阻断性缺陷，例外须记录
 # ==============================================================================

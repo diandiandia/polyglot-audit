@@ -1,6 +1,6 @@
 """SWR-023 acceptance tests: capability matrix probing for accepted host versions.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-023 | SR-023 -> SD-01、SD-09 | P0 / — | 探测并实现已验收宿主版本的认证、结构化输出、工具和
   配置加载适配；真实 CLI 加目标注入夹具验证，未知不能静默降级。 |
 

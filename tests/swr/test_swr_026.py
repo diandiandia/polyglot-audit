@@ -1,6 +1,6 @@
 """SWR-026 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-026 | SR-026 → SD-08、SD-10 | P1／SWR-018、SWR-025 |
     实现 G0～G4 可程序化检查和 incomplete 分支；
     每个门禁有通过及必失败 fixture，不能把完整性说成安全结论。
@@ -36,7 +36,7 @@ if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
 from auditkit.analysis.verifier import Verifier  # noqa: E402
-from auditkit.app.release import ReleaseGateEvaluator  # noqa: E402
+from auditkit.app.release import L1_L5_LAYERS, ReleaseGateEvaluator  # noqa: E402
 from auditkit.app.service import AuditAppService  # noqa: E402
 from auditkit.contracts.errors import InvalidInputError  # noqa: E402
 from auditkit.contracts.gates import GATE_STATUSES, GateCheck, GateEngine, GateResult  # noqa: E402
@@ -483,6 +483,10 @@ class TestSWR026ReleaseGates(unittest.TestCase):
         "GATE-06": {"status": "pass", "summary": "export sanitization tested"},
         "GATE-07": {"status": "pass", "summary": "python floor and schema subset fixed"},
         "compatibility_tests": {"status": "pass", "summary": "compatibility passed"},
+        "l1_l5_layers": {
+            layer: {"status": "pass", "summary": f"{layer} verified"}
+            for layer in L1_L5_LAYERS
+        },
     }
 
     def test_every_gate_with_missing_evidence_is_fail_and_release_blocked(self):
@@ -502,7 +506,15 @@ class TestSWR026ReleaseGates(unittest.TestCase):
         blocked = ReleaseGateEvaluator({}).evaluate_all({})
         self.assertEqual(blocked["verdict"], "release_blocked")
         self.assertFalse(blocked["release_allowed"])
-        self.assertEqual(len(blocked["blocking"]), 7)
+        self.assertEqual(len(blocked["blocking"]), 7 + len(L1_L5_LAYERS))
+
+    def test_missing_l1_l5_layers_blocks_even_when_all_seven_gates_pass(self):
+        evidence = dict(self.FULL_PASS_EVIDENCE)
+        del evidence["l1_l5_layers"]
+        blocked = ReleaseGateEvaluator(evidence).evaluate_all(evidence)
+        self.assertEqual(blocked["verdict"], "release_blocked")
+        self.assertFalse(blocked["release_allowed"])
+        self.assertEqual(len(blocked["blocking"]), len(L1_L5_LAYERS))
 
     def test_unknown_capability_is_never_promoted_to_supported(self):
         evidence = dict(self.FULL_PASS_EVIDENCE)

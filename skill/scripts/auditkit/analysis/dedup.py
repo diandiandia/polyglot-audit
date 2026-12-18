@@ -14,8 +14,8 @@ Implements DSR-063 / SD-04 / REV-06:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-007  指纹只生成去重建议；保留原始记录与 source 区别，合并需确认且可回溯
 #   绑定实现: DSR-063
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。

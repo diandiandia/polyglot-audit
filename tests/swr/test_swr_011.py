@@ -1,7 +1,7 @@
 """SWR-011 acceptance tests: rating matrix, bounded manual adjustment,
 final urgency recalculation, and pending-item validation priority.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-011):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-011):
     "实现定级矩阵、单档人工调整及最终紧迫度重算；穷举因子、调整边界、缺理由
     与未决分级反例。"
 

@@ -1,6 +1,6 @@
 """SWR-013 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-013 | SR-013 → SD-06、SD-08 | P2／SWR-017、SWR-018 |
     持久化提示包、结果、验证、拒绝及快照摘要引用；
     测试从报告双向追踪和丢失文件报错。

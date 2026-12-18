@@ -8,8 +8,8 @@ Implements DSR-024 / SD-04 / SR-006:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-006  守卫/例外/未知三态保留；未经路径适用性核验不得据此驳回（不构成自动豁免）
 #   绑定实现: DSR-024
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。

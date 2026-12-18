@@ -1,7 +1,7 @@
 """SWR-003 acceptance tests: platform-conditional base languages and
 out-of-catalog risks across mixed-language boundaries.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-003):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-003):
     "实现平台条件化基座语言及目录外风险；测试 TS/JS、非 JVM 平台、跨语言和
     非目录候选不被丢弃。"
 

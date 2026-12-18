@@ -1,6 +1,6 @@
 """SWR-001 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-001 | SR-001 → SD-01 | P2／SWR-023 |
     实现 guide/audit 分流、范围/预算采集和模糊请求确认；
     测试 guide 不建卷宗、audit 缺条件不运行。

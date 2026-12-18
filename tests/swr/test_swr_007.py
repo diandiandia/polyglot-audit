@@ -1,7 +1,7 @@
 """SWR-007 acceptance tests: candidates, dangling sinks, frontier records,
 connection hypotheses, triage and dedup.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-007):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-007):
     "实现候选、悬空 sink、frontier 独立记录和连接假设；测试无 source、歧义
     连接、分页及溢出时不伪造成功。"
 

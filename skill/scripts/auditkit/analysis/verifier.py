@@ -18,8 +18,8 @@ Implements DSR-027 / DSR-061 / DSR-062 / SD-05 / SR-008 / SR-009 / DSR-028:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-008  独立验证：证伪与证据推理，区分 confirmed/needs_validation/rejected/unverified
 #   绑定实现: DSR-027, DSR-061, DSR-062
 # SWR-009  E1/E2 裁决校验：E2 需新 attempt 与逐跳证据；首版禁用 E3 声称

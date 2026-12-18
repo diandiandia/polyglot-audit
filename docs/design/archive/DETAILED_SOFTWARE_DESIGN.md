@@ -1,6 +1,6 @@
 # 详细软件设计：组件、生命周期与集成
 
-> 状态：待联合评审的实现设计基线，**不是已实现能力**。与[系统需求](./SYSTEM_REQUIREMENTS.md)、[软件设计](./SOFTWARE_DESIGN.md)和[设计审查](./SOFTWARE_DESIGN_REVIEW.md)配套；跨模块交换协议见[接口与数据契约](./INTERFACE_CONTRACTS.md)，派工、依赖和验收见[详细开发需求](./DETAILED_DEVELOPMENT_REQUIREMENTS.md)。
+> 状态：待联合评审的实现设计基线，**不是已实现能力**。与[系统需求](./SYSTEM_REQUIREMENTS.md)、[软件设计](./SOFTWARE_DESIGN.md)和[设计审查](../SOFTWARE_DESIGN_REVIEW.md)配套；跨模块交换协议见[接口与数据契约](./INTERFACE_CONTRACTS.md)，派工、依赖和验收见[详细开发需求](./DETAILED_DEVELOPMENT_REQUIREMENTS.md)。
 >
 > 若本文件和早期文档冲突，以 SR 和本文件的安全约束为准；接口中的待验证项不得实现为未经声明的保障。按用户要求先完成全量开发及测试代码，再统一执行测试；能力探测的实现可先开发，实际探测留待统一测试。开发前冻结接口版本并由涉及的负责人评审。本文中的设计编号为 DDS，不是系统需求编号。
 

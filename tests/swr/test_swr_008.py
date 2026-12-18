@@ -1,7 +1,7 @@
 """SWR-008 acceptance tests: independent verification tasks, counter
 evidence, and the four-way disposition.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-008):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-008):
     "实现独立验证任务、反证及四种处理状态；测试可达性或防御未知不能确认、
     无反证不能驳回。"
 

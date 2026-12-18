@@ -28,8 +28,8 @@ window still stays honestly UNKNOWN with the timed-out reason.
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-015  能力披露：写/执行/网络探针方案；未实测能力保持 unknown，不宣称已强制
 #   绑定实现: DSR-002, DSR-003, DSR-005, DSR-008
 # SWR-023  探测已验收宿主版本与能力矩阵；Claude/Codex 独立探测互不推断

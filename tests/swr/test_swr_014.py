@@ -1,6 +1,6 @@
 """SWR-014 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-014 | SR-014 → SD-11 | P3／SWR-012、SWR-020 |
     实现本地 Skill 自审及缺失数据说明；
     测试 complete、incomplete 与写失败，无数据不得当零处理。

@@ -760,7 +760,8 @@ def plan_run(
         for mf in non_binary:
             p = str(mf["path"])
             try:
-                lines = open(f"{snapshot_root}/{p}", "r", encoding="utf-8", errors="replace").read().splitlines()
+                with open(f"{snapshot_root}/{p}", "r", encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
                 boundaries.extend(boundary_scanner.scan_file(p, lines, str(mf.get("language", "unknown"))))
             except OSError:
                 continue

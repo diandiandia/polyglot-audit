@@ -27,8 +27,8 @@ Behavioral rules (DSR-051):
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN_REVIEW.md §3, docs/design/SOFTWARE_DESIGN.md §8
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/SOFTWARE_DESIGN_REVIEW.md §3, docs/design/archive/SOFTWARE_DESIGN.md §8
 # SWR-026  G0~G4 与 GATE-01~07 证据汇总与发布检查；未知能力不标支持
 #   绑定实现: DSR-051
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
@@ -372,7 +372,8 @@ class ReleaseGateEvaluator:
         l1_l5_input = self.evidence.get("l1_l5_layers")
         if isinstance(l1_l5_input, dict):
             for layer in L1_L5_LAYERS:
-                item = l1_l5_input.get(layer) or {"status": "unknown"}
+                raw_item = l1_l5_input.get(layer)
+                item = raw_item if isinstance(raw_item, dict) else {"status": "unknown"}
                 st = str(item.get("status", "unknown")).lower()
                 l1_l5_summary[layer] = {
                     "status": st if st in ("pass", "fail", "unknown") else "unknown",
@@ -380,6 +381,18 @@ class ReleaseGateEvaluator:
                 }
                 if l1_l5_summary[layer]["status"] != "pass":
                     blocking.append(f"{layer}: {l1_l5_summary[layer]['status']} — 未验证层阻断支持声明")
+        else:
+            missing_reason = (
+                "未提供 l1_l5_layers 五层验证证据"
+                if l1_l5_input is None
+                else f"l1_l5_layers 格式无效 ({type(l1_l5_input).__name__})"
+            )
+            for layer in L1_L5_LAYERS:
+                l1_l5_summary[layer] = {
+                    "status": "unknown",
+                    "summary": missing_reason,
+                }
+                blocking.append(f"{layer}: unknown — {missing_reason}，未验证层阻断支持声明")
 
         release_allowed = not blocking and not blocked_capabilities
         verdict = (

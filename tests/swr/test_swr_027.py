@@ -1,6 +1,6 @@
 """SWR-027 acceptance tests: version declaration, read compatibility, no auto-migration.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-027 | SR-027 -> SD-06 | P1 / SWR-018、SWR-025 | 实现版本声明、旧格式只读及报告重渲染的受支持范围；
   测试旧样本、未知版本拒绝和不自动迁移活动 run。 |
 

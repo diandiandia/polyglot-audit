@@ -1,6 +1,6 @@
 """SWR-020 acceptance tests: host-sourced usage telemetry with recomputable accounting.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-020 | SR-020 -> SD-07 | P2 / SWR-019 | 实现宿主来源的用量和重试指标、完整率及不可得标识；
   构造缺失/混合来源数据，分子分母和估计均可复算。 |
 

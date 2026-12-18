@@ -1,6 +1,6 @@
 """SWR-029 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-029 | SR-029 → SD-10 | P4／SWR-002、SWR-010、SWR-022、SWR-026 |
     建立合成和隔离留出评测及双宿主运行记录；发布各语言、跨单元的分母、
     检出、误报、未决与成本，不伪造缺失结果。

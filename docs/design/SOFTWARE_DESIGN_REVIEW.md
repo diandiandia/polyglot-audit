@@ -1,8 +1,8 @@
 # 软件设计检查记录
 
-> 状态：设计层面已完成首轮检查并修订；**有条件通过文档一致性检查，不等于实现已验证或可以发布**。本检查在[软件开发需求](./SOFTWARE_DEVELOPMENT_REQUIREMENTS.md)拆解之前完成；未决实证项以门禁保留，不编造验证结果。
+> 状态：设计层面已完成首轮检查并修订；**有条件通过文档一致性检查，不等于实现已验证或可以发布**。本检查在[软件开发需求](archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md)拆解之前完成；未决实证项以门禁保留，不编造验证结果。
 >
-> 检查对象：[系统需求](./SYSTEM_REQUIREMENTS.md)、[软件设计](./SOFTWARE_DESIGN.md)，对照原[系统设计](./SYSTEM_DESIGN.md)和[决策记录](./DECISIONS.md)。
+> 检查对象：[系统需求](archive/SYSTEM_REQUIREMENTS.md)、[软件设计](archive/SOFTWARE_DESIGN.md)，对照原[系统设计](archive/SYSTEM_DESIGN.md)和[决策记录](./DECISIONS.md)。
 
 ## 1. 逐需求检查
 

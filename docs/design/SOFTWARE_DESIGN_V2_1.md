@@ -2,7 +2,7 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游设计基线：[SYSTEM_DESIGN_V2_1.md](SYSTEM_DESIGN_V2_1.md)；派工与验收：[SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md](SYSTEM_DEVELOPMENT_REQUIREMENTS_V2_1.md)）。
-> - **文档地位**：按"功能设计 → 系统架构（开发/逻辑/部署/模块视图 + 领域模型）→ 模块概要设计（实现机制、接口、关键类、时序图）"体例（参考阿里云《如何写软件设计文档》的五类文档框架合并成册），把系统设计落为可编码的软件设计；**取代并归档早期 [SOFTWARE_DESIGN.md](SOFTWARE_DESIGN.md)、[DETAILED_SOFTWARE_DESIGN.md](DETAILED_SOFTWARE_DESIGN.md) 与 [INTERFACE_CONTRACTS.md](INTERFACE_CONTRACTS.md)**。**效力与裁决**：与设计基线冲突时一律以 `SYSTEM_DESIGN_V2_1.md` 为准；对设计条款的落地细化以〔实现细化〕标注；不得引入设计基线之外的新机制。
+> - **文档地位**：按"功能设计 → 系统架构（开发/逻辑/部署/模块视图 + 领域模型）→ 模块概要设计（实现机制、接口、关键类、时序图）"体例（参考阿里云《如何写软件设计文档》的五类文档框架合并成册），把系统设计落为可编码的软件设计；**取代并归档早期 [SOFTWARE_DESIGN.md](archive/SOFTWARE_DESIGN.md)、[DETAILED_SOFTWARE_DESIGN.md](archive/DETAILED_SOFTWARE_DESIGN.md) 与 [INTERFACE_CONTRACTS.md](archive/INTERFACE_CONTRACTS.md)**。**效力与裁决**：与设计基线冲突时一律以 `SYSTEM_DESIGN_V2_1.md` 为准；对设计条款的落地细化以〔实现细化〕标注；不得引入设计基线之外的新机制。
 > - **实现状态声明**：代码基线 `2.1.0` 已按本文落地；逐条实现状态只以 [requirements_traceability_v2_1.json](requirements_traceability_v2_1.json) 的 `status`/`residual_gap` 为准，本文不重复声明。§3.3 模块清单、§4 代码块中的类/方法名与 §4.1 门面签名由 `tests/contracts/test_design_doc_consistency.py` 与代码机械比对，漂移即 CI 失败；§8 迁移映射为已完成迁移的历史记录。未经实测的宿主能力一律 `unknown`。
 > - **安全约定**：本文不含任何真实被审计项目的名称、路径、标识符或结论，示例均为虚构。
 

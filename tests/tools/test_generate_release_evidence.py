@@ -32,6 +32,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -275,6 +276,27 @@ class TestCategoryVerdict(unittest.TestCase):
              "missing_suites": 0, "duration_seconds": 0.0}, "real_cli"
         )
         self.assertEqual(status, "unknown")
+
+    def test_all_skipped_with_unittest_tests_run_count_is_unknown_never_pass(self):
+        # P0-1 regression: unittest's testsRun includes skipped tests, so a
+        # 5-test all-skipped suite reports tests=5, skipped=5 (executed=0).
+        status, summary = gre.category_verdict(
+            {"tests": 5, "fail": 0, "error": 0, "skipped": 5,
+             "missing_suites": 0, "duration_seconds": 0.1}, "deterministic"
+        )
+        self.assertEqual(status, "unknown")
+        self.assertIn("SKIPPED-NOT-PASSED", summary)
+
+        all_skipped_stdout = "\n".join([
+            _row("fault_injection", "Fault Injection", 5, 0, 0, 5, 0.1, "SKIPPED-NOT-PASSED"),
+            _row("fault_injection", "-- subtotal --", 5, 0, 0, 5, 0.1, "missing=0"),
+            "Total: tests=5 fail=0 err=0 skipped=5 missing=0 time=0.1s",
+            "RESULT: NO FAILURES OR ERRORS",
+        ])
+        parsed = gre.parse_run_all_output(all_skipped_stdout)
+        body = gre.build_gate_test_summary("GATE-02", "故障注入", "fault_injection", parsed, ENV)
+        self.assertEqual(body["status"], "unknown")
+        self.assertEqual(body["counts"]["executed"], 0)
 
     def test_missing_suites_only_is_unknown(self):
         status, _ = gre.category_verdict(
@@ -798,6 +820,39 @@ class TestCollectEvidenceWithMockRunner(unittest.TestCase):
             self.assertIn("用量完整性", g03_manual[0]["item"])
             # Release stays fail-closed blocked.
             self.assertEqual(payload["verdict"], "release_blocked")
+
+
+class TestRunAllTestsSkipStatus(unittest.TestCase):
+    """P0-1 regression: non-real_cli all-skipped suites must emit SKIPPED-NOT-PASSED."""
+
+    def test_non_real_cli_all_skipped_suite_status_not_pass(self):
+        import io
+        import contextlib
+        import run_all_tests as rat
+
+        class _AllSkippedTest(unittest.TestCase):
+            @unittest.skip("simulated skip")
+            def test_skipped(self):
+                pass
+
+        fake_suite = unittest.TestSuite([_AllSkippedTest("test_skipped")])
+        buf = io.StringIO()
+        err_buf = io.StringIO()
+        with mock.patch.object(rat, "CATEGORY_SUITES", {
+            "deterministic": [("Simulated Suite", "tests/tools", "test_*.py", None, False)],
+            "real_cli": [],
+            "model_eval": [],
+            "fault_injection": [],
+            "scale": [],
+        }), mock.patch.object(rat, "_discover", return_value=fake_suite):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
+                rc = rat.run_all(only_categories=frozenset({"deterministic"}))
+        self.assertEqual(rc, 0)
+        parsed = gre.parse_run_all_output(buf.getvalue())
+        row = parsed["categories"]["deterministic"]["suites"][0]
+        self.assertEqual(row["status"], "SKIPPED-NOT-PASSED")
+        status, _ = gre.category_verdict(parsed["categories"]["deterministic"], "deterministic")
+        self.assertEqual(status, "unknown")
 
 
 class TestGateMapping(unittest.TestCase):

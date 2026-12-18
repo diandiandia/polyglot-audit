@@ -2,7 +2,7 @@
 
 > **文档元信息**
 > - **系统代号**：`polyglot-audit`（通用多语言静态源码安全审计 Skill）
-> - **文档地位**：单一权威系统设计基线（整合 v2.0 及其全部 35 项演进优化，按“问题与边界 → 顶层架构 → 核心组件与权衡 → 瓶颈、扩展与风险”四步组织；**取代并归档早期 [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md)、[SYSTEM_DESIGN_V2.md](SYSTEM_DESIGN_V2.md) 与 [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)**）。
+> - **文档地位**：单一权威系统设计基线（整合 v2.0 及其全部 35 项演进优化，按“问题与边界 → 顶层架构 → 核心组件与权衡 → 瓶颈、扩展与风险”四步组织；**取代并归档早期 [SYSTEM_DESIGN.md](archive/SYSTEM_DESIGN.md)、[SYSTEM_DESIGN_V2.md](archive/SYSTEM_DESIGN_V2.md) 与 [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)**）。
 > - **阅读导航**：
 >   - 想在约 10 分钟内看懂“系统解决什么问题、边界在哪、怎么做取舍”：读 **第 1～2 章**；
 >   - 想理解核心模块机制、协议 API、数据读写与状态持久化：读 **第 3 章**；

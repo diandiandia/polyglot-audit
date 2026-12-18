@@ -15,8 +15,8 @@ Implements DSR-026 / DSR-058 / DR-013 / SD-04 / SR-005:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-003  混合语言边界进入同一候选与验证流程
 #   绑定实现: DSR-026, DSR-055
 # SWR-005  跨单元/跨语言半链关联：未连接或超额条目有明确状态，不静默丢弃

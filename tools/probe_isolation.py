@@ -29,8 +29,8 @@ Usage:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-008)
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-008)
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-015  目标只读、symlink 不跟随、TOCTOU 防护；竞态与隔离未知如实标注
 #   绑定实现: DSR-011, DSR-013
 # 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。

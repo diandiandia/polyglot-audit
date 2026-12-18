@@ -173,6 +173,25 @@ class TestSwrStrTraceability(unittest.TestCase):
             swr_there.update(m.get("supporting_swr") or [])
         self.assertEqual(swr_there, self.swr_defined)
 
+    def test_every_sdr_declared_layer_reachable_via_swr_strs(self):
+        other = json.loads(
+            (DESIGN_DIR / "requirements_traceability_v2_1.json").read_text(encoding="utf-8")
+        )
+        swr_to_layers: dict = {}
+        for s in self.strs:
+            for swr in s["source_swr"]:
+                swr_to_layers.setdefault(swr, set()).update(s.get("layers") or [])
+        gaps = []
+        for m in other["mappings"]:
+            swr_ids = (m.get("primary_swr") or []) + (m.get("supporting_swr") or [])
+            covered = set()
+            for swr in swr_ids:
+                covered |= swr_to_layers.get(swr, set())
+            missing = sorted(set(m.get("layers") or []) - covered)
+            if missing:
+                gaps.append(f"{m['sdr']}: missing {missing} (covered {sorted(covered)})")
+        self.assertEqual(gaps, [], "SDR verification layers not connected via SWR->STR:\n  " + "\n  ".join(gaps))
+
 
 if __name__ == "__main__":
     unittest.main()

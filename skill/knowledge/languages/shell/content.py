@@ -8,7 +8,7 @@ believed to exist (CWE pages, bash manual nodes, POSIX specification).
 Per the catalog draft, Shell entries are limited to security contexts:
 privileged scripts, CI pipelines, install scripts, and setuid/root contexts.
 
-Follows docs/design/LANGUAGE_CATALOG_DRAFT.md (Shell section).
+Follows docs/design/archive/LANGUAGE_CATALOG_DRAFT.md (Shell section).
 """
 
 LANGUAGE = {

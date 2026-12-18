@@ -1,6 +1,6 @@
 """SWR-006 acceptance tests: recon structure, guard records, and prompt packets.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-006):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-006):
     "建立 Recon 与守卫结构和提示包；测试条件启用、例外和未知，单靠注册锚点
     不得驳回候选。"
 

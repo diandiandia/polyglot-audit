@@ -1,6 +1,6 @@
 """SWR-015 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-015 | SR-015 → SD-09 | P1／SWR-023 |
     实现路径分离检查、能力披露和默认禁止目标执行；
     用别名、符号链接、注入和写/执行/网络探针测试已声称的隔离。

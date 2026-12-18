@@ -1,11 +1,11 @@
 """SWR-030 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-030 | SR-030 → SD-03、SD-07、SD-10 | P4／SWR-020、SWR-021、SWR-029 |
     定义并测量十万文件场景、性能和成本基线；记录硬件/工作负载/分母/缺失率
     及未达标处置，不将设想数字当实测。
 
-对应 DSR-049/050（docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
+对应 DSR-049/050（docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
     | DSR-049 | 编写十万文件合成树、恢复与峰值内存测试；统一执行前记录硬件/
       文件分布、计时及验收阈值，结果缺失不能写通过。 |
     | DSR-050 | 实现并准备测试固定统计口径的各阶段成本、开销、重试、缺失率及

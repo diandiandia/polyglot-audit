@@ -1,6 +1,6 @@
 # polyglot-audit 发布清单（RELEASE-CHECKLIST）
 
-对应需求：DSR-051 / DSR-080 / SWR-012 / SWR-026。门禁定义来源：`docs/design/SOFTWARE_DESIGN_REVIEW.md` §3（GATE-01～07）与 `docs/design/SOFTWARE_DESIGN.md` §8（G0～G4）。
+对应需求：DSR-051 / DSR-080 / SWR-012 / SWR-026。门禁定义来源：`docs/design/SOFTWARE_DESIGN_REVIEW.md` §3（GATE-01～07）与 `docs/design/archive/SOFTWARE_DESIGN.md` §8（G0～G4）。
 
 **使用规则**：全部开发完成后统一测试（`python3 tools/run_all_tests.py`），用实测结论填写下表"证据/结果"列；评估器入口为 `auditkit.app.release.ReleaseGateEvaluator`（每条 GATE 一个检查函数，输出 pass/fail/not_applicable + reason）。**任一必需能力为 unknown → 该组合不标受支持 / 阻止发布**。失败进入修复与重测，而不是宣称完成。
 

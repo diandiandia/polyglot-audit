@@ -1,11 +1,11 @@
 """SWR-021 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-021 | SR-021 → SD-08 | P2／SWR-004、SWR-018 |
     实现行区间覆盖与来源分层；测试读取片段、重复块、排除、日志缺失时
     无整文件覆盖虚报。
 
-对应 DSR-034（docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
+对应 DSR-034（docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
     | DSR-034 | 实现覆盖区间并集和来源分层；局部读取不等于完整文件，
       重叠只计一次，缺日志为 unknown。 |
 

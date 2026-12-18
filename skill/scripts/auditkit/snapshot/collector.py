@@ -526,6 +526,7 @@ class SnapshotCollector:
         return assumptions
 
     def _read_file_nofollow(self, path: Path) -> bytes:
+        """Read file bytes without following symlinks (test/probe-isolation hook)."""
         fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
         try:
             chunks: List[bytes] = []

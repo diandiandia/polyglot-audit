@@ -83,8 +83,8 @@
 | 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag | EVIDENCED |
 | 五层 | `STR21-053` | SWR21-025 | L2 | L2 故障注入 | test_crash_injection, test_fault_injection, test_concurrent_dispatch | EVIDENCED |
 | 五层 | `STR21-054` | SWR21-025 | L3 | L3 对抗诱捕 | test_security, test_skill_isolation, test_probes(hosts) | EVIDENCED |
-| 五层 | `STR21-055` | SWR21-025 | L4 | 150 格/留出/规模基线 | test_holdout_eval, test_model_eval, test_verdict_shape_samples | PARTIAL |
-| 五层 | `STR21-056` | SWR21-025 | L5 | 双宿主真实矩阵 | test_real_hosts, test_adapters, fake_hosts | PARTIAL |
+| 五层 | `STR21-055` | SWR21-022, SWR21-023, SWR21-025 | L4 | 150 格/留出/规模基线 | test_holdout_eval, test_model_eval, test_verdict_shape_samples | PARTIAL |
+| 五层 | `STR21-056` | SWR21-014, SWR21-017, SWR21-025 | L5 | 双宿主真实矩阵 | test_real_hosts, test_adapters, fake_hosts | PARTIAL |
 | 五层 | `STR21-057` | SWR21-025 | L1 | 发布准入 unknown fail-closed | test_generate_release_evidence, test_release_gates | EVIDENCED |
 | 门禁 | `STR21-058` | SWR21-005 | L1 | G2-2 高危缺第二意见即失败/两策略均满足 | test_contracts | EVIDENCED |
 | 流水线 | `STR21-059` | SWR21-020 | L1 | 第二意见派发/策略写 spec/reverse_challenge_reviewed/E3 棘轮降级 | test_pipeline_closure, test_verifier_gates | EVIDENCED |
@@ -165,12 +165,12 @@
 | 报告 | `STR21-134` | SWR21-024 | L1, L2 | COVERAGE.md 维度图例（union of lines, not sums）与 `coverage_holes` 洞清单前置于台账；洞清单合并 `unmet_context` 区间差集条目，REPORT.md 首屏呈现终态缺口清单并与台账记账分列（空清单显式）；complete-with-residual 结论标签（残差计数与回执同源）与未连接半链 record_kind 分型（frontier/sink_probe/other）（RUN-LESSONS D3b/D2-A） | test_v21_fixes_regression, test_reporting, test_d2_d3_batch | EVIDENCED |
 | 入口 | `STR21-135` | SWR21-013, SWR21-017 | L1, L2 | `--top-up` 可重复多桶成对应用（单短锁逐对结算）、逐桶回执含 `verify_sync_rule` 公式披露、不解除 paused | test_cli | EVIDENCED |
 | 流水线 | `STR21-136` | SWR21-013, SWR21-017, SWR21-018 | L1, L2 | 包预算三级优先（packet_max_chars > 窗口公式 > 16000）如实生效（24000 配置不回落）；prepare 扇出估算 est_hunt_packets/warnings 告警接线；bucket_3 种子含扇出项 max(4, ⌈0.2×units⌉, ⌈0.1×est_hunt_packets⌉) 且未显式配置触底告警（RUN-LESSONS M3） | test_packet_budget_precedence, test_v21_fixes_regression, test_run_lessons_m_batch | EVIDENCED |
-| 报告 | `STR21-137` | SWR21-024 | L1 | fidelity_report 跨 run 分保真度披露：卷宗只读、按语言×保真层聚合裁决计数、缺失 null+原因、零排名声明 | test_fidelity_report | EVIDENCED |
+| 报告 | `STR21-137` | SWR21-024 | L1, L4 | fidelity_report 跨 run 分保真度披露：卷宗只读、按语言×保真层聚合裁决计数、缺失 null+原因、零排名声明 | test_fidelity_report | EVIDENCED |
 | 宿主 | `STR21-138` | SWR21-015 | L1, L5 | usage 信封已核证遥测字段（cost/上下文窗口/模型/缓存/子代理）：宿主缺即键不出现、unavailable 不增补、Codex 无 cost、过权威 Schema；适配器整封传入 + `build_usage` 九字段透传 usage.json | test_usage_envelope_claude_fields | EVIDENCED |
 | 报告 | `STR21-139` | SWR21-024 | L1 | cards_cited 引用率权威源=磁盘 result.json（X-01：账本回执瘦身曾致 5/5 run 恒 0/150）；缺盘回退账本回执 | test_v21_service_features | EVIDENCED |
 | 报告 | `STR21-140` | SWR21-024 | L1 | 错误检测器只计真失败 attempt_failed（X-02：记账缺口归 AUTO-03），文案 failure 语义、零失败无告警 | test_v21_fixes_regression | EVIDENCED |
 | 流水线 | `STR21-141` | SWR21-019 | L1, L2 | connector 配对预算自适应 connector_pairing_estimate（X-03：大集放大至硬顶 20000 非固定 200），缺口带 frontiers/probes/evaluations 计数 | test_connector_disposition, test_v21_fixes_regression | EVIDENCED |
-| 账本 | `STR21-142` | SWR21-011, SWR21-013 | L1 | cede 走 control 收件箱与未结任务拒绝；salvage_run 保留 rating_adjusted 与清理临时文件；区间投影从磁盘回执再水化（insert-only 幂等、存留行不重复） | test_reserve_integrity, test_v21_fixes_regression, test_event_replay, test_salvage_interval_rehydration | EVIDENCED |
+| 账本 | `STR21-142` | SWR21-010, SWR21-011, SWR21-013 | L1 | cede 走 control 收件箱与未结任务拒绝；salvage_run 保留 rating_adjusted 与清理临时文件；区间投影从磁盘回执再水化（insert-only 幂等、存留行不重复） | test_reserve_integrity, test_v21_fixes_regression, test_event_replay, test_salvage_interval_rehydration | EVIDENCED |
 | 契约 | `STR21-143` | SWR21-001, SWR21-015, SWR21-016, SWR21-024 | L1 | TypedDict/schemas.json $defs 守卫；MCP next 同构信封；Codex 全信封；recon 契约与 verify 限 E1/E2；cache_hits 与 dedup 重建 | test_typed_contracts, test_v21_registry_and_dag, test_mcp_protocol, test_v21_fixes_regression, test_s6_slo_gap_metrics | EVIDENCED |
 | 报告 | `STR21-144` | SWR21-029 | L1, L2 | 同根因聚类派生视图（RUN-LESSONS D1）：键=指纹归一化 sink path+symbol 回退 sink dict（`build_clusters`/`render_cluster_section`）；仅 confirmed、单例不入组且显式计数、成员链不合并；成员/簇确定性排序相同输入逐字节恒等；诚实披露"同汇点≠同缺陷类"；SECURITY-ISSUES.md 附加节空态显式 | test_clusters | EVIDENCED |
 | 接入 | `STR21-145` | SWR21-017 | L1 | SKILL.md CLI 表覆盖守卫（外评五 2026-12-15）：12 子命令齐全；resume 的 --patch-holes/--top-up/--cede-verify/--salvage、run 的 --concurrency auto/--task-timeout、finalize --adjudicate、report 的 --merge-runs/--out-dir/--export 等关键恢复/修复 flag 与 incomplete 补洞消费路径（patch: 任务键、裸 resume 拒绝）在 SKILL.md 显呈现；追溯文档全篇陈旧计数（57/28/25）反回归 | test_skill_md_flag_guard | EVIDENCED |
@@ -190,20 +190,20 @@
 | `SWR21-007` | `STR21-010`, `STR21-074`, `STR21-093`, `STR21-112` |
 | `SWR21-008` | `STR21-011`, `STR21-075`, `STR21-094` |
 | `SWR21-009` | `STR21-012`, `STR21-013`, `STR21-067`, `STR21-076`, `STR21-094`, `STR21-102`, `STR21-109`, `STR21-120`, `STR21-121` |
-| `SWR21-010` | `STR21-014`, `STR21-015`, `STR21-077`, `STR21-110`, `STR21-116` |
+| `SWR21-010` | `STR21-014`, `STR21-015`, `STR21-077`, `STR21-110`, `STR21-116`, `STR21-142` |
 | `SWR21-011` | `STR21-016`, `STR21-078`, `STR21-080`, `STR21-114`, `STR21-142` |
 | `SWR21-012` | `STR21-017`, `STR21-018`, `STR21-034`, `STR21-079`, `STR21-103`, `STR21-115`, `STR21-118`, `STR21-123`, `STR21-126` |
 | `SWR21-013` | `STR21-019`～`STR21-021`, `STR21-060`, `STR21-061`, `STR21-080`～`STR21-082`, `STR21-095`, `STR21-104`, `STR21-116`, `STR21-126`, `STR21-127`, `STR21-135`, `STR21-136`, `STR21-142` |
-| `SWR21-014` | `STR21-022`～`STR21-024`, `STR21-090` |
+| `SWR21-014` | `STR21-022`～`STR21-024`, `STR21-056`, `STR21-090` |
 | `SWR21-015` | `STR21-025`～`STR21-027`, `STR21-062`, `STR21-063`, `STR21-096`, `STR21-117`, `STR21-124`, `STR21-131`, `STR21-138`, `STR21-143` |
 | `SWR21-016` | `STR21-028`, `STR21-029`, `STR21-064`, `STR21-065`, `STR21-143` |
-| `SWR21-017` | `STR21-030`～`STR21-034`, `STR21-097`, `STR21-104`, `STR21-105`, `STR21-124`, `STR21-132`, `STR21-135`, `STR21-136`, `STR21-145` |
+| `SWR21-017` | `STR21-030`～`STR21-034`, `STR21-056`, `STR21-097`, `STR21-104`, `STR21-105`, `STR21-124`, `STR21-132`, `STR21-135`, `STR21-136`, `STR21-145` |
 | `SWR21-018` | `STR21-035`～`STR21-037`, `STR21-066`, `STR21-084`, `STR21-085`, `STR21-106`, `STR21-111`, `STR21-117`, `STR21-122`, `STR21-133`, `STR21-136` |
 | `SWR21-019` | `STR21-038`, `STR21-039`, `STR21-086`, `STR21-141` |
 | `SWR21-020` | `STR21-040`～`STR21-043`, `STR21-059`, `STR21-068`, `STR21-082`, `STR21-083`, `STR21-098`, `STR21-120` |
 | `SWR21-021` | `STR21-044`, `STR21-081`, `STR21-087`, `STR21-118` |
-| `SWR21-022` | `STR21-045`, `STR21-046`, `STR21-088` |
-| `SWR21-023` | `STR21-047`, `STR21-048`, `STR21-099` |
+| `SWR21-022` | `STR21-045`, `STR21-046`, `STR21-055`, `STR21-088` |
+| `SWR21-023` | `STR21-047`, `STR21-048`, `STR21-055`, `STR21-099` |
 | `SWR21-024` | `STR21-049`～`STR21-051`, `STR21-072`, `STR21-089`, `STR21-100`, `STR21-101`, `STR21-107`, `STR21-108`, `STR21-125`, `STR21-134`, `STR21-137`, `STR21-139`, `STR21-140`, `STR21-143` |
 | `SWR21-025` | `STR21-052`～`STR21-057`, `STR21-069`, `STR21-113`, `STR21-125` |
 | `SWR21-026` | `STR21-128` |

@@ -1,7 +1,7 @@
 """SWR-025 acceptance tests: versioned schemas, the standard-library schema
 subset validator, and semantic rules.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-025):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-025):
     "定义版本化 schema 及标准库子集校验器、语义规则；类型、条件字段、额外
     属性、超限、锚点和未知关键字反例失败。"
 

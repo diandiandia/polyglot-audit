@@ -1,6 +1,6 @@
 # 软件开发需求及追踪矩阵
 
-> 状态：拆解草案。该文件是在[软件设计检查](./SOFTWARE_DESIGN_REVIEW.md)之后形成的开发需求，不授权立即编码；开发须另经用户确认。系统需求：[SYSTEM_REQUIREMENTS.md](./SYSTEM_REQUIREMENTS.md)；设计：[SOFTWARE_DESIGN.md](./SOFTWARE_DESIGN.md)。
+> 状态：拆解草案。该文件是在[软件设计检查](../SOFTWARE_DESIGN_REVIEW.md)之后形成的开发需求，不授权立即编码；开发须另经用户确认。系统需求：[SYSTEM_REQUIREMENTS.md](./SYSTEM_REQUIREMENTS.md)；设计：[SOFTWARE_DESIGN.md](./SOFTWARE_DESIGN.md)。
 >
 > 本文是上层工作包，不是最终派工粒度。详见[详细软件设计](./DETAILED_SOFTWARE_DESIGN.md)、[接口契约](./INTERFACE_CONTRACTS.md)与[全部详细开发需求](./DETAILED_DEVELOPMENT_REQUIREMENTS.md)。按用户要求，先完成全部开发和测试用例编写，再统一执行测试；下文 P0～P4 是责任分组，原先“阶段通过／P0 实测前置”的措辞不适用。真实能力在统一测试前均为 unknown。
 
@@ -54,7 +54,7 @@
 
 ## 3. 横切验收与发布约束
 
-- 安全：满足 [GATE-01](./SOFTWARE_DESIGN_REVIEW.md#3-尚未关闭的验证门禁)、GATE-02、GATE-06；无法保证的组合不得发布为受强制隔离支持。
+- 安全：满足 [GATE-01](../SOFTWARE_DESIGN_REVIEW.md#3-尚未关闭的验证门禁)、GATE-02、GATE-06；无法保证的组合不得发布为受强制隔离支持。
 - 能力：关闭或明确限缩 GATE-03、GATE-04、GATE-07；卡片数量本身不构成发现质量验收。
 - 成本与规模：按照 GATE-05 先确定测量口径和验收标准，再判断目标；不得为降低输出而隐瞒溢出、删减必要证据或不计未知。
 - 数据：检测版本兼容、生成物与状态对账、用户语言及凭据保护；卷宗属于敏感本地数据，不进入 Skill 或测试资产。

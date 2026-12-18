@@ -1,6 +1,6 @@
 """SWR-005 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-005 | SR-005 → SD-03、SD-04 | P2／SWR-004、SWR-007 |
     实现启发式分块、回退与半链关联；测试每个纳入区间并集完整、
     重叠去重、跨单元和多语言未解链保留。

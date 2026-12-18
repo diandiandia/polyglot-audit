@@ -1,7 +1,7 @@
 """SWR-028 acceptance tests: upgrade admission, independent-run counting,
 blocking exceptions, synthetic regressions, and auditable records.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-028):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-028):
     "建立升级准入、独立运行计数、阻断例外、合成回归与审核记录；测试单次非
     阻断性条目不能直接准入。"
 

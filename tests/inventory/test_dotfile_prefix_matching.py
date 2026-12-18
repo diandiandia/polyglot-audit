@@ -7,7 +7,13 @@ snapshot and worker packets) while plain files named ``env`` were wrongly
 excluded. The fix strips only a literal leading ``./`` prefix.
 """
 
+import sys
 import unittest
+from pathlib import Path
+
+SKILL_SCRIPTS = Path(__file__).resolve().parents[2] / "skill" / "scripts"
+if str(SKILL_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SKILL_SCRIPTS))
 
 from auditkit.inventory.rules import ExclusionRules, _glob_matches
 

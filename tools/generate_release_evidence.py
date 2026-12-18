@@ -49,8 +49,8 @@ Usage:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2 (SR-029)
-# 设计依据: docs/design/SOFTWARE_DESIGN.md §8, docs/design/SOFTWARE_DESIGN_REVIEW.md §3
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2 (SR-029)
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md §8, docs/design/SOFTWARE_DESIGN_REVIEW.md §3
 # SWR-026  G0~G4 与 GATE-01~07 证据汇总与发布检查；未知能力不标支持
 # SWR-029  统一测试编排：五类套件分组汇总；缺失/跳过单列；禁止把 mock 计为真实宿主通过
 #   绑定实现: DSR-051 (ReleaseGateEvaluator), 本工具做证据自动收集与规约
@@ -300,9 +300,9 @@ def category_verdict(cat: Optional[Dict[str, Any]], category: str) -> Tuple[str,
     """Honest per-category verdict: fail / pass / unknown (never invented).
 
     - failures or errors -> fail
-    - nothing ran (all skipped / all suites missing) -> unknown
-      (SKIPPED-NOT-PASSED is never a pass)
-    - at least one test ran with no failure -> pass (skips stay listed)
+    - nothing ran (all skipped / executed == 0 / all suites missing) -> unknown
+      (SKIPPED-NOT-PASSED is never a pass; note unittest testsRun includes skipped)
+    - at least one test executed with no failure -> pass (skips stay listed)
     """
     if not cat:
         return (
@@ -315,17 +315,23 @@ def category_verdict(cat: Optional[Dict[str, Any]], category: str) -> Tuple[str,
             "fail",
             f"类别 {category} 存在 fail={cat['fail']} error={cat['error']}",
         )
+    executed = max(0, int(cat.get("tests", 0)) - int(cat.get("skipped", 0)))
+    suites = cat.get("suites") or []
+    all_suites_skipped = bool(suites) and all(
+        str(s.get("status", "")).startswith("SKIPPED-NOT-PASSED") for s in suites
+    )
     if missing and cat["tests"] == 0:
         return "unknown", f"类别 {category} 的套件缺失/未发现（能力保持 unknown）"
-    if cat["tests"] == 0 and cat["skipped"] > 0:
+    if (cat["skipped"] > 0 and executed == 0) or all_suites_skipped:
         return (
             "unknown",
-            f"类别 {category} 全部跳过（SKIPPED-NOT-PASSED；跳过永远不计为通过）",
+            f"类别 {category} 全部跳过（tests={cat['tests']} skipped={cat['skipped']} "
+            f"executed=0；SKIPPED-NOT-PASSED；跳过永远不计为通过）",
         )
-    if cat["tests"] == 0:
-        return "unknown", f"类别 {category} 无可运行测试（保持 unknown）"
+    if executed == 0:
+        return "unknown", f"类别 {category} 无实际执行测试（executed=0；保持 unknown）"
     summary = (
-        f"类别 {category}: tests={cat['tests']} fail=0 error=0 "
+        f"类别 {category}: tests={cat['tests']} executed={executed} fail=0 error=0 "
         f"skipped={cat['skipped']} 耗时 {cat['duration_seconds']}s"
     )
     if cat["skipped"]:
@@ -385,6 +391,7 @@ def build_gate_test_summary(
         "summary": summary,
         "counts": {
             "tests": (cat or {}).get("tests", 0),
+            "executed": max(0, int((cat or {}).get("tests", 0)) - int((cat or {}).get("skipped", 0))),
             "fail": (cat or {}).get("fail", 0),
             "error": (cat or {}).get("error", 0),
             "skipped": (cat or {}).get("skipped", 0),
@@ -1100,6 +1107,54 @@ def collect_evidence(
 
     # -- step 7: ReleaseGateEvaluator over the collected evidence -----------
     det_body = gate_summaries.get("GATE-07", {})
+    g02_body = gate_summaries.get("GATE-02", {})
+    g04_body = gate_summaries.get("GATE-04", {})
+    g05_body = gate_summaries.get("GATE-05", {})
+    g01_body = gate_summaries.get("GATE-01", {})
+    iso_body = gate_summaries.get("GATE-01-isolation", {})
+
+    def _combine_layer_status(*statuses: str) -> str:
+        norm = [str(s or "unknown").lower() for s in statuses]
+        if any(s == "fail" for s in norm):
+            return "fail"
+        if all(s == "pass" for s in norm):
+            return "pass"
+        return "unknown"
+
+    l1_l5_layers = {
+        "L1_deterministic": {
+            "status": str(det_body.get("status", "unknown")).lower(),
+            "summary": str(det_body.get("summary", "")),
+        },
+        "L2_fault_recovery": {
+            "status": str(g02_body.get("status", "unknown")).lower(),
+            "summary": str(g02_body.get("summary", "")),
+        },
+        "L3_security_adversarial": {
+            "status": _combine_layer_status(
+                gate06_body.get("status", "unknown"),
+                iso_body.get("status", "unknown"),
+            ),
+            "summary": (
+                f"export_boundary={gate06_body.get('status', 'unknown')}; "
+                f"isolation={iso_body.get('status', 'unknown')} ({iso_body.get('summary', '')})"
+            ),
+        },
+        "L4_holdout_scale": {
+            "status": _combine_layer_status(
+                g04_body.get("status", "unknown"),
+                g05_body.get("status", "unknown"),
+            ),
+            "summary": (
+                f"holdout={g04_body.get('status', 'unknown')}; "
+                f"scale={g05_body.get('status', 'unknown')}"
+            ),
+        },
+        "L5_real_cli": {
+            "status": str(g01_body.get("status", "unknown")).lower(),
+            "summary": str(g01_body.get("summary", "")),
+        },
+    }
     compatibility_tests = {
         "status": det_body.get("status", "unknown"),
         "summary": (
@@ -1116,6 +1171,7 @@ def collect_evidence(
         "GATE-05": gate_paths.get("GATE-05", ""),
         "GATE-07": gate_paths.get("GATE-07", ""),
         "compatibility_tests": compatibility_tests,
+        "l1_l5_layers": l1_l5_layers,
     }
     if usage_unavailable_path.exists():
         # P2.1a: the evaluator consumes the coordinator artifact directly;

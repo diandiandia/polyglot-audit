@@ -1,6 +1,6 @@
 """SWR-010 acceptance tests (逐编号验收).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     SWR-010 | SR-010 → SD-05、SD-08 | P2／SWR-009、SWR-013 |
     实现确认发现字段和报告呈现；以跨语言 fixture 检验链、修复、等级、
     来源及凭据值不外泄。

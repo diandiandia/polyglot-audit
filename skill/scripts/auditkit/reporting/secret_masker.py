@@ -8,7 +8,7 @@ Implements DSR-069 / SD-08 / SR-010:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
 # 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.9
 # SWR21-023 / SDR21-037:
 #   - SecretMasker.sanitize_layer_b1: 层 B1 仅遮蔽秘密字面值，保留文件相对路径与结构

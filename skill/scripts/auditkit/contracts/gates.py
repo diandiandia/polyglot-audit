@@ -553,6 +553,13 @@ class GateEngine:
         portable_present = bool(ctx.get("portable_present", False))
         skill_review_present = bool(ctx.get("skill_review_present", False))
 
+        portable_doc = ctx.get("portable_doc")
+        if isinstance(portable_doc, dict) and "revision" in portable_doc:
+            try:
+                if int(portable_doc["revision"]) != int(revision):
+                    revision_consistent = False
+            except (TypeError, ValueError):
+                revision_consistent = False
         if revision_consistent:
             checks.append(GateCheck("G4-1", "Revision & Artifacts Consistency", "pass", f"Revision {revision} reconciled"))
         else:
@@ -575,7 +582,6 @@ class GateEngine:
         else:
             checks.append(GateCheck("G4-3", "Layer B1 Secret-Literal Masking", "fail", "Raw secret literal leaked in Layer B1"))
 
-        portable_doc = ctx.get("portable_doc")
         portable_locked_ok = True
         if isinstance(portable_doc, dict) and portable_doc.get("export_locked") is not True:
             portable_locked_ok = False

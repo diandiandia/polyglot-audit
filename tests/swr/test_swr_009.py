@@ -1,6 +1,6 @@
 """SWR-009 acceptance tests: E1/E2 adjudication validation and E3 ban.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-009):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-009):
     "实现 E1/E2 与静态确认条件的裁决校验；缺逐跳证据或必要前提时保持未决，
     首版禁用 E3 声称。"
 

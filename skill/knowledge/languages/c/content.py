@@ -5,7 +5,7 @@ One entry per card; every card must carry real mechanism, source/sink, guard,
 and disqualification text. Entries cite only public references that are
 believed to exist (CWE pages, POSIX/man7 documentation, CERT rule names).
 
-Follows docs/design/LANGUAGE_CATALOG_DRAFT.md (C section).
+Follows docs/design/archive/LANGUAGE_CATALOG_DRAFT.md (C section).
 """
 
 LANGUAGE = {

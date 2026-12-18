@@ -1,6 +1,6 @@
 """SWR-019 acceptance tests: budget modes, transactional reservation, and settlement.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-019 | SR-019 -> SD-07 | P1 / SWR-018、SWR-023 | 实现预算模式、事务预留与结算；
   模拟并发、重试、失联及缺失用量，无法约束的维度禁止硬模式或明确降级。 |
 

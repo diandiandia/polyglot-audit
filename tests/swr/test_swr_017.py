@@ -1,11 +1,11 @@
 """SWR-017 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-017 | SR-017 → SD-03 | P1／— |
     实现内容寻址的只读快照、采集复查、漂移及失败处理；
     覆盖 dirty/非 Git、同 mtime 同大小改写、采集中变化与磁盘不足。
 
-对应 DSR-012/013（docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
+对应 DSR-012/013（docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md）:
     | DSR-012 | 实现快照复制、内容摘要和清单；dirty Git、非 Git、同大小同时间
       改写及冻结后源文件变更均可复现快照，禁止仅用 mtime 判断。 |
     | DSR-013 | 实现采集复查、文件类型/解码失败和存储失败处理；注入采集中的

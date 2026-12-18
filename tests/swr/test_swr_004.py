@@ -1,6 +1,6 @@
 """SWR-004 acceptance tests (逐编号验收测试).
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
     | SWR-004 | SR-004 → SD-03 | P1／SWR-017 |
     实现流式清点、纳入/排除、语言/组件和信号排序；
     以固定快照测试分母对账、未知语言和无命中路径。

@@ -1,6 +1,6 @@
 # 详细软件开发需求与多人／多 Agent 派工
 
-> 状态：可供评审和规划的细粒度需求草案，不代表实现、测试或用户授权已经发生。系统需求映射经 `DSR → SWR → SR` 追踪；见[原软件开发需求](./SOFTWARE_DEVELOPMENT_REQUIREMENTS.md)、[详细软件设计](./DETAILED_SOFTWARE_DESIGN.md)、[接口契约](./INTERFACE_CONTRACTS.md)和[设计审查](./SOFTWARE_DESIGN_REVIEW.md)。
+> 状态：可供评审和规划的细粒度需求草案，不代表实现、测试或用户授权已经发生。系统需求映射经 `DSR → SWR → SR` 追踪；见[原软件开发需求](./SOFTWARE_DEVELOPMENT_REQUIREMENTS.md)、[详细软件设计](./DETAILED_SOFTWARE_DESIGN.md)、[接口契约](./INTERFACE_CONTRACTS.md)和[设计审查](../SOFTWARE_DESIGN_REVIEW.md)。
 >
 > 下列条目是可分派的需求单元，编号 `DSR-001` 等均为需求编号。角色是**责任域而非必须的人数**；每项仅一名负责人合并，其他人可评审。按用户要求，**先完成全量开发，再统一进入测试**；P0～P4 是责任分组而非测试批次。测试用例可随开发编写，但不在全部开发完成前执行验收或把任何需求标为已验收。真实宿主和安全能力在测试前均为 unknown，不得宣称已支持。
 

@@ -17,10 +17,15 @@ from pathlib import Path
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skill" / "scripts"))
 
-from auditkit.app.release import ReleaseGateEvaluator
+from auditkit.app.release import L1_L5_LAYERS, ReleaseGateEvaluator
 from auditkit.contracts.errors import InvalidInputError
 from auditkit.contracts.gates import GATE_STATUSES
 
+
+FULL_PASS_L1_L5 = {
+    layer: {"status": "pass", "summary": f"{layer} verified"}
+    for layer in L1_L5_LAYERS
+}
 
 FULL_PASS_EVIDENCE = {
     "capability_matrix": {
@@ -36,6 +41,7 @@ FULL_PASS_EVIDENCE = {
     "GATE-06": {"status": "pass", "summary": "导出字段与失败关闭行为已用合成反例测试"},
     "GATE-07": {"status": "pass", "summary": "Python 下限/Schema 子集/CLI+MCP 接口版本已确定"},
     "compatibility_tests": {"status": "pass", "summary": "兼容测试通过"},
+    "l1_l5_layers": dict(FULL_PASS_L1_L5),
 }
 
 
@@ -54,7 +60,35 @@ class TestReleaseGateEvaluator(unittest.TestCase):
         result = ReleaseGateEvaluator().evaluate_all({})
         self.assertFalse(result["release_allowed"])
         self.assertEqual(result["verdict"], "release_blocked")
-        self.assertEqual(len(result["blocking"]), 7)
+        self.assertEqual(len(result["blocking"]), 7 + len(L1_L5_LAYERS))
+        for layer in L1_L5_LAYERS:
+            self.assertEqual(result["l1_l5_summary"][layer]["status"], "unknown")
+
+    def test_missing_or_invalid_l1_l5_layers_blocks_release(self):
+        # P0-2 regression: all 7 gates pass, but l1_l5_layers is missing / invalid / empty / partial.
+        for bad_value in (None, [], "pass", {}):
+            evidence = dict(FULL_PASS_EVIDENCE)
+            if bad_value is None:
+                evidence.pop("l1_l5_layers", None)
+            else:
+                evidence["l1_l5_layers"] = bad_value
+            result = ReleaseGateEvaluator().evaluate_all(evidence)
+            self.assertFalse(result["release_allowed"], f"must block for l1_l5_layers={bad_value!r}")
+            self.assertEqual(result["verdict"], "release_blocked")
+            self.assertEqual(len(result["l1_l5_summary"]), len(L1_L5_LAYERS))
+            self.assertTrue(
+                all(v["status"] == "unknown" for v in result["l1_l5_summary"].values())
+            )
+            self.assertEqual(len(result["blocking"]), len(L1_L5_LAYERS))
+
+        partial = dict(FULL_PASS_EVIDENCE)
+        partial["l1_l5_layers"] = {
+            layer: {"status": "pass"} for layer in L1_L5_LAYERS[:-1]
+        }
+        res_partial = ReleaseGateEvaluator().evaluate_all(partial)
+        self.assertFalse(res_partial["release_allowed"])
+        self.assertEqual(res_partial["l1_l5_summary"][L1_L5_LAYERS[-1]]["status"], "unknown")
+        self.assertTrue(any(L1_L5_LAYERS[-1] in b for b in res_partial["blocking"]))
 
     def test_unknown_capability_blocks_and_not_supported(self):
         evidence = dict(FULL_PASS_EVIDENCE)

@@ -1,6 +1,6 @@
 """SWR-018 acceptance tests: event store, atomic claim, generation, expiry, dedup, recovery.
 
-验收准则原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
+验收准则原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2):
 | SWR-018 | SR-018 -> SD-06 | P1 / SWR-025 | 实现事件库、原子 claim、generation、过期、去重与恢复；
   并发重复领取、崩溃、提交重放和迟到结果测试均保持不变量。 |
 

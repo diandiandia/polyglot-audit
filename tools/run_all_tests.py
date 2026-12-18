@@ -31,8 +31,8 @@ denominator honestly — they are listed as MISSING and keep their capability
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-078)
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md (DSR-078)
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-029  统一测试编排：五类套件分组汇总；缺失/跳过单列；禁止把 mock 计为
 #          真实宿主通过。
 #   绑定实现: DSR-078
@@ -71,6 +71,7 @@ CATEGORY_SUITES = {
         ("End-to-End Synthetics", "tests/e2e", "test_*.py", None, False),
         ("SWR Acceptance (per-SWR tests/swr)", "tests/swr", "test_*.py", None, False),
         ("CLI Determinism", "tests/cli", "test_*.py", None, False),
+        ("Inventory & Exclusion Rules", "tests/inventory", "test_*.py", None, False),
         ("Host Adapters (mock)", "tests/hosts", "test_*.py", "test_real_hosts", False),
         ("Tools & Release Evidence", "tests/tools", "test_*.py", "TestRealCodexProbeTimeout", False),
     ],
@@ -162,6 +163,7 @@ def run_all(strict: bool = False, only_categories: frozenset[str] | None = None)
             n_fail = len(res.failures)
             n_err = len(res.errors)
             n_skip = len(res.skipped)
+            n_executed = max(0, n_tests - n_skip)
 
             category_totals[category]["tests"] += n_tests
             category_totals[category]["fail"] += n_fail
@@ -174,11 +176,14 @@ def run_all(strict: bool = False, only_categories: frozenset[str] | None = None)
             elif n_tests == 0 and n_skip == 0:
                 status = "MISSING (no tests discovered)"
                 category_totals[category]["missing"] += 1
-            elif n_tests == 0 and n_skip > 0:
-                # SKIPPED-NOT-PASSED: nothing ran, nothing is claimed.
-                status = "SKIPPED-NOT-PASSED"
-            elif n_skip == n_tests and category == "real_cli":
-                status = "SKIPPED-NOT-PASSED (no real CLI on PATH)"
+            elif n_skip > 0 and n_executed == 0:
+                # SKIPPED-NOT-PASSED: unittest's testsRun includes skipped tests,
+                # so n_executed == 0 means nothing actually ran.
+                status = (
+                    "SKIPPED-NOT-PASSED (no real CLI on PATH)"
+                    if category == "real_cli"
+                    else "SKIPPED-NOT-PASSED"
+                )
             else:
                 status = "PASS"
             rows.append((category, label, n_tests, n_fail, n_err, n_skip, elapsed, status))

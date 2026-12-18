@@ -1689,5 +1689,72 @@ class TestSdr2138LedgerAggregations(unittest.TestCase):
         self.assertEqual(other_tag, 2)
 
 
+class TestReportGenerationPinningP0(unittest.TestCase):
+    """P0-3 regression: A2 committed generation reads must never mix legacy mirrors or fake empty SARIF."""
+
+    def test_report_export_rejects_missing_generation_payload_instead_of_legacy_fallback(self):
+        import json as _json
+        from auditkit.contracts.errors import InvalidInputError
+        from auditkit.ledger.db import init_database
+
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        run_dir = Path(td.name) / "run"
+        run_dir.mkdir(parents=True)
+        db_path = run_dir / "events.db"
+        conn = get_db_connection(db_path)
+        init_database(str(db_path))
+        run_id = "run-p03-01"
+        gen_id = "gen-00000002"
+        conn.execute(
+            "INSERT INTO runs (run_id, snapshot_id, state, schema_version, skill_version, "
+            "knowledge_version, coverage_strategy, enable_s4, salvaged_from_corrupt, "
+            "report_generation_id, config_ref, revision, created_at, updated_at) "
+            "VALUES (?, 'snp-p03', 'complete', '2.1', '2.1.0', '2.1.0', 'exhaustive', 0, 0, 2, 'run.json', 1, 'now', 'now')",
+            (run_id,),
+        )
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, run_id, kind, relative_path, sha256, size_bytes, generation, report_generation_id, layer) "
+            "VALUES ('art-1', ?, 'report_md', 'report/REPORT.md', '00', 10, ?, 2, 'B1')",
+            (run_id, gen_id),
+        )
+        conn.commit()
+        conn.close()
+
+        # Legacy mirror (gen-00000001) exists at top-level fixed paths
+        (run_dir / "report").mkdir(parents=True, exist_ok=True)
+        (run_dir / "skill-review").mkdir(parents=True, exist_ok=True)
+        (run_dir / "candidates").mkdir(parents=True, exist_ok=True)
+        (run_dir / "report" / "REPORT.md").write_text("**Generation**: `gen-00000001`\n", encoding="utf-8")
+        (run_dir / "report" / "findings.json").write_text(
+            _json.dumps([{"finding_id": "F-OLD", "title": "Legacy finding", "verdict": "confirmed"}]),
+            encoding="utf-8",
+        )
+        (run_dir / "skill-review" / "portable.json").write_text(
+            _json.dumps({"schema_version": "2.1", "export_kind": "portable", "report_generation_id": 1}),
+            encoding="utf-8",
+        )
+        (run_dir / "candidates" / "final.json").write_text(
+            _json.dumps([{"finding_id": "F-OLD"}]),
+            encoding="utf-8",
+        )
+
+        # Authoritative gen-00000002 directory exists with REPORT.md, but lacks findings/portable/final
+        gen2_rep = run_dir / "report" / "generations" / gen_id / "report"
+        gen2_rep.mkdir(parents=True, exist_ok=True)
+        (gen2_rep / "REPORT.md").write_text("**Generation**: `gen-00000002`\n", encoding="utf-8")
+
+        app = AuditAppService(SKILL_DIR)
+        for kind in ("sarif", "portable", "chains", "csv"):
+            with self.assertRaises(InvalidInputError, msg=f"export={kind} must reject missing gen-2 file"):
+                app.report(run_dir, run_id=run_id, export=kind)
+
+        # Genuine empty findings.json inside gen-00000002 still yields valid empty SARIF
+        (gen2_rep / "findings.json").write_text("[]", encoding="utf-8")
+        sarif_out = app.report(run_dir, run_id=run_id, export="sarif")
+        self.assertEqual(sarif_out["generation_id"], gen_id)
+        self.assertEqual(sarif_out["export_data"]["runs"][0]["results"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,8 +28,8 @@ DSR-069 / DSR-070 / DSR-071 / SD-08 / SD-11 / SWR-010 / SWR-012 / SWR-014 / SWR-
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN.md
+# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
+# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
 # SWR-010  确认发现报告呈现 source/sink/证据链/修复建议；凭据值不得出现在报告
 #   绑定实现: DSR-035, DSR-069
 # SWR-012  主报告、结果、未决、覆盖、轨迹、成本与终态渲染；中断/预算耗尽输出不完整报告
@@ -199,6 +199,10 @@ class ReportGenerator:
         3. Stage Phase A (fsync) & Phase B (marker check)
         4. Evaluate G3–G4 on staged outputs; abort without touching old generation on fail
         5. Phase C atomic os.replace + idempotent ArtifactManager registration
+
+        Compatibility note: `AuditAppService.finalize()` uses the two-phase
+        `stage_for_finalize()` + `commit_staged()` hooks directly; this wrapper
+        is retained for existing reporting callers/tests until V2.2 removal.
         """
         if isinstance(generation, int):
             rep_gen_num = generation

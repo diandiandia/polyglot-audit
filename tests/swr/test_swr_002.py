@@ -1,10 +1,10 @@
 """SWR-002 acceptance tests: 15x10 knowledge card catalog.
 
-验收原文 (docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-002):
+验收原文 (docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2, SWR-002):
     "建立 15×10 卡片、来源、适用条件及合成正反例；150 个唯一编号和逐语言专家
     评审通过才可标为已评审。"
 
-细化依据 (docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md §6.1):
+细化依据 (docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md §6.1):
     "每张卡片均须交付：条目 ID、语言/平台适用条件、安全机制、source/sink 线索、
     追踪与守卫判断、误报条件、合成漏洞例和安全反例、公开参考、关联扫描信号、
     独立评审记录。……语言目录是引导，不能封闭目录外发现。"
@@ -37,7 +37,7 @@ from auditkit.knowledge.catalog import KnowledgeCatalog
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KNOWLEDGE_DIR = REPO_ROOT / "skill" / "knowledge"
 
-# DSR-039..043 table in docs/design/DETAILED_DEVELOPMENT_REQUIREMENTS.md §6.1.
+# DSR-039..043 table in docs/design/archive/DETAILED_DEVELOPMENT_REQUIREMENTS.md §6.1.
 CATALOG_LANGUAGES = {
     "c": "c",
     "cpp": "cpp",
