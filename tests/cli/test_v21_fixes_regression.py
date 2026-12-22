@@ -284,10 +284,15 @@ class TestV21FixesRegression(unittest.TestCase):
         self.assertTrue(prep["warnings"])
         self.assertIn("packet_max_chars", prep["warnings"][0])
         self.assertIn("resume --top-up", prep["warnings"][0])
-        # No warning when the explicit limit already covers the estimate.
+        # No warning when the explicit limits already cover the estimates
+        # (RUN-LESSONS 4run L1/L2 added verify-demand projection: provision
+        # bucket_2 above est_hunt_packets * 4.4 so this case keeps testing the
+        # original fan-out-knob contract).
         run_dir2 = self.tmp / "run_fanout_ok"
         prep2 = self.app.prepare(
-            str(target), str(run_dir2), _make_config(target, run_dir2, bucket_1_hunt=64)
+            str(target),
+            str(run_dir2),
+            _make_config(target, run_dir2, bucket_1_hunt=64, bucket_2_verify=400),
         )
         self.assertEqual(prep2["warnings"], [])
 
