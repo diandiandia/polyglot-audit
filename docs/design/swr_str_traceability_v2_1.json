@@ -2383,6 +2383,36 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-146",
+      "source_swr": [
+        "SWR21-015"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "run 调度信封 failure_reasons 直方图（RUN-LESSONS 4run L4）：session 水位后 attempt_failed 确定性分类 rate_limited/schema_rejected/auth/timeout/host_failure，零失败键缺省",
+      "evidence": [
+        "tests/e2e/test_budget_stop_reason.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-147",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "停机诚实分类与阻断披露（RUN-LESSONS 4run L1）：背压旗标开且队列仅余 Hunt 时 _dispatch_stop_reason 返回 hunt_throttled_verify_starved 取代 paused_or_blocked；欠额/阻断/节流停机披露 blocked_on（pending 分型/三桶余量/hunt_throttled），queue_drained 不披露",
+      "evidence": [
+        "tests/e2e/test_budget_stop_reason.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

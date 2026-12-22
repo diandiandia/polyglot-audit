@@ -5586,6 +5586,10 @@ class AuditService:
         }
         stop_claiming = threading.Event()
         fatal_auth_error: List[HostAuthError] = []
+        # Session-scoped failure histogram watermark: attempt_failed events
+        # recorded after this seq belong to THIS dispatch session (RUN-LESSONS
+        # 4run L4 — the envelope must say WHY attempts failed, not just how many).
+        failure_seq_watermark = self._max_event_seq(run_path)
 
         def _consume_inbox_locked() -> bool:
             """Process pending `control/` commands; returns True if paused."""
@@ -5936,7 +5940,7 @@ class AuditService:
                         return_when=concurrent.futures.FIRST_COMPLETED,
                     )
 
-        return {
+        summary = {
             "batches": counters["dispatched"],
             "dispatched_plan": counters["dispatched_plan"],
             "dispatched_verify": counters["dispatched_verify"],
@@ -5946,6 +5950,17 @@ class AuditService:
             "concurrency": ctrl.current,
             "stop_reason": stop_reason,
         }
+        failure_reasons = self._dispatch_failure_histogram(run_path, failure_seq_watermark)
+        if failure_reasons:
+            summary["failure_reasons"] = failure_reasons
+        if stop_reason in (
+            "budget_exhausted",
+            "verification_reserve_exhausted",
+            "hunt_throttled_verify_starved",
+            "paused_or_blocked",
+        ):
+            summary["blocked_on"] = self._blocked_on_snapshot(run_path, run_id)
+        return summary
 
     def _peek_next_task_kind(self, run_id: str, run_dir: str | Path) -> Optional[str]:
         """Kind of the task the next claim would serve (advisory peek).
@@ -5970,7 +5985,14 @@ class AuditService:
             conn.close()
 
     def _dispatch_stop_reason(self, run_id: str, run_dir: str | Path) -> str:
-        """Disambiguate an empty-claim stop honestly using 3-bucket state & gap events."""
+        """Disambiguate an empty-claim stop honestly using 3-bucket state & gap events.
+
+        ``hunt_throttled_verify_starved`` (RUN-LESSONS 4run L1): the calibrated
+        candidate-density backpressure flag is on while only Hunt work remains
+        queued — dispatch stalls by design until the Verify budget is topped up,
+        and the envelope must say so instead of the causeless
+        ``paused_or_blocked``.
+        """
         with contextlib.closing(self._open_run_db(run_dir)) as conn:
             row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
             if row is None or row["state"] != "active":
@@ -5981,8 +6003,9 @@ class AuditService:
             ).fetchone()["cnt"]
             if queued == 0:
                 return "queue_drained"
-            b1 = BudgetLedger(conn).get_remaining(run_id, BUCKET_1_HUNT)
-            b2 = BudgetLedger(conn).get_remaining(run_id, BUCKET_2_VERIFY)
+            ledger = BudgetLedger(conn)
+            b1 = ledger.get_remaining(run_id, BUCKET_1_HUNT)
+            b2 = ledger.get_remaining(run_id, BUCKET_2_VERIFY)
             if b1 <= 0 and b2 > 0:
                 return "verification_reserve_exhausted"
             budget_gap = conn.execute(
@@ -5992,7 +6015,101 @@ class AuditService:
             ).fetchall()
             if budget_gap or b1 <= 0 or b2 <= 0:
                 return "budget_exhausted"
+            if self._hunt_throttled_starved(ledger, conn, run_id):
+                return "hunt_throttled_verify_starved"
             return "paused_or_blocked"
+
+    @staticmethod
+    def _hunt_throttled_starved(ledger: BudgetLedger, conn: sqlite3.Connection, run_id: str) -> bool:
+        """True when the backpressure throttle flag is on and only Hunt work remains queued."""
+        if not ledger.is_hunt_throttled(run_id):
+            return False
+        counts = conn.execute(
+            "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? "
+            "AND state IN ('pending', 'failed', 'queued') GROUP BY kind",
+            (run_id,),
+        ).fetchall()
+        kind_counts = {row["kind"]: int(row["cnt"]) for row in counts}
+        pending_verify = int(kind_counts.get("verify", 0))
+        pending_hunt = sum(cnt for kind, cnt in kind_counts.items() if kind != "verify")
+        return pending_verify == 0 and pending_hunt > 0
+
+    @staticmethod
+    def _max_event_seq(run_dir: str | Path) -> int:
+        """Latest event seq (0 when the ledger has no events yet)."""
+        try:
+            db_path = Path(run_dir) / "events.db"
+            if not db_path.is_file():
+                return 0
+            with contextlib.closing(get_db_connection(db_path)) as conn:
+                row = conn.execute("SELECT coalesce(max(seq), 0) AS s FROM events").fetchone()
+                return int(row["s"]) if row is not None else 0
+        except Exception:  # noqa: BLE001 — histogram is advisory; a read failure must not kill dispatch
+            return 0
+
+    @staticmethod
+    def _classify_failure_reason(error_code: str, reason: str) -> str:
+        """Deterministic failure-cause classification for the run envelope histogram.
+
+        Mirrors the four cause families a campaign operator needs to tell apart
+        at a glance (RUN-LESSONS 4run L4): account rate limiting, worker schema
+        rejections, timeouts, and everything else the host reported.
+        """
+        code = (error_code or "").strip().lower()
+        text = (reason or "").lower()
+        if "rate limited" in text or "429" in text:
+            return "rate_limited"
+        if "violates" in text or "validation error" in text or "schema.json" in text:
+            return "schema_rejected"
+        if code.startswith("auth") or "hostauth" in code:
+            return "auth"
+        if code == "timeout" or "timed out" in text:
+            return "timeout"
+        return "host_failure"
+
+    def _dispatch_failure_histogram(self, run_dir: str | Path, since_seq: int) -> Dict[str, int]:
+        """Classify this session's attempt_failed events into a reason histogram."""
+        histogram: Dict[str, int] = {}
+        try:
+            with contextlib.closing(get_db_connection(Path(run_dir) / "events.db")) as conn:
+                rows = conn.execute(
+                    "SELECT payload_json FROM events WHERE event_type = 'attempt_failed' AND seq > ? ORDER BY seq",
+                    (int(since_seq),),
+                ).fetchall()
+        except Exception:  # noqa: BLE001 — advisory telemetry only
+            return histogram
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"])
+            except (TypeError, ValueError):
+                continue
+            category = self._classify_failure_reason(
+                str(payload.get("error_code") or ""), str(payload.get("reason") or "")
+            )
+            histogram[category] = histogram.get(category, 0) + 1
+        return histogram
+
+    def _blocked_on_snapshot(self, run_dir: str | Path, run_id: str) -> Dict[str, Any]:
+        """Read-only stall disclosure: what remains queued and which bucket is starving."""
+        with contextlib.closing(self._open_run_db(run_dir)) as conn:
+            ledger = BudgetLedger(conn)
+            kind_rows = conn.execute(
+                "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? "
+                "AND state IN ('pending', 'failed', 'queued') GROUP BY kind",
+                (run_id,),
+            ).fetchall()
+            kind_counts = {row["kind"]: int(row["cnt"]) for row in kind_rows}
+            pending_total = sum(kind_counts.values())
+            snapshot: Dict[str, Any] = {
+                "pending_tasks": pending_total,
+                "bucket_1_hunt_remaining": ledger.get_remaining(run_id, BUCKET_1_HUNT),
+                "bucket_2_verify_remaining": ledger.get_remaining(run_id, BUCKET_2_VERIFY),
+                "bucket_3_escalate_remaining": ledger.get_remaining(run_id, BUCKET_3_ESCALATE),
+                "hunt_throttled": ledger.is_hunt_throttled(run_id),
+            }
+            if pending_total:
+                snapshot["pending_kinds"] = {k: v for k, v in sorted(kind_counts.items())}
+            return snapshot
 
     def status(self, run_id: str, run_dir: Optional[str | Path] = None) -> Dict[str, Any]:
         """Lock-free read-only projection of run state, coverage denominators, 3 buckets, and unknown capabilities."""

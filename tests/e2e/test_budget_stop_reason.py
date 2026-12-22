@@ -32,6 +32,7 @@ if str(_SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SKILL_SCRIPTS))
 
 from auditkit.app.service import AuditAppService  # noqa: E402
+from auditkit.contracts.errors import AuditError  # noqa: E402
 from auditkit.hosts.concurrency import ConcurrencyController  # noqa: E402
 from auditkit.ledger.db import get_db_connection  # noqa: E402
 
@@ -231,3 +232,165 @@ class TestBudgetStopReason(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDispatchEnvelopeObservability(unittest.TestCase):
+    """RUN-LESSONS 4run (L1/L4): a stalled dispatch envelope must disclose
+    *why* it stalled — ``hunt_throttled_verify_starved`` when the calibrated
+    backpressure flag is on with only Hunt work queued, plus a ``blocked_on``
+    snapshot (pending kinds + bucket remainings) — and must classify this
+    session's ``attempt_failed`` events into a ``failure_reasons`` histogram
+    instead of a bare ``failed: N`` counter."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="envelope-observability-"))
+        self.app = AuditAppService(SKILL_DIR)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    # ------------------------------------------------------------- helpers
+    def _target(self, n_files: int) -> Path:
+        target = self.temp_dir / "target"
+        (target / "src").mkdir(parents=True)
+        for i in range(n_files):
+            (target / "src" / f"mod_{i}.py").write_text(
+                SIGNAL_FILE_TEMPLATE.format(i=i), encoding="utf-8"
+            )
+        return target
+
+    def _config(self, target: Path, bucket_1_hunt: int, bucket_2_verify: int) -> dict:
+        return {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(self.temp_dir / "run"),
+            "report_language": "en",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*"], "exclude": []},
+            "budgets": {
+                "bucket_1_hunt": bucket_1_hunt,
+                "bucket_2_verify": bucket_2_verify,
+                "bucket_3_escalate": 0,
+            },
+            "safety_acceptance": {
+                "allow_unverified_execution": False,
+                "allow_unverified_network": False,
+                "allow_unverified_write": False,
+                "user_approved": True,
+            },
+        }
+
+    def _prepare_active(self, bucket_1_hunt: int, bucket_2_verify: int, n_files: int = 3):
+        target = self._target(n_files)
+        config = self._config(target, bucket_1_hunt, bucket_2_verify)
+        prep = self.app.prepare(target, Path(config["run_dir"]), config)
+        run_id, run_dir = prep["run_id"], Path(config["run_dir"])
+        self.app.activate(run_id, run_dir)
+        return run_id, run_dir
+
+    def _set_throttle_flag(self, run_dir, enabled: bool) -> None:
+        conn = get_db_connection(Path(run_dir) / "events.db")
+        try:
+            conn.execute(
+                "UPDATE budget_dimensions SET metadata_json = ? WHERE dimension = 'bucket_2_verify'",
+                (json.dumps({"throttle_hunt": enabled}),),
+            )
+        finally:
+            conn.close()
+
+    def _insert_pending_verify_task(self, run_dir, run_id: str) -> None:
+        conn = get_db_connection(Path(run_dir) / "events.db")
+        try:
+            conn.execute(
+                "INSERT INTO tasks (task_id, run_id, task_key, kind, bucket_id, state, "
+                "priority, generation, spec_digest, spec_json) VALUES "
+                "(?, ?, ?, 'verify', 'bucket_2_verify', 'pending', 30, 1, 'digest-x', '{}')",
+                (f"task-test-verify-{run_id[-6:]}", run_id, f"verify:test:{run_id[-6:]}"),
+            )
+        finally:
+            conn.close()
+
+    # ------------------------------------------------- honest stop labels
+    def test_throttled_hunt_only_stop_reports_hunt_throttled_verify_starved(self):
+        """Backpressure flag on + only Hunt queued -> causeful stop reason,
+        not the causeless paused_or_blocked (RUN-LESSONS 4run L1)."""
+        run_id, run_dir = self._prepare_active(bucket_1_hunt=5, bucket_2_verify=5)
+        self._set_throttle_flag(run_dir, True)
+        self.assertEqual(
+            self.app._dispatch_stop_reason(run_id, run_dir),
+            "hunt_throttled_verify_starved",
+        )
+        # Flag cleared -> the label must not stick (no over-reach).
+        self._set_throttle_flag(run_dir, False)
+        self.assertEqual(
+            self.app._dispatch_stop_reason(run_id, run_dir),
+            "paused_or_blocked",
+        )
+
+    def test_throttled_label_requires_verify_starved_not_mere_throttle(self):
+        """Backpressure flag on but Verify work still queued -> the throttle
+        alone must not claim starvation (pending Verify drains first by
+        dispatch priority)."""
+        run_id, run_dir = self._prepare_active(bucket_1_hunt=5, bucket_2_verify=5)
+        self._set_throttle_flag(run_dir, True)
+        self._insert_pending_verify_task(run_dir, run_id)
+        self.assertEqual(
+            self.app._dispatch_stop_reason(run_id, run_dir),
+            "paused_or_blocked",
+            "throttle without Verify starvation must stay unlabeled",
+        )
+
+    # --------------------------------------------------- blocked_on snapshot
+    def test_stall_envelope_discloses_blocked_on(self):
+        """A stalled dispatch (paused run, work queued) exposes blocked_on with
+        pending composition, bucket remainings, and the throttle flag."""
+        target = self._target(2)
+        config = self._config(target, bucket_1_hunt=30, bucket_2_verify=30)
+        prep = self.app.prepare(target, Path(config["run_dir"]), config)
+        run_id, run_dir = prep["run_id"], Path(config["run_dir"])
+        self.app.activate(run_id, run_dir)
+        self.app.pause(run_id, run_dir, reason="blocked_on disclosure test")
+
+        summary = self.app.run_dispatch_loop(
+            run_id, run_dir, TestBudgetStopReason._worker_result, adapter=_FakeAdapter(),
+        )
+        blocked = summary.get("blocked_on")
+        self.assertIsInstance(blocked, dict, f"stall must disclose blocked_on; summary={summary}")
+        self.assertGreater(blocked["pending_tasks"], 0)
+        self.assertGreaterEqual(blocked["bucket_1_hunt_remaining"], 0)
+        self.assertGreaterEqual(blocked["bucket_2_verify_remaining"], 0)
+        self.assertGreaterEqual(blocked["bucket_3_escalate_remaining"], 0)
+        self.assertFalse(blocked["hunt_throttled"])
+        self.assertTrue(blocked.get("pending_kinds"))
+
+    def test_drained_envelope_omits_blocked_on(self):
+        """queue_drained is not a stall: blocked_on must stay absent."""
+        run_id, run_dir = self._prepare_active(bucket_1_hunt=40, bucket_2_verify=40, n_files=1)
+        summary = self.app.run_dispatch_loop(
+            run_id, run_dir, TestBudgetStopReason._worker_result, adapter=_FakeAdapter(),
+        )
+        self.assertEqual(summary["stop_reason"], "queue_drained")
+        self.assertNotIn("blocked_on", summary)
+
+    # ------------------------------------------------ failure histogram
+    def test_failure_reasons_histogram_classifies_session_failures(self):
+        """attempt_failed events raised during THIS dispatch session are
+        classified into failure_reasons; rate-limited failures surface as
+        rate_limited, not an opaque failed counter (RUN-LESSONS 4run L4)."""
+        run_id, run_dir = self._prepare_active(bucket_1_hunt=40, bucket_2_verify=40, n_files=3)
+
+        def failing_worker(claim):
+            raise AuditError(
+                "Claude rate limited: 429 [1302]您的账户已达到速率限制",
+                error_code="HOST_FAILURE",
+                retryable=False,
+            )
+
+        summary = self.app.run_dispatch_loop(
+            run_id, run_dir, failing_worker, adapter=_FakeAdapter(),
+        )
+        self.assertGreater(summary["failed"], 0)
+        self.assertEqual(
+            summary.get("failure_reasons", {}).get("rate_limited"), summary["failed"],
+            f"every failure this session was rate-limited; summary={summary}",
+        )
