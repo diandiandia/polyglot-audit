@@ -397,6 +397,9 @@ def detect_jvm_build_evidence_files(paths: List[str]) -> List[str]:
     return _detect_jvm_build_evidence_files(paths)
 
 
+PREPARE_IN_PROGRESS_MARKER = ".prepare_in_progress"
+
+
 class AuditService:
     """Single facade coordinating CLI, MCP, drivers, and ledger state transitions (v2.1)."""
 
@@ -670,6 +673,36 @@ class AuditService:
             out[str(lang)] = entry
         return out
 
+    @staticmethod
+    def _discard_interrupted_prepare(run_path: Path, marker_path: Path) -> None:
+        """Recover a prepare corpse identified by the in-progress marker (RUN-LESSONS 4run L6).
+
+        A marker means prepare never reached ``ready`` — nothing is published
+        and the directory holds no auditable state, so it is discarded and the
+        retry starts fresh. If run.json nevertheless parses to ``state=ready``
+        (crash inside the publish→marker-delete window), the directory may be
+        a usable run and the decision stays with the operator: refuse with an
+        actionable message instead of silently destroying it.
+        """
+        run_json_path = run_path / "run.json"
+        reached_ready = False
+        if run_json_path.is_file():
+            try:
+                payload = json.loads(run_json_path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and payload.get("state") == "ready":
+                    reached_ready = True
+            except (OSError, ValueError):
+                reached_ready = False
+        if reached_ready:
+            raise LedgerCorruptError(
+                f"Run directory holds an interrupted prepare whose run.json already reached "
+                f"'ready' (marker {PREPARE_IN_PROGRESS_MARKER} present). Inspect it and remove "
+                f"the directory manually before re-running prepare: {run_path}"
+            )
+        import shutil as _shutil
+
+        _shutil.rmtree(run_path)
+
     def prepare(
         self,
         target_dir: str,
@@ -695,8 +728,19 @@ class AuditService:
         self._run_config_validator.validate_or_raise(cfg)
 
         target_path, _skill_path, run_path = validate_three_roots(target_dir, str(self.skill_dir), run_dir)
+        marker_path = run_path / PREPARE_IN_PROGRESS_MARKER
         if run_path.exists() and any(run_path.iterdir()):
-            raise LedgerCorruptError(f"Run directory already exists and is non-empty: {run_path}")
+            if not marker_path.is_file():
+                raise LedgerCorruptError(f"Run directory already exists and is non-empty: {run_path}")
+            # RUN-LESSONS 4run L6: a crash mid-prepare used to leave a poisoned
+            # half-dossier that blocked every retry behind an opaque non-empty
+            # refusal. The marker (written before any heavy work, removed only
+            # after the run reaches `ready`) identifies that corpse honestly:
+            # nothing with a marker was ever published, so the directory is
+            # discarded and the retry starts fresh — except when run.json
+            # already reached `ready` (death in the publish→marker-delete
+            # window), where the operator decides, not the tool.
+            self._discard_interrupted_prepare(run_path, marker_path)
 
         cap = Capability("safety_check", "2.1")
         cap.verify_safety_policy(cfg.get("safety_acceptance", {}))
@@ -711,6 +755,9 @@ class AuditService:
         coverage_strategy = str(cfg.get("coverage_strategy") or "exhaustive")
 
         run_path.mkdir(parents=True, exist_ok=True)
+        marker_path.write_text(
+            json.dumps({"pid": os.getpid(), "started_at": utc_now_iso()}), encoding="utf-8"
+        )
         with RunLock(run_path, lock_kind="short", command="prepare"):
             db_path = run_path / "events.db"
             init_database(db_path)
@@ -1198,6 +1245,7 @@ class AuditService:
                     "run.json",
                     json.dumps(run_state_payload, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"),
                 )
+                marker_path.unlink(missing_ok=True)
 
                 return {
                     "schema_version": "2.1",

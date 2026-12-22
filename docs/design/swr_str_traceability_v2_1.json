@@ -2413,6 +2413,21 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-148",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "prepare 原子性（RUN-LESSONS 4run L6）：.prepare_in_progress 标记重活前写入、run.json 达 ready 后删除；中断尸体（run.json 缺失/坏/非 ready）自动丢弃重试（故障注入中途死亡→墓碑→次轮自愈），ready 尸体保守拒绝点名人工处置，无标记非空目录照原拒绝",
+      "evidence": [
+        "tests/e2e/test_prepare_atomicity.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }
