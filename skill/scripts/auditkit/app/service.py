@@ -6069,7 +6069,14 @@ class AuditService:
 
     @staticmethod
     def _hunt_throttled_starved(ledger: BudgetLedger, conn: sqlite3.Connection, run_id: str) -> bool:
-        """True when the backpressure throttle flag is on and only Hunt work remains queued."""
+        """True when the backpressure throttle flag is on and only Hunt work remains queued.
+
+        Strictly ``kind == 'hunt'`` (hunt and ``patch:`` tasks share the kind):
+        a recon-only queue with the flag on is a different stall shape — the
+        flag cannot legitimately be on before calibration has consumed recon,
+        and mislabeling it as Hunt starvation would lie about the blocker
+        (self-review finding, 2026-12-22 skill health check).
+        """
         if not ledger.is_hunt_throttled(run_id):
             return False
         counts = conn.execute(
@@ -6079,7 +6086,7 @@ class AuditService:
         ).fetchall()
         kind_counts = {row["kind"]: int(row["cnt"]) for row in counts}
         pending_verify = int(kind_counts.get("verify", 0))
-        pending_hunt = sum(cnt for kind, cnt in kind_counts.items() if kind != "verify")
+        pending_hunt = int(kind_counts.get("hunt", 0))
         return pending_verify == 0 and pending_hunt > 0
 
     @staticmethod

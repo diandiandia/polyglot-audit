@@ -394,3 +394,62 @@ class TestDispatchEnvelopeObservability(unittest.TestCase):
             summary.get("failure_reasons", {}).get("rate_limited"), summary["failed"],
             f"every failure this session was rate-limited; summary={summary}",
         )
+
+
+class TestThrottledStarveKindStrictness(unittest.TestCase):
+    """Self-review follow-up: starvation requires HUNT-kind work queued — a
+    recon-only queue with the flag on must NOT claim hunt starvation (the
+    flag cannot legitimately be on before calibration consumed recon, and the
+    label must name the true blocker)."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="throttle-kind-"))
+        self.app = AuditAppService(SKILL_DIR)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_recon_only_queue_with_flag_is_not_hunt_starved(self):
+        target = self.temp_dir / "target"
+        (target / "src").mkdir(parents=True)
+        (target / "src" / "mod.py").write_text(
+            SIGNAL_FILE_TEMPLATE.format(i=0), encoding="utf-8"
+        )
+        config = {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(self.temp_dir / "run"),
+            "report_language": "en",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*"], "exclude": []},
+            "budgets": {"bucket_1_hunt": 5, "bucket_2_verify": 5, "bucket_3_escalate": 0},
+            "safety_acceptance": {
+                "allow_unverified_execution": False,
+                "allow_unverified_network": False,
+                "allow_unverified_write": False,
+                "user_approved": True,
+            },
+        }
+        prep = self.app.prepare(target, Path(config["run_dir"]), config)
+        run_id, run_dir = prep["run_id"], Path(config["run_dir"])
+        self.app.activate(run_id, run_dir)
+
+        conn = get_db_connection(Path(run_dir) / "events.db")
+        try:
+            conn.execute(
+                "UPDATE budget_dimensions SET metadata_json = ? WHERE dimension = 'bucket_2_verify'",
+                (json.dumps({"throttle_hunt": True}),),
+            )
+            # Keep only a recon task queued: flip every non-recon task to done.
+            conn.execute(
+                "UPDATE tasks SET state = 'done' WHERE run_id = ? AND kind != 'recon'",
+                (run_id,),
+            )
+        finally:
+            conn.close()
+
+        self.assertEqual(
+            self.app._dispatch_stop_reason(run_id, run_dir),
+            "paused_or_blocked",
+            "recon-only stall must not be mislabeled as hunt starvation",
+        )
