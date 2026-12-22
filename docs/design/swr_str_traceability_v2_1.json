@@ -2428,6 +2428,51 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-149",
+      "source_swr": [
+        "SWR21-013"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "prepare 预算投影（RUN-LESSONS 4run L1/L2）：est_verify_demand=ceil(est_hunt_packets*4.4)、est_escalate_demand=max(4,ceil(est*0.5))，桶 2/3 种子不足时 warnings 携带精确 resume --top-up 建议；--patch-holes 回执入队超桶 1 余量时携带 budget_gap（short_by/suggested_top_up/verify 同步说明，L7）",
+      "evidence": [
+        "tests/e2e/test_campaign_retro_fixes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-150",
+      "source_swr": [
+        "SWR21-017"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "status 信封 provisional_findings（RUN-LESSONS 4run L5）：verdict 计数 + basis 明示 P0-P3 评级 finalize 才计算，无严重度投影泄漏；在连接关闭作用域内读取避免静默零值",
+      "evidence": [
+        "tests/e2e/test_campaign_retro_fixes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-151",
+      "source_swr": [
+        "SWR21-026"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "并发探测持续负载浸泡（RUN-LESSONS 4run L9）：阶梯收敛后获胜档位默认 2 轮 soak（soak_rounds 可调），限频信号降档 ceil(ceiling/2) 并披露 stop_reason=sustained_rate_limited 与 soak 明细；短脉冲全过不等于持续可行",
+      "evidence": [
+        "tests/e2e/test_campaign_retro_fixes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

@@ -399,6 +399,15 @@ def detect_jvm_build_evidence_files(paths: List[str]) -> List[str]:
 
 PREPARE_IN_PROGRESS_MARKER = ".prepare_in_progress"
 
+# Static candidate-density prior for prepare-time budget projection
+# (RUN-LESSONS 4run L1/L2, X-04): nine real campaigns calibrated 1.5-4.4
+# candidates per hunt task; 4.4 is the observed upper envelope. Runtime
+# calibration (calibrate_backpressure) refines this after the first cohort.
+CANDIDATE_RATE_PRIOR = 4.4
+# Second-opinion demand prior per hunt packet (observed 0.2-1.0 settled per
+# packet across campaigns; 0.5 is the honest midpoint).
+ESCALATE_RATE_PRIOR = 0.5
+
 
 class AuditService:
     """Single facade coordinating CLI, MCP, drivers, and ledger state transitions (v2.1)."""
@@ -946,6 +955,27 @@ class AuditService:
                     math.ceil(0.1 * est_hunt_packets),
                 )
                 b3_limit = int(budgets_cfg.get("bucket_3_escalate", b3_default))
+                # Prepare-time demand projection (RUN-LESSONS 4run L1/L2):
+                # every one of nine real campaigns needed mid-run verify and
+                # escalate top-ups because the seeds scale with units while
+                # demand scales with hunt packets x candidate density. Project
+                # both demands from the fan-out estimate and warn with the
+                # exact top-up when the seed projects short.
+                est_verify_demand = math.ceil(est_hunt_packets * CANDIDATE_RATE_PRIOR)
+                est_escalate_demand = max(4, math.ceil(est_hunt_packets * ESCALATE_RATE_PRIOR))
+                if units and b2_limit < est_verify_demand:
+                    prepare_warnings.append(
+                        f"bucket_2_verify limit {b2_limit} projects short of ~{est_verify_demand} verify "
+                        f"tasks (est_hunt_packets={est_hunt_packets} x candidate-rate prior "
+                        f"{CANDIDATE_RATE_PRIOR}); exhaustion sets throttle_hunt and stalls Hunt dispatch "
+                        f"entirely. Plan resume --top-up bucket_2_verify={est_verify_demand - b2_limit + 40}."
+                    )
+                if b3_limit < est_escalate_demand:
+                    prepare_warnings.append(
+                        f"bucket_3_escalate limit {b3_limit} projects short of ~{est_escalate_demand} "
+                        "second-opinion tasks; a run that confirms many candidates will exhaust it "
+                        f"mid-run. Plan resume --top-up bucket_3_escalate={est_escalate_demand - b3_limit + 8}."
+                    )
                 if (
                     "bucket_3_escalate" not in budgets_cfg
                     and b3_limit <= max(4, math.ceil(0.2 * max(1, len(dispatch_units))))
@@ -1262,6 +1292,8 @@ class AuditService:
                     "capabilities": cap_map,
                     "warnings": prepare_warnings,
                     "est_hunt_packets": est_hunt_packets,
+                    "est_verify_demand": est_verify_demand,
+                    "est_escalate_demand": est_escalate_demand,
                     "plan_summary": {
                         "total_files": len(manifest.files),
                         "total_units": len(units),
@@ -6032,6 +6064,29 @@ class AuditService:
         finally:
             conn.close()
 
+    @staticmethod
+    def _provisional_findings_snapshot(conn: Any, run_id: str) -> Dict[str, Any]:
+        """Mid-run finding counts by verdict, BEFORE finalize calibration (RUN-LESSONS 4run L5).
+
+        P0-P3 ratings are computed at finalize (the rating engine needs the
+        full candidate set as its denominator), so mid-run status deliberately
+        exposes verdict counts only and says so — a campaign operator can
+        triage volume without mistaking these for final ratings.
+        """
+        counts: Dict[str, int] = {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+        try:
+            for row in conn.execute(
+                "SELECT verdict, count(*) AS cnt FROM findings WHERE run_id = ? GROUP BY verdict",
+                (run_id,),
+            ):
+                v = str(row["verdict"])
+                if v in counts:
+                    counts[v] = int(row["cnt"])
+        except Exception:  # noqa: BLE001 — advisory projection only
+            pass
+        counts["basis"] = "ledger adjudication rows; P0-P3 ratings are computed at finalize"
+        return counts
+
     def _dispatch_stop_reason(self, run_id: str, run_dir: str | Path) -> str:
         """Disambiguate an empty-claim stop honestly using 3-bucket state & gap events.
 
@@ -6197,6 +6252,10 @@ class AuditService:
                 """,
                 (eff_run_id, utc_now_iso()),
             ).fetchone()["cnt"]
+            # Compute inside the open-connection scope: the return below sits
+            # after `closing`, so a lazy read there would hit a closed database
+            # and silently degrade to zeros (caught by the helper's guard).
+            provisional_findings = self._provisional_findings_snapshot(conn, eff_run_id)
 
         run_json_data: Dict[str, Any] = {}
         run_json_path = run_path / "run.json"
@@ -6229,6 +6288,7 @@ class AuditService:
             "in_flight_leases": int(in_flight_leases),
             "budgets": budgets,
             "unknown_capabilities": unknown_caps,
+            "provisional_findings": provisional_findings,
         }
 
     def pause(
@@ -6484,10 +6544,22 @@ class AuditService:
                         )
                     patch_summary = self._enqueue_patch_hole_tasks(conn, run_path, eff_run_id)
                     b1 = BudgetLedger(conn).get_remaining(eff_run_id, BUCKET_1_HUNT)
+                    patch_receipt: Dict[str, Any] = {**patch_summary, "bucket_1_remaining": b1}
+                    # RUN-LESSONS 4run L7: feed the top-up need forward instead of
+                    # making the operator hand-compute it (226 patch tasks vs a
+                    # hunt bucket with 166 left stalled a real drain round).
+                    enqueued_n = int(patch_summary.get("tasks_enqueued") or 0)
+                    if enqueued_n > b1:
+                        short_by = enqueued_n - b1
+                        patch_receipt["budget_gap"] = {
+                            "short_by": short_by,
+                            "suggested_top_up": f"bucket_1_hunt={short_by + max(2, short_by // 4)}",
+                            "note": "bucket_2_verify auto-syncs on bucket-1 top-up (verify_sync_rule)",
+                        }
                     return {
                         "run_id": eff_run_id,
                         "state": cur_state,
-                        "patch_holes": {**patch_summary, "bucket_1_remaining": b1},
+                        "patch_holes": patch_receipt,
                     }
             finally:
                 short_lock.release()

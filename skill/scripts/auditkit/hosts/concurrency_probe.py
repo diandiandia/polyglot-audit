@@ -88,6 +88,7 @@ def probe_concurrency_limit(
     safety_factor: float = SAFETY_FACTOR,
     executor_factory: Optional[Callable[[int], Any]] = None,
     run_level_fn: Optional[Callable[[int], Dict[str, Any]]] = None,
+    soak_rounds: int = 2,
 ) -> Dict[str, Any]:
     """Escalating-ladder probe of the host's sustainable parallel level.
 
@@ -167,12 +168,32 @@ def probe_concurrency_limit(
         ceiling = n
         n *= 2
 
-    return _summary(
+    # RUN-LESSONS 4run L9: the ladder pulses passed at level N while a REAL
+    # campaign's sustained load hit account rate limits at the same level —
+    # short bursts do not exercise sustained throughput. Soak at the winning
+    # level: repeated rounds at `ceiling` width; any rate-limit signal demotes
+    # the ceiling to half and is disclosed instead of silently passing.
+    soak: Dict[str, Any] = {"rounds": 0, "kinds": [], "demoted": False}
+    if ceiling >= 2:
+        for _ in range(max(1, soak_rounds)):
+            level = run_level_fn(ceiling)
+            soak["rounds"] += 1
+            soak_kinds = sorted(set(k for k in level["kinds"] if k in LIMIT_KINDS))
+            if soak_kinds:
+                soak["kinds"] = sorted(set(soak["kinds"]) | set(soak_kinds))
+                soak["demoted"] = True
+                ceiling = max(1, ceiling // 2)
+                stop_reason = "sustained_rate_limited"
+                break
+
+    summary = _summary(
         levels, ceiling=ceiling, stop_reason=stop_reason,
         requested_cap=requested_cap, probe_timeout=probe_timeout,
         latency_ratio=latency_ratio, safety_factor=safety_factor,
         adapter=adapter,
     )
+    summary["soak"] = soak
+    return summary
 
 
 def _probe_one(adapter: Any, probe_timeout: int) -> Dict[str, Any]:
