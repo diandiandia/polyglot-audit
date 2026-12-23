@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from auditkit.contracts.errors import PathEscapeError
-from auditkit.snapshot.collector import SnapshotCollector, count_lines
+from auditkit.snapshot.collector import SnapshotCollector
 from auditkit.snapshot.paths import validate_canonical_relpath, validate_three_roots
 
 
@@ -58,16 +58,6 @@ class TestSnapshot(unittest.TestCase):
             validate_canonical_relpath("app/../secret.txt")
         with self.assertRaises(PathEscapeError):
             validate_canonical_relpath("app/null\0byte.py")
-
-    def test_count_lines_conventions(self):
-        # Empty file
-        self.assertEqual(count_lines(b"")[0], 0)
-        # 2 lines with trailing newline
-        self.assertEqual(count_lines(b"line1\nline2\n")[0], 2)
-        # 2 lines without trailing newline
-        self.assertEqual(count_lines(b"line1\nline2")[0], 2)
-        # CRLF
-        self.assertEqual(count_lines(b"line1\r\nline2\r\n")[0], 2)
 
     def test_collector_and_drift_detection(self):
         dest = self.run / "snapshot"

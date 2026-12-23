@@ -35,7 +35,6 @@ GAP_READ_FAILURE = "read_failure"
 GAP_SYMLINK_EXCLUDED = "symlink_excluded"
 GAP_CONTROL_CHAR_PATH = "control_char_path"
 
-
 def has_control_char(relpath: str) -> bool:
     """True when a path carries C0/DEL control characters (e.g. `\n`) that would corrupt line-oriented records."""
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in relpath)
@@ -90,7 +89,6 @@ BINARY_EXTENSIONS = frozenset(
     }
 )
 
-
 def check_hygiene_exclusion(relpath: str) -> Tuple[bool, str, str]:
     """Return `(excluded, rule, reason)` for non-overridable VCS/build/binary hygiene rules."""
     parts = [p for p in relpath.replace("\\", "/").split("/") if p]
@@ -107,7 +105,6 @@ def check_hygiene_exclusion(relpath: str) -> Tuple[bool, str, str]:
     if ext in BINARY_EXTENSIONS:
         return True, "hygiene_binary", f"Excluded binary/media extension ({ext})"
     return False, "", ""
-
 
 def check_git_status(target_dir: str | Path) -> Dict[str, Any]:
     """Detect Git repository clean/dirty/non_git/unknown metadata read-only."""
@@ -152,27 +149,6 @@ def check_git_status(target_dir: str | Path) -> Dict[str, Any]:
     else:
         out["status"] = "clean"
     return out
-
-
-def count_lines(content_bytes: bytes) -> Tuple[int, str]:
-    """Count lines under 1-based closed interval convention and detect encoding."""
-    if not content_bytes:
-        return 0, "utf-8"
-
-    encoding = "utf-8"
-    try:
-        text = content_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        if b"\x00" in content_bytes:
-            return 0, "binary"
-        try:
-            text = content_bytes.decode("latin1")
-            encoding = "latin1"
-        except UnicodeDecodeError:
-            return 0, "binary"
-
-    return len(text.splitlines()), encoding
-
 
 class SnapshotCollector:
     """Collects and freezes immutable content-addressed snapshots."""
@@ -608,7 +584,6 @@ class SnapshotCollector:
             if actual != collected_hashes[relpath]:
                 drift.append(relpath)
         return drift
-
 
 class Collector:
     """High-level V2.1 Snapshot Collector supporting fresh freeze and shared snapshot mounting."""

@@ -248,3 +248,10 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 | `VALIDATION_REJECTED` | 4 | 提交未通过 Schema/语义校验（见 `tasks/<id>/validation.json`），确保 `kind` 与任务一致并补全字段（含 `cards_cited` 与 `fingerprint`） |
 | guide 一直返回 ambiguous | 0 | 查询需 ≥8 字符并含请求动词；或调整 `GuideService` 动词白名单 |
 | 命令退出 1 / `INTERNAL_ERROR` | 1 | 查看 stderr 诊断；多为路径不存在或环境问题，提 issue 附 `doctor` 输出 |
+
+
+## 多 run 并发约束（RUN-LESSONS 4run L10）
+
+- **单飞约束（当前 v2.1 边界）**：driver 各自并发探测只感知本 run；两个 driver 并发跑会共享宿主 API 配额并互相触发限频（实测 429 熔断）。在跨 run 配额协调机制落地前（该机制被"多 run 并发真实场景缺失"阻塞），**同时只运行一个 driver**。
+- 批量战役按 ①→②→③ 串行排程；run 的 `resume --top-up` 控制收件箱可在 driver 运行中热补预算，无需停 driver。
+- 若必须并发（如不同宿主账号/不同机器），以进程级隔离为前提，且不共享同一 API 凭据。

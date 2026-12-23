@@ -15,7 +15,7 @@ from auditkit.inventory.reconcile import reconcile
 from auditkit.inventory.rules import ExclusionRules
 from auditkit.inventory.signals import AstPythonSyntaxProvider, SignalScanner, ToolAssistedSyntaxProvider, scan_snapshot_files
 from auditkit.inventory.slicer import MIN_BATCH_TOKENS, plan_run
-from auditkit.snapshot.collector import Collector, SnapshotCollector, count_lines
+from auditkit.snapshot.collector import Collector, SnapshotCollector
 from auditkit.snapshot.manifest import Manifest
 from auditkit.snapshot.paths import ensure_local_posix_fs, validate_three_roots
 
@@ -150,7 +150,6 @@ class TestV21SnapshotIsolationAndSharing(unittest.TestCase):
         self.assertNotIn(".git/HEAD", paths)
         self.assertEqual(paths["crlf.py"]["line_count"], 2)
         self.assertEqual(paths["empty.py"]["line_count"], 0)
-        self.assertEqual(count_lines(b"a\r\nb\r\n")[0], 2)
         # Binary without excluded ext inventoried ONLY (not scanned by signals or turned into unit)
         self.assertTrue(paths["raw_blob.dat"]["is_binary"])
         scan_out = scan_snapshot_files(SignalScanner(), m.files, self.run1 / "snapshot")

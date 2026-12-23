@@ -27,7 +27,6 @@ from auditkit.contracts.errors import SnapshotDriftError
 from auditkit.snapshot.collector import (
     SnapshotCollector,
     check_git_status,
-    count_lines,
 )
 from auditkit.snapshot.manifest import SnapshotManifest
 
@@ -130,18 +129,6 @@ class TestContentLevelDrift(DriftAndGapTestBase):
             {"main.py": hashlib.sha256(content).hexdigest()}
         )
         self.assertEqual(drift, [])
-
-    def test_count_lines_binary_detection(self):
-        # NUL bytes + invalid UTF-8 classify as binary, not latin1 text.
-        self.assertEqual(count_lines(b"\x00\xff\xfe\x10binary\x00")[1], "binary")
-        # Non-UTF-8 but no NUL bytes stays latin1 text.
-        self.assertEqual(count_lines("caf\xe9\n".encode("latin1"))[1], "latin1")
-        self.assertEqual(count_lines(b"")[1], "utf-8")
-
-
-@unittest.skipUnless(GIT_AVAILABLE, "git binary not available")
-class TestDirtyGitDetection(DriftAndGapTestBase):
-    """DSR-012: dirty Git worktree detection; non-Git never blocks."""
 
     def _git(self, *args):
         subprocess.run(

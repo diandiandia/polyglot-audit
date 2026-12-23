@@ -317,8 +317,6 @@ class TestKnowledge(unittest.TestCase):
     def test_catalog_lifecycle_other_tag_and_optional_extension_pack(self):
         import tempfile
         # Out-of-catalog other:<tag> allowed
-        self.assertTrue(self.catalog.is_out_of_catalog_allowed("other:custom-deserializer"))
-        self.assertFalse(self.catalog.is_out_of_catalog_allowed("other:"))
 
         with tempfile.TemporaryDirectory() as td:
             pack_dir = Path(td) / "django-pack"

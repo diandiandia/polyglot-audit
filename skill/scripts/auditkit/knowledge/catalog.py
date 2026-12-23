@@ -43,7 +43,6 @@ JVM_CONDITIONAL_LANGUAGES: Set[str] = {"kotlin", "scala"}
 # omission is disclosed, never silently assumed.
 CPP_CONDITIONAL_BASE = "c"
 
-
 def _resolve_base_languages(
     lang: str,
     platform_is_jvm: Optional[bool] = None,
@@ -58,7 +57,6 @@ def _resolve_base_languages(
     if low in JVM_CONDITIONAL_LANGUAGES:
         return ["java"] if platform_is_jvm else []
     return []
-
 
 class KnowledgeCatalog:
     """Loads and serves language vulnerability cards, indices, signals, and optional extensions.
@@ -91,16 +89,6 @@ class KnowledgeCatalog:
     def is_card_active(item: Dict[str, Any]) -> bool:
         """Return True unless explicitly marked ``status == 'deprecated'``."""
         return str(item.get("status", CARD_STATUS_ACTIVE)).strip().lower() == CARD_STATUS_ACTIVE
-
-    @staticmethod
-    def is_out_of_catalog_allowed(issue_id: str) -> bool:
-        """Catalog is guidance, not a fence: ``other:<tag>`` and novel issues are allowed."""
-        raw = str(issue_id or "").strip()
-        if not raw:
-            return False
-        if raw.startswith(OTHER_CATEGORY_PREFIX):
-            return len(raw) > len(OTHER_CATEGORY_PREFIX)
-        return True
 
     def load_extension_pack(
         self, pack_dir: str | Path, enabled: Optional[bool] = None

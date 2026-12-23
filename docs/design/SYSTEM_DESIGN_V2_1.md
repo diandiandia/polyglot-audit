@@ -262,6 +262,7 @@ flowchart TB
 3. 一旦超时重派，旧 `<attempt_id>` 在账本中标为 `expired`，新代次生成全新文件。即便迟到的旧子 Agent 自己去读取旧文件，提交时也会确定性触发 `STALE_ATTEMPT` 拒收——**拒收依据是账本中 attempt 的状态（`superseded`/`expired`/`failed`）、`generation` 与租约时限，而非 token 本身**。
 4. **`claim_token` 的定位**：账本 `claims` 表只存 token 的 SHA-256；`submit` 未显式传入 token 时从对应 `claim.json` 读取并比对摘要。因此它是“凭证文件 ↔ 账本”一致性绑定，用于拒收错配或篡改的凭证文件，**不是身份鉴权因子**——任何能读该文件的同 UID 进程都能以它提交。
 5. **诚实边界声明**：在多个并发子 Agent 共享同一操作系统 UID 读文件权限且共享无身份鉴权的 stdio MCP 管道时，纯应用层无法阻止同 UID 越权互读，该场景的隔离必须依赖宿主或 OS 级子 Agent 沙箱（`doctor` 以 `mcp_os_sandbox` 能力项显式披露该缺口）。
+- **跨 run 单飞约束（L10）**：driver 并发探测不感知其他 run；跨 run 配额协调被"并发多 run 真实场景缺失"阻塞（RUN-LESSONS 4run），落地前运营侧单飞（见 OPERATIONS.md）。
 
 #### 三、 三级并发锁与控制收件箱（`lock` + `control/`）
 为解决“运行中执行 `pause`/`--top-up` 撞锁”与“双 `run --resume` 交错写账本”的冲突，并发控制分为三级：
