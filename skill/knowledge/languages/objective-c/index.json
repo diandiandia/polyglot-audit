@@ -1,0 +1,62 @@
+[
+  {
+    "id": "obj-01",
+    "title": "Release-Disabled Assertion Gates on Input Validation",
+    "sink_clue": "memcpy/substring/data access guarded only by NSAssert/NSCAssert (no if-based validation); code after the assert executes unconditionally in release",
+    "when_to_open": "When objective-c foundation code compiled in release configuration code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-02",
+    "title": "No-Copy Buffer Aliasing Past Caller Lifetime",
+    "sink_clue": "CFDataCreateWithBytesNoCopy(..., kCFAllocatorNull) plus any retention of the CFData (or its GetBytePtr result) beyond the backing buffer's lifetime",
+    "when_to_open": "When core foundation / objective-c message buffers code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-03",
+    "title": "Unsigned Range Arithmetic Underflow into Subscripted Slicing",
+    "sink_clue": "substringWithRange:/objectAtIndexedSubscript:/replaceCharactersInRange: fed ranges built from subtractive or wire-supplied unsigned arithmetic without containment checks",
+    "when_to_open": "When objective-c nsstring/nsarray collection access code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-04",
+    "title": "Forged Integer Identifier Cast and Messaged as Live Object",
+    "sink_clue": "(__unsafe_unretained/strong Class *)(uintptr_t|NSInteger|NSUInteger|int64_t)identifier followed by message dispatch or ARC retain of the result",
+    "when_to_open": "When objective-c multi-window/embedding registries and exported ffi code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-05",
+    "title": "NUL-Termination Assumption on External Byte Buffers",
+    "sink_clue": "stringWithUTF8String:/stringWithCString: applied to buffers whose NUL termination is not guaranteed by the producer",
+    "when_to_open": "When objective-c nsstring construction from raw c buffers code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-06",
+    "title": "Attacker-Controlled Format String in Variadic Logging",
+    "sink_clue": "NSLog calls whose first argument is a non-literal (no @\"...\" format prefix) variable",
+    "when_to_open": "When objective-c foundation/core foundation variadic logging code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-07",
+    "title": "Selector Names from Wire Dispatched via performSelector",
+    "sink_clue": "performSelector:/performSelectorOnMainThread whose selector originates from NSSelectorFromString of external text rather than @selector literals",
+    "when_to_open": "When objective-c runtime reflection surfaces code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-08",
+    "title": "Keychain Items Accessible After Device Unlock or Across Devices",
+    "sink_clue": "SecItemAdd/SecItemUpdate queries whose kSecAttrAccessible value selects Always-tier accessibility",
+    "when_to_open": "When ios/macos keychain services code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-09",
+    "title": "Unvalidated Read Length into Fixed Stack Buffer",
+    "sink_clue": "read:maxLength:/getBytes:length: calls whose maxLength/length argument is not the destination buffer's sizeof expression",
+    "when_to_open": "When objective-c nsinputstream/nsfilehandle reads code processes external input through the listed sink."
+  },
+  {
+    "id": "obj-10",
+    "title": "Secrets Persisted in Plain Preference Stores",
+    "sink_clue": "setObject:/setString:/setDictionary: on NSUserDefaults/CFPreferences whose values are credentials or bearer tokens",
+    "when_to_open": "When ios/macos preference and property-list stores code processes external input through the listed sink."
+  }
+]

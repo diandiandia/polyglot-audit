@@ -1,0 +1,82 @@
+[
+  {
+    "pattern_id": "sig_obj_01",
+    "pattern": "\\bNSAssert\\s*\\(|\\bNSCAssert\\s*\\(",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-01",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_02",
+    "pattern": "CFDataCreateWithBytesNoCopy\\([^)]*kCFAllocatorNull",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-02",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_03",
+    "pattern": "substringWithRange:NSMakeRange\\([^,]+,\\s*\\w+\\s*-\\s*\\w+",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-03",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_04",
+    "pattern": "\\(\\s*[A-Z]\\w*\\s*\\*\\s*\\)\\s*\\(\\s*(?:uintptr_t|NSInteger|NSUInteger|int64_t|long long)\\s*\\)",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-04",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_05",
+    "pattern": "stringWithUTF8String\\s*:|stringWithCString\\s*:",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-05",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_06",
+    "pattern": "NSLog\\(\\s*[A-Za-z_]\\w*\\s*\\)",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-06",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_07",
+    "pattern": "performSelector[^;]*NSSelectorFromString",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-07",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_08",
+    "pattern": "\\bkSecAttrAccessibleAlways\\b(?!\\w)",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-08",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_09",
+    "pattern": "\\[\\s*\\w+\\s+read\\s*:[^\\]]*maxLength\\s*:\\s*(?!sizeof\\s*\\()[A-Za-z_]",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-09",
+    "status": "active"
+  },
+  {
+    "pattern_id": "sig_obj_10",
+    "pattern": "NSUserDefaults[^\\]]*\\]\\s+(?:setObject|setString|setDictionary|setURL|setInteger|setFloat)\\s*:",
+    "kind": "sink",
+    "strength": 3,
+    "card_id": "obj-10",
+    "status": "active"
+  }
+]

@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-01",
+  "title": "Release-Disabled Assertion Gates on Input Validation",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C Foundation code compiled in release configuration (iOS/macOS apps and frameworks)",
+  "security_mechanism": "NSAssert/NSCAssert are compiled out of release builds: a check that only exists as an assertion validates input in developer builds and silently disappears in the shipped binary, so every downstream operation runs on unvalidated data. Attackers trigger the malformed input path in release, where the assert is a no-op and execution falls through to the sink.",
+  "source_sink_clues": {
+    "source": "Wire-derived or file-derived arguments whose length/type/count the developer considered 'impossible' and therefore validated only with an assertion.",
+    "sink": "memcpy/substring/data access guarded only by NSAssert/NSCAssert (no if-based validation); code after the assert executes unconditionally in release"
+  },
+  "tracking_guards": "Replace each assertion used as validation with a real conditional branch (early return / error path) that survives release; confirm the failure path handles the rejected input, and keep assertions only for invariants that cannot depend on external data.",
+  "not_candidate_when": "Asserts that protect internal invariants unreachable from external input, or code where an if-check performs the same validation before the sink regardless of the assert.",
+  "synthetic_vulnerable_example": "NSAssert(len < 256, @\"too long\");\nmemcpy(dst, src, len);",
+  "synthetic_safe_example": "if (len >= 256) return NO;\nmemcpy(dst, src, len);",
+  "public_references": [
+    "CWE-612: Improper Authorization of Indexable Resource / Debug Assertions Bypassed in Release — https://cwe.mitre.org/data/definitions/612.html",
+    "NSAssert macro — https://developer.apple.com/documentation/foundation/1407623-nsassert"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_01",
+      "pattern": "\\bNSAssert\\s*\\(|\\bNSCAssert\\s*\\(",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-01",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

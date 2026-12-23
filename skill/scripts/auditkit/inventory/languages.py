@@ -72,6 +72,12 @@ EXTENSION_MAP: Dict[str, str] = {
     ".rake": "ruby",
     # Swift
     ".swift": "swift",
+    # Objective-C / Objective-C++
+    # NOTE: ".m" is ambiguous with MATLAB outside Apple ecosystems; extension
+    # mapping resolves to objective-c and the S0 platform evidence (Xcode
+    # project files, Foundation imports) carries the disambiguation disclosure.
+    ".m": "objective-c",
+    ".mm": "objective-c",
     # Shell
     ".sh": "shell",
     ".bash": "shell",
@@ -90,6 +96,7 @@ BASE_LANGUAGE_MAP: Dict[str, str] = {
     "kotlin": "java",
     "scala": "java",
     "cpp": "c",
+    "objective-c": "c",
 }
 
 

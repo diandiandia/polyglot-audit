@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-09",
+  "title": "Unvalidated Read Length into Fixed Stack Buffer",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C NSInputStream/NSFileHandle reads (iOS/macOS) fed wire-controlled length fields",
+  "security_mechanism": "read:maxLength: trusts the caller-supplied maxLength: when the value comes from the peer's length field instead of the destination buffer's sizeof, bytes beyond the fixed buffer are written on the stack or heap. Partial reads whose return value is ignored leave the remainder of the buffer uninitialized, leaking stale memory into parsed fields.",
+  "source_sink_clues": {
+    "source": "Peer-declared lengths, record headers, and size fields accompanying chunked stream or file data.",
+    "sink": "read:maxLength:/getBytes:length: calls whose maxLength/length argument is not the destination buffer's sizeof expression"
+  },
+  "tracking_guards": "Pass sizeof(destination) as the maxLength bound, loop until the expected count is consumed, and treat the read return value as authoritative for initialization state; reject length fields that exceed the buffer before the first read.",
+  "not_candidate_when": "Reads whose maxLength is sizeof of the destination with a loop consuming short reads, or reads into dynamically sized buffers allocated from the same length field.",
+  "synthetic_vulnerable_example": "char buf[256];\nNSInteger n = [stream read:buf maxLength:wireLen];",
+  "synthetic_safe_example": "char buf[256];\nNSInteger n = [stream read:buf maxLength:sizeof(buf)];",
+  "public_references": [
+    "CWE-120: Buffer Copy without Checking Size of Input — https://cwe.mitre.org/data/definitions/120.html",
+    "NSInputStream read:maxLength — https://developer.apple.com/documentation/foundation/nsstream/1415773-read"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_09",
+      "pattern": "\\[\\s*\\w+\\s+read\\s*:[^\\]]*maxLength\\s*:\\s*(?!sizeof\\s*\\()[A-Za-z_]",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-09",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

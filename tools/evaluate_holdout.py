@@ -89,13 +89,14 @@ LANGUAGE_EXTENSIONS = {
     "shell": "sh",
     "swift": "swift",
     "typescript": "ts",
+    "objective-c": "m",
 }
 
 # Line-comment prefix per language (used only for corpus wrapping).
 HASH_COMMENT_LANGS = {"python", "shell", "ruby"}
 SLASH_COMMENT_LANGS = {
     "c", "cpp", "csharp", "go", "java", "javascript", "typescript",
-    "kotlin", "scala", "rust", "swift", "php",
+    "kotlin", "scala", "rust", "swift", "php", "objective-c",
 }
 
 

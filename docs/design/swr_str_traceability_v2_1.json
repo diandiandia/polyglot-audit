@@ -945,7 +945,7 @@
       "layers": [
         "L4"
       ],
-      "clause": "150 格合成正反例 + 过拟合审计 + 仓库外隔离留出评测（按 ast_exact/tool_assisted/heuristic_regex 分层发布检出率/误报率/成本）",
+      "clause": "160 格合成正反例 + 过拟合审计 + 仓库外隔离留出评测（按 ast_exact/tool_assisted/heuristic_regex 分层发布检出率/误报率/成本）",
       "evidence": [
         "tests/holdout/test_holdout_eval.py",
         "tests/model_eval/test_model_eval.py",
@@ -2506,6 +2506,22 @@
       "clause": "并发探测持续负载浸泡（RUN-LESSONS 4run L9）：阶梯收敛后获胜档位默认 2 轮 soak（soak_rounds 可调），限频信号降档 ceil(ceiling/2) 并披露 stop_reason=sustained_rate_limited 与 soak 明细；短脉冲全过不等于持续可行",
       "evidence": [
         "tests/e2e/test_campaign_retro_fixes.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
+    },
+    {
+      "str": "STR21-152",
+      "source_swr": [
+        "SWR21-022"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "第 16 语言 Objective-C 前端（SDR21-032 名册扩展，flutter darwin 语料验证）：.m/.mm 扩展名映射（MATLAB 歧义披露）、C 基座索引恒真展开、10 卡知识模块（断言门失效/无拷贝别名/NSRange 下溢/整型转指针混淆/NUL 终止假设/日志格式串/动态 selector/Keychain Always 可访问性/读长度未验证/明文偏好存储）信号三查+卡片六检全过、apis.json 正向登记",
+      "evidence": [
+        "tests/knowledge/test_knowledge.py",
+        "tests/swr/test_swr_022.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""

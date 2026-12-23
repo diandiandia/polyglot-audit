@@ -1,6 +1,6 @@
 ---
 name: polyglot-audit
-description: Universal source code security audit skill (v2.1) for multi-language repositories. Supports static taint-reachability analysis across 15 languages with optional OS-sandboxed S4 dynamic proof.
+description: Universal source code security audit skill (v2.1) for multi-language repositories. Supports static taint-reachability analysis across 16 languages with optional OS-sandboxed S4 dynamic proof.
 ---
 
 # polyglot-audit (v2.1): Universal Source Code Security Audit Skill

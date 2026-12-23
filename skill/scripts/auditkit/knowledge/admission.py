@@ -426,7 +426,7 @@ class CardAdmissionChecker:
         forbidden_terms: Optional[Sequence[str]] = None,
         require_review: bool = False,
     ) -> Tuple[bool, List[str]]:
-        """Validate full knowledge catalog (15 languages, signals.json, apis.json)."""
+        """Validate full knowledge catalog (16 languages, signals.json, apis.json)."""
         root = Path(knowledge_root)
         errors: List[str] = []
         apis_path = root / "registry" / "apis.json"

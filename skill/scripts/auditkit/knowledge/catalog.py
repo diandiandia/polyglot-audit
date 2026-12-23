@@ -15,7 +15,7 @@ Implements DSR-038 / DSR-041 / DSR-042 / SD-02 / DR-014:
 # 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md §2
 # 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.8
 # SWR21-022 / SDR21-032:
-# - 15 语言目录（C..Shell）+ 通用 method.md
+# - 16 语言目录（C..Shell + Objective-C）+ 通用 method.md
 # - active / deprecated 生命周期（替代固定 10 条淘汰制）
 # - 第三方 Web/ORM 框架作为独立可选扩展包加载（默认不污染核心库）
 # - 允许目录外发现及 other:<tag>
@@ -34,6 +34,10 @@ OTHER_CATEGORY_PREFIX = "other:"
 
 BASE_LANGUAGE_MAP: Dict[str, List[str]] = {
     "typescript": ["javascript"],
+    # Objective-C is a strict superset of C: the C base index loads
+    # UNCONDITIONALLY (no has_c_interface conditioning -- every .m/.mm
+    # translation unit is a C translation unit by construction).
+    "objective-c": ["c"],
 }
 JVM_CONDITIONAL_LANGUAGES: Set[str] = {"kotlin", "scala"}
 # C++ -> C is CONDITIONAL (SDR21-023 / SD §4.4: only when C-interface/memory

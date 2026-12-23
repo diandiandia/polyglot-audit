@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-10",
+  "title": "Secrets Persisted in Plain Preference Stores",
+  "language": "objective-c",
+  "platform_conditions": "iOS/macOS preference and property-list stores (NSUserDefaults/CFPreferences) holding credentials",
+  "security_mechanism": "NSUserDefaults serializes every value into a world-readable-ish plist inside the app container (and exports keys to backup archives): refresh tokens and API keys written there are extractable from device backups and shared containers without any encryption-at-rest guarantee, unlike Keychain items which are hardware-protected.",
+  "source_sink_clues": {
+    "source": "OAuth refresh tokens, API keys, session cookies, and device identifiers received at first login or provisioning.",
+    "sink": "setObject:/setString:/setDictionary: on NSUserDefaults/CFPreferences whose values are credentials or bearer tokens"
+  },
+  "tracking_guards": "Persist credentials exclusively in the Keychain with strict accessibility attributes; keep only non-secret UI preferences in NSUserDefaults; migrate any existing secrets out of plists and rotate them once during the migration.",
+  "not_candidate_when": "Non-secret display preferences (theme, layout, timestamps) or tokens already routed through a Keychain wrapper class.",
+  "synthetic_vulnerable_example": "[[NSUserDefaults standardUserDefaults] setObject:refreshToken forKey:@\"api_refresh_token\"];",
+  "synthetic_safe_example": "[KeychainStore.shared storeSecret:refreshToken forAccount:@\"api_refresh_token\"];",
+  "public_references": [
+    "CWE-922: Insecure Storage of Sensitive Information — https://cwe.mitre.org/data/definitions/922.html",
+    "NSUserDefaults — https://developer.apple.com/documentation/foundation/nsuserdefaults"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_10",
+      "pattern": "NSUserDefaults[^\\]]*\\]\\s+(?:setObject|setString|setDictionary|setURL|setInteger|setFloat)\\s*:",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-10",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

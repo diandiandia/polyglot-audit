@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-05",
+  "title": "NUL-Termination Assumption on External Byte Buffers",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C NSString construction from raw C buffers (iOS/macOS) bridging wire/file data",
+  "security_mechanism": "stringWithUTF8String: scans for the terminating NUL and keeps reading when the buffer is not NUL-terminated (or stops early on embedded NULs): the constructed string aliases memory beyond the buffer (over-read into adjacent heap, leaking adjacent secrets into the string) or silently truncates typed data at an attacker-chosen byte.",
+  "source_sink_clues": {
+    "source": "Non-NUL-terminated wire frames, sized file fragments, and database blobs whose length is known out-of-band but is ignored by the constructor.",
+    "sink": "stringWithUTF8String:/stringWithCString: applied to buffers whose NUL termination is not guaranteed by the producer"
+  },
+  "tracking_guards": "Use length-explicit constructors (initWithBytes:length:encoding:/initWithData:encoding:) that take the known byte count; if a C string API must be used, prove the NUL placement (allocate len+1 and set buf[len]=0) before construction.",
+  "not_candidate_when": "Buffers produced by NUL-terminating APIs (getFileSystemRepresentation) or where the length-explicit constructor already encodes the known length.",
+  "synthetic_vulnerable_example": "NSString *s = [NSString stringWithUTF8String:raw];",
+  "synthetic_safe_example": "NSString *s = [[NSString alloc] initWithBytes:raw length:rawLen encoding:NSUTF8StringEncoding];",
+  "public_references": [
+    "CWE-126: Buffer Over-read — https://cwe.mitre.org/data/definitions/126.html",
+    "NSString stringWithUTF8String — https://developer.apple.com/documentation/foundation/nsstring/1407652-stringwithutf8string"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_05",
+      "pattern": "stringWithUTF8String\\s*:|stringWithCString\\s*:",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-05",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

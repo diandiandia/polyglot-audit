@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-08",
+  "title": "Keychain Items Accessible After Device Unlock or Across Devices",
+  "language": "objective-c",
+  "platform_conditions": "iOS/macOS Keychain Services (SecItemAdd/SecItemUpdate accessibility attributes)",
+  "security_mechanism": "kSecAttrAccessibleAlways (and its syncing variants) leaves the secret decryptable whenever the device is unlocked and replicates plaintext-capable items to paired devices: an attacker with brief physical access or a compromised paired device extracts long-lived bearer secrets without the passcode.",
+  "source_sink_clues": {
+    "source": "Long-lived bearer tokens, refresh credentials, and private keys persisted at first use.",
+    "sink": "SecItemAdd/SecItemUpdate queries whose kSecAttrAccessible value selects Always-tier accessibility"
+  },
+  "tracking_guards": "Select the strictest accessibility the use case tolerates (kSecAttrAccessibleWhenUnlockedThisDeviceOnly or WhenPasscodeSetThisDeviceOnly for high-value secrets); exclude the item from backups/sync explicitly; rotate secrets on accessibility changes.",
+  "not_candidate_when": "Items deliberately pinned to WhenUnlocked for documented background-processing need with risk acceptance, or non-secret configuration data stored outside the Keychain.",
+  "synthetic_vulnerable_example": "query[@(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAlways;",
+  "synthetic_safe_example": "query[@(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;",
+  "public_references": [
+    "CWE-312: Cleartext Storage of Sensitive Information — https://cwe.mitre.org/data/definitions/312.html",
+    "kSecAttrAccessibleAlways — https://developer.apple.com/documentation/security/ksecattraccessiblealways"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_08",
+      "pattern": "\\bkSecAttrAccessibleAlways\\b(?!\\w)",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-08",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

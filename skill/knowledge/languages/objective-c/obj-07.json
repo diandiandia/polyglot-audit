@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-07",
+  "title": "Selector Names from Wire Dispatched via performSelector",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C runtime reflection surfaces (NSSelectorFromString/performSelector) on iOS/macOS",
+  "security_mechanism": "NSSelectorFromString turns any string into a selector and performSelector dispatches it against self: a wire-supplied method name invokes arbitrary implemented methods (including ones never intended as reachable entries), chaining into state-changing handlers without any allowlist check at the dispatch site.",
+  "source_sink_clues": {
+    "source": "Method/action names delivered through channel payloads, config files, or serialized command envelopes.",
+    "sink": "performSelector:/performSelectorOnMainThread whose selector originates from NSSelectorFromString of external text rather than @selector literals"
+  },
+  "tracking_guards": "Resolve external action names through a fixed allowlist table mapping known names to @selector literals; reject unknown names closed; never build selectors from raw strings at the dispatch site.",
+  "not_candidate_when": "performSelector calls with @selector literal selectors, or string-built selectors passed through a validated allowlist table before dispatch.",
+  "synthetic_vulnerable_example": "[self performSelector:NSSelectorFromString(selName) withObject:payload];",
+  "synthetic_safe_example": "SEL action = [self.allowedActions objectForKey:selName];\nif (!action) return;\n[self performSelector:action withObject:payload];",
+  "public_references": [
+    "CWE-75: Failure to Sanitize Special Elements into a Different Plane — https://cwe.mitre.org/data/definitions/75.html",
+    "NSSelectorFromString — https://developer.apple.com/documentation/foundation/nsselectorfromstring"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_07",
+      "pattern": "performSelector[^;]*NSSelectorFromString",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-07",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

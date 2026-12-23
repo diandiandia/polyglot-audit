@@ -450,7 +450,7 @@ class CardAdmissionChecker:
                         forbidden_identifiers: Sequence[str] | None = None) -> tuple[bool, list[str]]: ...
 ```
 
-`catalog.py`：15 语言索引与 `active/deprecated` 生命周期、基座条件化矩阵（TS→JS 恒真；C++→C 仅当 C++ 源或头文件命中 C 接口/内存信号 `C_INTERFACE_RE`；Kotlin/Scala→Java 按 JVM 构建证据，否则 `platform_unknown`）。`admission.py`：信号三查 + 卡片六检 + `knowledge/registry/apis.json` 正向登记；未登记接口 CI 失败。可选框架扩展包：`prepare` 校验 `RunConfig.framework_packs` 每个包含 `manifest.json` 且不在审计目标内（否则 `InvalidInputError`，不建 run 目录），真实路径写 `config.json`、`plan.json` 的 `knowledge_extension_packs` 披露 `pack_id`/`version`/`framework`/`root`；S0 `SignalScanner(extension_dirs=…)` 合并启用包信号，`status=deprecated` 信号跳过；任务包经 `_knowledge_catalog` 追加 `[EXT:<framework>]` 卡片行。失败语义：任一检查失败即拒合入（CI 级，不进运行时）。
+`catalog.py`：16 语言索引与 `active/deprecated` 生命周期、基座条件化矩阵（TS→JS 恒真；C++→C 仅当 C++ 源或头文件命中 C 接口/内存信号 `C_INTERFACE_RE`；Kotlin/Scala→Java 按 JVM 构建证据，否则 `platform_unknown`；Objective-C→C 恒真——每个 .m/.mm 翻译单元本身就是 C 翻译单元，无需信号条件化）。`admission.py`：信号三查 + 卡片六检 + `knowledge/registry/apis.json` 正向登记；未登记接口 CI 失败。可选框架扩展包：`prepare` 校验 `RunConfig.framework_packs` 每个包含 `manifest.json` 且不在审计目标内（否则 `InvalidInputError`，不建 run 目录），真实路径写 `config.json`、`plan.json` 的 `knowledge_extension_packs` 披露 `pack_id`/`version`/`framework`/`root`；S0 `SignalScanner(extension_dirs=…)` 合并启用包信号，`status=deprecated` 信号跳过；任务包经 `_knowledge_catalog` 追加 `[EXT:<framework>]` 卡片行。失败语义：任一检查失败即拒合入（CI 级，不进运行时）。
 
 ### 4.9 `reporting/` — 覆盖、渲染、脱敏与自审（RPT）
 

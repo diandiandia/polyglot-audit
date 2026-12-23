@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-04",
+  "title": "Forged Integer Identifier Cast and Messaged as Live Object",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C multi-window/embedding registries and exported FFI (iOS/macOS) that expose numeric engine/handle identifiers",
+  "security_mechanism": "Casting an attacker-supplied int64 to an object pointer turns a number into an address: [obj method] sends messages to arbitrary memory. Stale identifiers point at freed instances (use-after-free), forged ones point anywhere (type confusion / controlled crash). The runtime performs no validation because the cast erases the identifier boundary.",
+  "source_sink_clues": {
+    "source": "Client-supplied or persisted numeric handles (multi-window IDs, view tags, callback tokens) that cross an FFI or serialization boundary.",
+    "sink": "(__unsafe_unretained/strong Class *)(uintptr_t|NSInteger|NSUInteger|int64_t)identifier followed by message dispatch or ARC retain of the result"
+  },
+  "tracking_guards": "Resolve identifiers exclusively through a registry dictionary keyed by the numeric id whose values are strong references with liveness checks; never reinterpret numbers as pointers; on FFI boundaries validate the identifier against a table and fail closed on unknown values.",
+  "not_candidate_when": "Identifiers resolved through a registry lookup that returns nil for unknown/stale values, or tagged constants that are compared, never cast and messaged.",
+  "synthetic_vulnerable_example": "MyEngine *engine = (MyEngine *)(uintptr_t)engineId;\n[engine handleMessage:msg];",
+  "synthetic_safe_example": "MyEngine *engine = [registry engineForIdentifier:engineId];\nif (!engine) return;\n[engine handleMessage:msg];",
+  "public_references": [
+    "CWE-843: Access of Resource Using Incompatible Type ('Type Confusion') — https://cwe.mitre.org/data/definitions/843.html",
+    "CWE-590: Free of Memory not on the Heap — https://cwe.mitre.org/data/definitions/590.html"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_04",
+      "pattern": "\\(\\s*[A-Z]\\w*\\s*\\*\\s*\\)\\s*\\(\\s*(?:uintptr_t|NSInteger|NSUInteger|int64_t|long long)\\s*\\)",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-04",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

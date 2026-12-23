@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-03",
+  "title": "Unsigned Range Arithmetic Underflow into Subscripted Slicing",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C NSString/NSArray collection access (substringWithRange, objectAtIndexedSubscript) on iOS/macOS",
+  "security_mechanism": "NSUInteger is unsigned: len - i underflows to a huge value when i exceeds len, and NSMakeRange(wire_start, wire_len) accepts any pair. substringWithRange/objectAtIndexedSubscript respond by raising an uncaught NSRangeException that aborts the host process — a remote crash, not a caught error — and in bracket-subscript paths the exception propagates out of message handlers that have no catcher.",
+  "source_sink_clues": {
+    "source": "Message/table/file-derived offsets, lengths, and indices (start/end pairs from untrusted payloads).",
+    "sink": "substringWithRange:/objectAtIndexedSubscript:/replaceCharactersInRange: fed ranges built from subtractive or wire-supplied unsigned arithmetic without containment checks"
+  },
+  "tracking_guards": "Validate both ends before construction (start <= length and length - start <= length), use NSRange intersection helpers against the real collection length, wrap batch slicing in @try when the input is attacker-shaped, and prefer rangeOfComposedCharactersSequenceAtIndex for grapheme-safe access.",
+  "not_candidate_when": "Ranges derived from the string's own length APIs with explicit bound checks, or literal constant ranges on compile-time-known strings.",
+  "synthetic_vulnerable_example": "NSString *s = [str substringWithRange:NSMakeRange(i, len - i)];",
+  "synthetic_safe_example": "NSRange r = NSIntersectionRange(NSMakeRange(i, len - i), NSMakeRange(0, str.length));\nNSString *s = [str substringWithRange:r];",
+  "public_references": [
+    "CWE-191: Improper Subtraction Sign Check / Unsigned Underflow — https://cwe.mitre.org/data/definitions/191.html",
+    "NSString substringWithRange — https://developer.apple.com/documentation/foundation/nsstring/1415820-substringwithrange"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_03",
+      "pattern": "substringWithRange:NSMakeRange\\([^,]+,\\s*\\w+\\s*-\\s*\\w+",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-03",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

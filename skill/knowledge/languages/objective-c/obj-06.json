@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-06",
+  "title": "Attacker-Controlled Format String in Variadic Logging",
+  "language": "objective-c",
+  "platform_conditions": "Objective-C Foundation/Core Foundation variadic logging (NSLog paths) on iOS/macOS",
+  "security_mechanism": "Passing data as the FORMAT argument instead of an argument to %@ lets %n/%s/%p specifiers in the data drive pointer writes and stack reads: NSLog(responseData) where the response body embeds wire text turns a log line into a write-what-where primitive and leaks stack contents into unified logs.",
+  "source_sink_clues": {
+    "source": "Error messages, file names, and identifiers received from files/network that reach the log call as its first argument.",
+    "sink": "NSLog calls whose first argument is a non-literal (no @\"...\" format prefix) variable"
+  },
+  "tracking_guards": "Always pass a literal format and feed data as arguments: NSLog(@\"%@\", errMsg); treat any first-argument variable as a defect; build with -Wformat-security enabled.",
+  "not_candidate_when": "Literals as the format argument (data correctly supplied as %@ arguments) or logging through wrappers that hardcode the literal format internally.",
+  "synthetic_vulnerable_example": "NSLog(responseData);  // response body as format argument\nNSLog(errorDescription);",
+  "synthetic_safe_example": "NSLog(@\"%@\", errMsg);",
+  "public_references": [
+    "CWE-134: Use of Externally-Controlled Format String — https://cwe.mitre.org/data/definitions/134.html",
+    "NSLog — https://developer.apple.com/documentation/foundation/1395091-nslog"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_06",
+      "pattern": "NSLog\\(\\s*[A-Za-z_]\\w*\\s*\\)",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-06",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}

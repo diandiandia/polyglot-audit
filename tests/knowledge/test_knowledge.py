@@ -1,7 +1,7 @@
-"""Tests for knowledge catalog, 150 language cards, and admission rules.
+"""Tests for knowledge catalog, 160 language cards, and admission rules.
 
 SR-002 / DSR-039..043 checks:
-- 150 cards exist with all schema fields present.
+- 160 cards exist with all schema fields present.
 - Every card is pending per-language expert review (no fabricated
   "Security-Review-Board" reviewer records).
 - Card content is substantive and per-card specific (no template sentences).
@@ -24,7 +24,8 @@ KNOWLEDGE_DIR = SKILL_DIR / "knowledge"
 
 LANGUAGES = [
     "c", "cpp", "csharp", "go", "java", "rust", "python",
-    "javascript", "typescript", "kotlin", "scala", "php", "ruby", "swift", "shell"
+    "javascript", "typescript", "kotlin", "scala", "php", "ruby", "swift",
+    "shell", "objective-c"
 ]
 
 REQUIRED_CARD_FIELDS = [
@@ -80,13 +81,13 @@ class TestKnowledge(unittest.TestCase):
         self.all_cards = [(lang, card) for lang, card in iter_all_cards()]
         self.cards_by_id = {card["id"]: (lang, card) for lang, card in self.all_cards}
 
-    def test_all_15_languages_have_10_cards(self):
+    def test_all_languages_have_10_baseline_cards(self):
         """V2.1 lifecycle (SDR21-032): >=10 baseline cards per language, no fixed cap.
 
         Counts are derived from the catalog so adding an ``active`` card never
         forces retiring an existing one.
         """
-        self.assertEqual(len(LANGUAGES), 15)
+        self.assertEqual(len(LANGUAGES), 16)
 
         total_cards = 0
         for lang in LANGUAGES:
@@ -115,7 +116,7 @@ class TestKnowledge(unittest.TestCase):
                     f"Card {card.get('id')} has unexpected review_record errors: {errs}",
                 )
 
-        self.assertGreaterEqual(total_cards, 150)
+        self.assertGreaterEqual(total_cards, 160)
         self.assertEqual(len(self.cards_by_id), len(self.all_cards), "card IDs must be unique across the catalog")
 
     def test_cards_have_complete_schema_fields(self):
@@ -223,6 +224,19 @@ class TestKnowledge(unittest.TestCase):
         _, kt_non_jvm_base = self.catalog.get_applicable_indices("kotlin", is_jvm=False)
         self.assertEqual(len(kt_non_jvm_base), 0)
 
+        # Objective-C includes C UNCONDITIONALLY (strict C superset; SDR21-032 16-language roster)
+        oc_primary, oc_base = self.catalog.get_applicable_indices("objective-c")
+        self.assertEqual(len(oc_primary), len(self.catalog.get_language_index("objective-c")))
+        self.assertTrue(any("[C]" in b for b in oc_base))
+        oc_idx = self.catalog.get_language_index("objective-c")
+        self.assertEqual(len(oc_idx), 10)
+
+        # .m/.mm extension mapping resolves to objective-c (MATLAB ambiguity disclosed)
+        from auditkit.inventory.languages import detect_language
+        self.assertEqual(detect_language("foo/bar.mm"), "objective-c")
+        self.assertEqual(detect_language("foo/bar.m"), "objective-c")
+        self.assertEqual(detect_language("foo/bar.swift"), "swift")
+
     def test_upgrade_admission_rules(self):
         # 2 independent runs succeeds
         ok, reason = self.checker.check_upgrade_admission(independent_run_ids=["run-001", "run-002"])
@@ -238,7 +252,7 @@ class TestKnowledge(unittest.TestCase):
 
     # --- V2.1 SWR21-022 CI Gates & Lifecycle / Extension Isolation ----------
 
-    def test_validate_catalog_ci_passes_for_all_150_cards_and_signals(self):
+    def test_validate_catalog_ci_passes_for_all_160_cards_and_signals(self):
         ok, errs = self.checker.validate_catalog_ci(KNOWLEDGE_DIR)
         self.assertTrue(ok, f"Catalog CI validation failed: {errs[:10]}")
         self.assertEqual(errs, [])

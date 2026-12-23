@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "id": "obj-02",
+  "title": "No-Copy Buffer Aliasing Past Caller Lifetime",
+  "language": "objective-c",
+  "platform_conditions": "Core Foundation / Objective-C message buffers (CFDataCreateWithBytesNoCopy family) on iOS/macOS",
+  "security_mechanism": "CFDataCreateWithBytesNoCopy with kCFAllocatorNull creates a CFData that neither copies nor owns the bytes: the CFData view aliases the caller's buffer, and once the caller's buffer is freed or reused, every later read of CFDataGetBytePtr is use-after-free and every write corrupts the (now recycled) memory. The alias survives only while the original buffer does, which the type system does not express.",
+  "source_sink_clues": {
+    "source": "Channel payloads or file bytes handed to the no-copy constructor where the backing buffer is a transient local or is reused for the next message.",
+    "sink": "CFDataCreateWithBytesNoCopy(..., kCFAllocatorNull) plus any retention of the CFData (or its GetBytePtr result) beyond the backing buffer's lifetime"
+  },
+  "tracking_guards": "Use the default allocator (deep copy) whenever the data outlives the caller's frame; otherwise document and enforce the ownership contract so the backing buffer lives exactly as long as the CFData; never return or store byte pointers obtained from a no-copy CFData.",
+  "not_candidate_when": "No-copy views whose backing buffer is provably permanent (static/global memory) or where the CFData is consumed entirely within the backing buffer's lifetime.",
+  "synthetic_vulnerable_example": "CFDataRef d = CFDataCreateWithBytesNoCopy(NULL, buf, len, kCFAllocatorNull);",
+  "synthetic_safe_example": "CFDataRef d = CFDataCreateWithBytesNoCopy(NULL, buf, len, kCFAllocatorDefault);",
+  "public_references": [
+    "CWE-416: Use After Free — https://cwe.mitre.org/data/definitions/416.html",
+    "CFDataCreateWithBytesNoCopy — https://developer.apple.com/documentation/corefoundation/1542001-cfdatacreatewithbytesnocopy"
+  ],
+  "signals": [
+    {
+      "pattern_id": "sig_obj_02",
+      "pattern": "CFDataCreateWithBytesNoCopy\\([^)]*kCFAllocatorNull",
+      "kind": "sink",
+      "strength": 3,
+      "card_id": "obj-02",
+      "status": "active"
+    }
+  ],
+  "review_record": {
+    "status": "pending_review",
+    "note": "awaiting per-language expert review"
+  },
+  "status": "active"
+}
