@@ -286,6 +286,53 @@ class AuditService:            # CLI 与 MCP 共用的唯一门面；返回值�
 
 机制要点：`prepare()` 首先以 `hosts.capabilities` 的 `verify_safety_policy` 核验 `config.safety_acceptance`——保守默认能力卡中写/执行/网络任一维非 `enforced` 即要求 `user_approved`（`allow_unverified_*` 为契约兼容分维同意字段），否则抛 `SafetyApprovalRequiredError`（退出码 5）；`run()` 在 `host` 为 `claude`/`codex` 时经 `hosts.driver_protocol.build_driver_adapter` 构造带只读必选参数的生产适配器（`driver_adapter`/`execute_fn` 仅为测试与嵌入注入缝，不是 CLI 参数），持有 `long` 锁并内嵌调度循环（领锁 → 派发 → 事件驱动收件箱 → 背压/回落解除 → 收敛；`--enable-s4` 在进入 S4 前检查当前状态，若因暂停/熔断/损坏处于 `paused`/`corrupt` 等非活跃态则显式跳过 S4）；派发序综合信号密度、路径角色与攻击面（`remote > local > internal`）合成，且 **Verify 任务优先级始终高于 Hunt**（上游 §3.3 一/3）。固定调度优先级为 Recon 40、第二意见 35、Verify 30、Hunt T1/T2/T3/T4 分别 24/20/16/10（`service.py`）；`source_control` 元信息由快照采集器只读记录，写入 `run.json`，非 Git 目标标注 `non-git` 且不阻断。`pause(..., reclaim=True)` 在用户请求或熔断后支持立即失效/释放处于 `in_session` 在领状态的孤儿租约（`in_flight` 回退排队等待重派）；`RunConfig.verify_max_files`（位于 `config.json` 顶层）等运行配置经 `service.py` 透传至 Verify 变体搜索与跨文件阅读上限；`AuditService.next_batch` 在领批前调用 `TaskQueue.reclaim_expired_attempts` 自动回收过期 `in_session` 租约以免阻塞全仓续跑，CLI `next` 同步返回 `remaining_pending`/`budget_exhausted_buckets`/`stop_reason` 区分完成与欠额；`prepare` 默认 `bucket_1_hunt` 配额估算计入 `recon` 续查任务数与安全余量；`TaskQueue.submit` 严格核验 `worker_result.kind == task_kind`（不匹配记 `task_kind_mismatch` 拒收），且 `recon` 与 `hunt` 共享候选提取/去重/Verify 入队管线（`_ingest_candidate_records`）；`inventory/rules.py` 按单段 `*`/`?` 与跨段 `**` 语义匹配路径；`packets.py` 在 `_WORKER_ENVELOPE_CONTRACT` 顶层显式规定 `cards_cited`、在 Verify/Second-Opinion 包下发自述 Finding 骨架与预计算指纹元信息；`prepare` 默认 `bucket_1_hunt` 配额按扇出估算包数（`_estimate_range_chars` 贪心估算得 `est_hunt_packets`，冻结行宽 × 包预算）+ `recon` 续查任务数 + 安全余量计算，估算超配额时回执 `warnings[]` 点名 `packet_max_chars` 与 `resume --top-up` 补救；`_derive_task_timeout` 在未显式指定 `--task-timeout` 时按 `max(600, min(3600, 120 + packet_max_chars//300))` 推导并在 run 回执 `task_timeout_effective` 披露；超时可重试失败的单次升压重试在适配器内放宽至 `min(3600, 3 × attempt_timeout)`（RUN-LESSONS M1，两轮真实大包目标实测推导值不足的慢任务兜底）；`_latest_repair_context`/`_render_repair_section` 把被拒载荷摘录（≤4,000 chars，`<untrusted_derived>` 包裹 + 闭合标签转义）注入重排任务的续跑包；各命令的状态前置条件在 Service 方法内核验，`G0`～`G4` 由 `contracts.gates` 评估。`report_attempt_failure`（`submit --status failed`）在 `short` 锁事务内对 `in_flight` attempt 记 `attempt_failed` 并按 `retryable` 重排回队列或隔离留痕。失败语义：状态冲突抛 `contracts.errors.StateError`（退出码 3），由入口统一转译为人类可读信息。调度收敛时 run 信封披露 session 级 `failure_reasons` 直方图——对本次派发会话事件水位之后的 `attempt_failed` 按 rate_limited/schema_rejected/auth/timeout/host_failure 确定性分类，零失败键缺省（RUN-LESSONS 4run L4）；停机为 `budget_exhausted`/`verification_reserve_exhausted`/`hunt_throttled_verify_starved`/`paused_or_blocked` 时披露 `blocked_on`（pending 任务分型、三桶余量、`hunt_throttled` 旗标；`queue_drained` 不披露）；`_dispatch_stop_reason` 在背压旗标开启且队列仅余 Hunt 时返回 `hunt_throttled_verify_starved` 取代无因 `paused_or_blocked`（RUN-LESSONS 4run L1）。`prepare()` 原子性（RUN-LESSONS 4run L6）：在创建运行目录后、任何重活之前写入 `.prepare_in_progress` 标记（PID+时间戳），仅在 `run.json` 经 `publish_artifact` 达到 `ready` 后删除；重入时目录非空且标记存在 → `_discard_interrupted_prepare` 丢弃未发布尸体自动重试（run.json 缺失/不可解析/非 `ready`），`ready` 尸体（发布→删标记窗口崩溃）保守拒绝并点名人工处置，无标记非空目录维持原 `LedgerCorruptError` 拒绝。**prepare 预算投影（RUN-LESSONS 4run L1/L2，X-04 先验落库）**：`prepare` 回执新增 `est_verify_demand = ⌈est_hunt_packets × 4.4⌉`（候选密度静态先验=九个真实战役观测上包络，运行期 `calibrate_backpressure` 精化）与 `est_escalate_demand = max(4, ⌈est_hunt_packets × 0.5⌉)`（第二意见需求先验）；桶 2/桶 3 种子投影不足时 `warnings[]` 给出精确 `resume --top-up` 建议。`resume --patch-holes` 回执在入队数超过桶 1 余量时携带 `budget_gap`（`short_by` + `suggested_top_up` + verify 同步说明，L7）。`status` 信封新增 `provisional_findings`（账本裁决行 verdict 计数 + `basis` 明示 P0-P3 评级 finalize 才计算，连接关闭前读取）。并发探测阶梯收敛后在获胜档位做持续负载浸泡（默认 2 轮、`soak_rounds` 可调）：任一轮出现限频信号即降档 `⌈ceiling/2⌉` 并返回 `stop_reason="sustained_rate_limited"`，回执 `soak` 披露轮次/信号/是否降档（L9：短脉冲探测通过≠持续负载可行）。
 
+### 4.1a `app/` 支撑模块契约（release / s6_metrics / dossier_ops / s4_ops）
+
+四个 `app/` 支撑模块自 `service.py` 门面拆出（§3.3 DAG：`app` 包内聚，无跨包反依赖），签名由代码机械提取，受 `test_design_doc_consistency` 全量显式签名守卫钉住（与 `AuditService` 同规则：任何参数名/顺序/keyword-only 漂移即红）。
+
+```python
+class ReleaseGateVerdict:    # 单门禁结论（pass/fail/not_applicable + reason 的 dict 视图）
+    def to_dict() -> Dict[str, Any]: ...
+
+class ReleaseGateEvaluator:    # GATE-01～07 发布门禁评估器（RELEASE-CHECKLIST「证据/结果」列的机械入口）
+    def check_gate_01() -> GateResult: ...   # 门禁 1 检查（能力矩阵/隔离证据聚合）
+    def check_gate_03() -> GateResult: ...   # 门禁 3 检查
+    def check_gate_07() -> GateResult: ...   # 门禁 7 检查
+    def check_generic(gate_id: str, check_name: str) -> GateResult: ...   # 通用门禁检查（证据文件存在性 + 内容非空）
+    def evaluate_all(evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...   # 评估全部门禁，输出 ReleaseGateVerdict 汇总
+    def evaluate_gate(gate_id: str) -> GateResult: ...   # 按 gate_id 评估单门禁
+
+class ReleaseGateVerdict:    # 门禁评估汇总结论（逐门结果 + 总裁决）
+    def to_dict() -> Dict[str, Any]: ...
+```
+
+```python
+# s6_metrics — 度量与 lessons 机械渲染（SWR21-024 / SDR21-012）
+def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: CostTracker) -> None: ...   # SLO 缺口指标并入 CostTracker（protocol_overhead 分层口径的测得值来源）
+def apply_usage_records(conn: Any, run_id: str, tracker: CostTracker) -> None: ...   # attempt 用量遥测并入 CostTracker（exact 总和缺失时 subtotal 降级披露）
+def attempt_loss_stats(conn: Any, run_id: str, executed_states: Iterable[str]) -> Dict[str, int]: ...   # attempt 损失分型统计（executed_states 口径内计数）
+def build_lessons_markdown(skill_dir: Path, conn: Any, run_id: str, manifest_dict: Dict[str, Any], plan_dict: Dict[str, Any], run_stats: Dict[str, Any], findings: List[Dict[str, Any]], *, snapshot_id: str = '', utc_now_iso_str: str = '', provisional_state: str = '') -> str: ...   # lessons.md 机械渲染（自审结论 + events.db 运行期诊断明细自动填充）
+def build_run_stats(skill_dir: Path, conn: Any, run_id: str, events: List[Dict[str, Any]], plan_dict: Dict[str, Any], manifest_dict: Dict[str, Any], coverage_summary: Dict[str, Any], cost_metrics: Dict[str, Any], all_findings: List[Dict[str, Any]], *, empty_receipt_bytes: Optional[List[int]] = None, collect_final_candidates_fn: Callable[[Any, str], List[Dict[str, Any]]], report_stage_tasks: int, fixed_prompt_token_estimate: int, error_event_types: Iterable[str], recon_guard_event: str, coverage_accounting_event_types: Iterable[str], run_path: Optional[Path] = None) -> Dict[str, Any]: ...   # run 统计聚合（COST.md/SKILL-REVIEW.md 数据源；empty_receipt_bytes 为重发布回执注入缝）
+def collect_cited_cards(conn: Any, run_id: str, run_path: Any = None) -> Tuple[set, int]: ...   # cards_cited 权威源（磁盘 result 回执 → 卡片引用集 + 缺口计数，X-01）
+```
+
+```python
+# dossier_ops — findings 卷宗载荷与记录发布（SWR21-024）
+def build_dossier_payloads(art_mgr: ArtifactManager, run_id: str, findings: List[Dict[str, Any]], events: List[Dict[str, Any]], *, candidate_pool_kind: str, finding_record_kind: str, finding_history_kind: str, transition_event_types: Iterable[str]) -> List[Tuple[str, str, bytes]]: ...   # 构造 findings 卷宗载荷三元组（artifact_id/kind/bytes，未落盘）
+def collect_final_candidates(conn: Any, run_id: str) -> List[Dict[str, Any]]: ...   # 账本终态候选投影（finalize/export/merge 共用）
+def event_mentions_finding(event: Dict[str, Any], finding_id: str) -> bool: ...   # 事件载荷是否提及某 finding（history 溯源过滤谓词）
+def load_run_findings(run_path: Path) -> Dict[str, Dict[str, Any]]: ...   # 从卷宗磁盘读取 findings/<id>/record.json 索引
+def publish_dossier_records(art_mgr: ArtifactManager, run_id: str, findings: List[Dict[str, Any]], events: List[Dict[str, Any]], *, candidate_pool_kind: str, finding_record_kind: str, finding_history_kind: str, transition_event_types: Iterable[str]) -> None: ...   # 落盘 findings/<id>/{record,history}.json（SKILL.md 交付面）
+def safe_dossier_dir_name(finding_id: str, used: Dict[str, str]) -> str: ...   # 卷宗目录名消毒与去重（finding_id → 安全目录名）
+```
+
+```python
+# s4_ops — 可选 S4 实证抽验编排（SWR21-016）
+def execute_s4_prove_if_enabled(conn: Any, run_path: Path, run_id: str, *, sandbox_cfg: Optional[Dict[str, Any]] = None, findings_by_id: Dict[str, Dict[str, Any]], record_gap_fn: Callable[..., Any], finding_adjudicated_event: str) -> List[Dict[str, Any]]: ...   # 可选 S4 实证抽验编排（sandbox_cfg 缺省走只读降级；产出 prove/<id>.json 与 gap 记账）
+```
+
+机制要点：`ReleaseGateEvaluator.evaluate_all` 是 `tools/generate_release_evidence.py` 与 `docs/RELEASE-CHECKLIST.md` 的统一评估入口，`not_applicable` 与 `fail` 均逐门披露 reason，任一必需能力 unknown 即阻止发布（不静默通过）；`s6_metrics.build_run_stats` 汇聚遥测/覆盖/损失分型并以参数显式声明口径来源（error 事件型、coverage 记账事件型、guard 事件名均为调用方传入常量，模块内无魔法字符串）；`dossier_ops.build_dossier_payloads` 与 `publish_dossier_records` 分离"构造"与"落盘"（构造产物可在 finalize 事务外审阅）；`s4_ops.execute_s4_prove_if_enabled` 仅在 `enable_s4` 且 OS 沙箱四前提验证通过时执行，`SandboxUnavailableError` 保持 `E2` 完整并披露缺口（不伪造实证）。
+
 ### 4.2 `contracts/` — 契约、校验与门禁（CON）
 
 ```python

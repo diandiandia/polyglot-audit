@@ -1,8 +1,10 @@
 # polyglot-audit 操作手册（OPERATIONS）
 
-对应需求：DSR-080 / SWR-012 / SWR-026 / SWR-029。设计依据：`docs/design/archive/SOFTWARE_DESIGN.md`、`docs/design/archive/INTERFACE_CONTRACTS.md`、`docs/design/SOFTWARE_DESIGN_REVIEW.md`。
+对应需求：`SWR21-014`（doctor 能力探测）/ `SWR21-017`（CLI 双格式与冻结面）/ `SWR21-024`（报告发布）/ `SWR21-025`（发布证据汇总与门禁阻断）。设计依据：`docs/design/SOFTWARE_DESIGN_V2_1.md`（§4.1a 支撑模块契约）、`docs/design/SYSTEM_DESIGN_V2_1.md`（G0～G4 与状态机）、`docs/design/SOFTWARE_DESIGN_REVIEW.md`（GATE-01～07 历史来源，治理记录）。
 
 > **状态声明**：本手册中所有"已支持版本""已验证能力"均为**候选**，实际支持范围由统一测试（`tools/run_all_tests.py` 与双宿主实测）结论决定；未实测能力一律保持 unknown，不标为受支持（设计原则 8：能观测的不靠声明）。发布前须完成 `docs/RELEASE-CHECKLIST.md` 中 GATE-01～07 证据。
+>
+> **v2.1 设计原则引用**：本手册原「设计原则 8：能观测的不靠声明」在 V2.1 基线下为系统设计原则（`SYSTEM_DESIGN_V2_1.md` §1 设计原则），未实测能力一律保持 unknown。
 
 ## 0. 日常测试与证据交付（分层编排）
 
@@ -11,13 +13,23 @@
 - **开源/第三方交付**：`python3 tools/anonymize_evidence.py --src docs/evidence --dst <portable-dir>`——对证据 JSON 中的 run/ev 标识符做**不可逆加盐哈希**（每次导出独立盐值、导出内一致、不写映射表、禁止源目录原地覆盖）；非 JSON 文件原样拷贝。
 - **超大型仓库（XL，500 万行+）标准工作流**：不要追求单次 run 全量——按组件目录分区（`scope.include` 每分区一次 run），**每个分区内部仍然全量**（DA-10：预算自动覆盖该分区全部单元）；分区覆盖在卷宗按组件报告，合并各分区卷宗即整体覆盖。勿用 `budget_autosize=false` 做抽样摸底——那是故障注入逃生阀，不是探索模式。
 
+### 0b. v2.1 运营要点速览（2026-12 四连战役批次机制，详见 SD §4.1 机制要点）
+
+- **三桶预算**：`bucket_1_hunt`/`bucket_2_verify`/`bucket_3_escalate` 隔离；`budget_exhausted` **不是完成**——`resume --top-up <bucket>=<N>` 补齐后重跑（`next` 的 `stop_reason` 区分 `queue_drained` 与欠额）；桶 2/桶 3 种子由 prepare 投影（`est_verify_demand = ⌈est_hunt_packets × 4.4⌉`、`est_escalate_demand = max(4, ⌈est × 0.5⌉)`），不足时回执 warnings 带精确 top-up 建议。
+- **补洞轮**：`resume --patch-holes` 对计划单元 context 覆盖缺口定向入队 `patch:` 任务（incomplete run 的唯一合法消费路径；`run` 直接重激活会被拒）。
+- **单飞约束**：同一 run 目录禁止并行 driver 会话（无跨 run 配额协调机制前，多战役串行排队）。
+- **并发与超时**：`--concurrency auto` 阶梯探测 + 获胜档位持续负载浸泡（限频信号降档 `sustained_rate_limited`）；真实宿主实测并发 4 稳定（8 触发账号级 429）；`--task-timeout 1800` 为大包任务实测推荐值，缺省按 `max(600, min(3600, 120 + packet_max_chars//300))` 推导并在 run 回执披露。
+- **prepare 原子性**：中断尸体（`.prepare_in_progress` 标记在）自动丢弃重试；`ready` 尸体保守拒绝并点名人工处置。
+- **状态口径**：`status.provisional_findings` 为未校准投影（P0～P3 严重度仅 finalize 计算）；`complete-with-residual`（D3b）披露残差不阻断收敛。
+
+
 ---
 
 ## 1. 安装前置
 
 | 项目 | 要求 | 说明 |
 |---|---|---|
-| Python | 3.8 或以上（**候选下限，统一测试后确定**） | 全部代码仅使用 Python 标准库 |
+| Python | 3.10 或以上（v2.1 硬下限，`doctor` 静态核验，`VersionMismatchError` 快速失败） | 全部代码仅使用 Python 标准库 |
 | 第三方依赖 | **零** | 不安装任何 pip 包；`sqlite3`、`argparse`、`json`、`pathlib` 等均为标准库 |
 | 磁盘 | 建议预留目标仓库体积 1～2 倍 | 快照为内容寻址的私有冻结副本 |
 | 操作系统 | Linux / macOS（**候选**；Windows 未测） | SQLite 文件系统约束见 §6.2 |
@@ -65,7 +77,7 @@ python3 -I skill/scripts/audit.py doctor --probe  # 主动探测已安装的宿�
 | **guide** | `audit.py guide --query "<问题>" --language <lang>` | **否**——不创建 run 目录、events.db 或任何审计产物 | 即时安全问答、方法咨询 |
 | **audit** | `audit.py prepare/run/...` | **是**——完整卷宗与门禁 | 正式的、有证据链的仓库审计 |
 
-分流规则（DSR-032）：
+分流规则（`SWR21-017` guide 只读问答语义；v1 `DSR-032` 沿革）：
 
 - guide 对**模糊请求**（空查询、少于 8 字符、不含请求动词如 问/查/审/分析/audit/how 等）返回 `status: "ambiguous"` 与澄清问题，不执行任何动作；动词白名单可在 `GuideService` 构造时配置。
 - audit 模式缺 `--target` / `--run-dir` / `--config` 任一参数时 argparse 直接非零退出，不运行；齐备时由服务层继续验证（路径安全、配置 schema、G0）。
@@ -110,7 +122,7 @@ python3 -I skill/scripts/audit.py report --run-dir <输出目录> [--export sari
 python3 -I skill/scripts/audit.py mcp --run-dir <输出目录>
 ```
 
-### 输出格式（DSR-074：JSON / human 双格式）
+### 输出格式（`SWR21-017`：JSON / human 双格式）
 
 全部子命令支持 `--format {json,human}`，**默认 `json`**——冻结的 JSON 信封契约与全部自动化消费者零影响。`--format human` 输出紧凑人读文本：
 
@@ -226,9 +238,9 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 3. **complete ≠ 安全**：`final_state: "complete"` 只表示流程与门禁完整，不证明无漏洞。
 4. **guide 不写盘**：guide 模式的回答不构成审计结论，也不产生证据。
 5. **目录名册是引导不是围栏**：语言卡片目录不构成完整漏洞类枚举。
-6. **导出默认关闭**：跨运行/跨仓库导入导出须人工审核，失败关闭（GATE-06）。注意 SR-016 明文：任何检查都不可宣称自动证明零泄漏。
+6. **导出默认关闭**：跨运行/跨仓库导入导出须人工审核，失败关闭（GATE-06）。注意 V2.1 设计原则明文：任何检查都不可宣称自动证明零泄漏（泄漏归零扫描是 CI 阻断器，不是零泄漏证明）。
 7. **性能/成本数字是目标假设**：15%、60%、1.3 等口径未完成规定测量前不得对外引用（GATE-05）。
-8. **跨语言边界是启发式正则而非编译器前端**：复杂宏、`dlsym` 动态寻址、RPC 边界与代码混淆无法精确解析；系统如实产出 frontier/sink_probe 分析缺口而非伪造结论。不承诺达到商业静态分析工具的解析深度（SR-003/SR-005 验收以"缺口可追踪"为准）。
+8. **跨语言边界是启发式正则而非编译器前端**：复杂宏、`dlsym` 动态寻址、RPC 边界与代码混淆无法精确解析；系统如实产出 frontier/sink_probe 分析缺口而非伪造结论。不承诺达到商业静态分析工具的解析深度（验收以「缺口可追踪」为准：`SWR21-027` 溢出分类学与 G1 强信号分流 + `SWR21-024` 缺口披露）。
 9. **E2 静态确认的语义核验依赖模型推理**：确定性代码只校验证据链结构、锚点与反证存在性；逐跳可达性与净化有效性的语义判断由独立验证任务的大模型完成。模型理解不足时可能产生"格式合规但语义错误"的裁决——这是留出集评测（GATE-04）要测量的对象，不是已证能力。
 10. **提示注入防御是缓解不是免疫**：`<untrusted_code>` 包裹与任务角色隔离降低注入成功率，但只要不可信文本与指令同处一个注意力窗口，就不存在数学级免疫（REV-09/10）。OS 级强制隔离（第 1 条）才是兜底。
 11. **150 张语言卡片为草案（pending_review）**：未通过逐语言专家人工评审前，名册保持草案状态；卡片数量不构成发现质量验收（GATE-04）。

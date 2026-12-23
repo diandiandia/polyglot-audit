@@ -1,6 +1,6 @@
 # polyglot-audit 发布清单（RELEASE-CHECKLIST）
 
-对应需求：DSR-051 / DSR-080 / SWR-012 / SWR-026。门禁定义来源：`docs/design/SOFTWARE_DESIGN_REVIEW.md` §3（GATE-01～07）与 `docs/design/archive/SOFTWARE_DESIGN.md` §8（G0～G4）。
+对应需求：`SWR21-005`（GateEngine，G0～G4 逐 run 评估）/ `SWR21-025`（GATE-01～07 发布门禁汇总与 unknown 阻断）。门禁定义来源：`docs/design/SOFTWARE_DESIGN_REVIEW.md` §3（GATE-01～07 历史定义，治理记录）与 `docs/design/SYSTEM_DESIGN_V2_1.md`（G0～G4 现行定义）。
 
 **使用规则**：全部开发完成后统一测试（`python3 tools/run_all_tests.py`），用实测结论填写下表"证据/结果"列；评估器入口为 `auditkit.app.release.ReleaseGateEvaluator`（每条 GATE 一个检查函数，输出 pass/fail/not_applicable + reason）。**任一必需能力为 unknown → 该组合不标受支持 / 阻止发布**。失败进入修复与重测，而不是宣称完成。
 
@@ -16,7 +16,7 @@
 | G3 | 语义验证通过率记账与报告/账本对账 | tests/reporting 黄金报告对比：全绿（同上） | `pass`（测试证据）；逐 run 结论以 finalize 为准 |
 | G4 | revision/产物一致性与导出脱敏 | tests/security（导出边界）结果：全绿（同上） | `pass`（测试证据）；逐 run 结论以 finalize 为准 |
 
-每条门禁须有正常与必须失败两类测试；not_applicable 必须附明确理由（DSR-022）。
+每条门禁须有正常与必须失败两类测试；not_applicable 必须附明确理由（`SWR21-025` 门禁语义：逐门披露 reason，unknown 阻断支持声明）。
 
 ## 2. 发布门禁 GATE-01～07（统一测试后填写，ReleaseGateEvaluator 输入）
 
@@ -36,7 +36,7 @@
 
 ## 2.1 发布说明必须列出的已知限制（来自 OPERATIONS.md §8）
 
-发布时无论门禁状态如何，以下**需求明文规定的诚实降级与边界行为**必须在 Release Notes 中如实列出——它们是履约而非偏离（SWR-019/DSR-005 强制降级规则、SR-015/DSR-021 披露与阻断要求、§6.1 待评审规则、DSR-055 缺口保留规则、DSR-078 跳过单列规则；设计原则 8"能观测的不靠声明"）：
+发布时无论门禁状态如何，以下**需求明文规定的诚实降级与边界行为**必须在 Release Notes 中如实列出——它们是履约而非偏离（`SWR21-021` S4 缺省关闭与沙箱四前提验证、`SWR21-024` 诚实发布与脱敏分层、`SWR21-025` unknown 阻断；V2.1 设计原则"能观测的不靠声明"）：
 
 1. 隔离为应用层校验 + 用户知情同意，非 OS 级强制沙箱（GATE-01 未关闭）
 2. token/费用预算为事后审计软模式，仅 tasks 维度是硬限制（GATE-03 未关闭）
@@ -51,7 +51,7 @@
 | 项 | 核验方式 | 结果 |
 |---|---|---|
 | 统一测试全绿 | `python3 tools/run_all_tests.py` → ALL DOMAINS PASSED | 编排器 exit 0（2026-11-18 证据重生成时记录）；直接套件 1019 passed / 2 skipped（2026-11-20，Python 3.14.4 / Linux aarch64 容器） |
-| CLI 冻结面（DSR-074） | `python3 -m unittest discover tests/cli` | 全绿（含于上述套件） |
+| CLI 冻结面（`SWR21-017`） | `python3 -m unittest discover tests/cli` | 全绿（含于上述套件） |
 | Claude 宿主安装/卸载 | 按 docs/OPERATIONS.md §2.2 实装并回收 | real_cli 探针通过（7 passed / 1 skipped）；安装/卸载回收流程待人工实装核验 |
 | Codex 宿主安装/卸载 | 按 docs/OPERATIONS.md §2.3 实装并回收 | 本沙箱 codex headless 不可用（300s+ 不完成，RUN-LESSONS O-08）；真实环境待实测 |
 | 已支持版本定稿 | OPERATIONS.md §7 由本清单结论回填 | 已回填实测部分；未实测组合保持 unknown（GATE-01 关闭前不定稿） |

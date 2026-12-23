@@ -11,7 +11,7 @@
 | 软件设计 | [SOFTWARE_DESIGN_V2_1.md](SOFTWARE_DESIGN_V2_1.md) | 包职责、DAG、接口签名与模块设计 | `test_design_doc_consistency.py` |
 | 软件需求 | [SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md) | 29 条软件需求（`SWR21-001`～`SWR21-029`） | `test_requirements_traceability.py`、`test_swr_str_traceability.py` |
 | SDR↔SWR 追溯 | [REQUIREMENTS_TRACEABILITY_V2_1.md](REQUIREMENTS_TRACEABILITY_V2_1.md) / [requirements_traceability_v2_1.json](requirements_traceability_v2_1.json) | 58 SDR ↔ 29 SWR 机读绑定与实现状态 | `test_requirements_traceability.py` |
-| SWR↔STR 追溯 | [SWR_STR_TRACEABILITY_V2_1.md](SWR_STR_TRACEABILITY_V2_1.md) / [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) | 29 SWR ↔ 145 STR 测试证据映射与层覆盖 | `test_swr_str_traceability.py`、`test_schema_and_clause_guards.py` |
+| SWR↔STR 追溯 | [SWR_STR_TRACEABILITY_V2_1.md](SWR_STR_TRACEABILITY_V2_1.md) / [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) | 29 SWR ↔ 152 STR 测试证据映射与层覆盖 | `test_swr_str_traceability.py`、`test_schema_and_clause_guards.py` |
 
 ## 二、治理决策与勘误记录（Governance & Errata）
 
