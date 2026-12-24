@@ -2496,6 +2496,22 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-153",
+      "source_swr": [
+        "SWR21-027"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "clause": "F9 强信号词表追加-only 调优批（STRONG-SIGNAL-CO-OCCURRENCE 十案共现分析：4,529 条 unexamined 声明仅 23% 被原 8 词标记）：追加 Tier-1（injection/deserial/overflow/traversal，7-9/10 run）+ Tier-2（race/xxe/privilege/xss/csrf/redos/spoof/symlink，3-4/10 run）共 12 词至 20；钉住测试锁定追加-only 纪律（原 8 词零删改）与子串机制披露语义（trace→race 类子串命中只扩大披露面，D3b 残差不阻断收敛）；Tier-3（memcpy/extractall/rce）暂缓",
+      "evidence": [
+        "tests/analysis/test_strong_signal_wordlist.py",
+        "tests/analysis/test_triage.py"
+      ],
+      "status": "EVIDENCED",
+      "gap_reason": ""
     }
   ]
 }

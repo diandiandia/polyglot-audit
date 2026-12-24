@@ -321,7 +321,7 @@ def build_dossier_payloads(art_mgr: ArtifactManager, run_id: str, findings: List
 def collect_final_candidates(conn: Any, run_id: str) -> List[Dict[str, Any]]: ...   # 账本终态候选投影（finalize/export/merge 共用）
 def event_mentions_finding(event: Dict[str, Any], finding_id: str) -> bool: ...   # 事件载荷是否提及某 finding（history 溯源过滤谓词）
 def load_run_findings(run_path: Path) -> Dict[str, Dict[str, Any]]: ...   # 从卷宗磁盘读取 findings/<id>/record.json 索引
-def publish_dossier_records(art_mgr: ArtifactManager, run_id: str, findings: List[Dict[str, Any]], events: List[Dict[str, Any]], *, candidate_pool_kind: str, finding_record_kind: str, finding_history_kind: str, transition_event_types: Iterable[str]) -> None: ...   # 落盘 findings/<id>/{record,history}.json（SKILL.md 交付面）
+def publish_dossier_records(art_mgr: ArtifactManager, run_id: str, findings: List[Dict[str, Any]], events: List[Dict[str, Any]], *, candidate_pool_kind: str, finding_record_kind: str, finding_history_kind: str, transition_event_types: Iterable[str]) -> None: ...   # layer-A 恢复原语：finalize 中断后 record/history 直发布补齐（主路径经 staging 管线发布，权威副本在 generation 目录；服务 post-commit mirror 中断的兼容路径，测试钉住）
 def safe_dossier_dir_name(finding_id: str, used: Dict[str, str]) -> str: ...   # 卷宗目录名消毒与去重（finding_id → 安全目录名）
 ```
 
@@ -330,7 +330,7 @@ def safe_dossier_dir_name(finding_id: str, used: Dict[str, str]) -> str: ...   #
 def execute_s4_prove_if_enabled(conn: Any, run_path: Path, run_id: str, *, sandbox_cfg: Optional[Dict[str, Any]] = None, findings_by_id: Dict[str, Dict[str, Any]], record_gap_fn: Callable[..., Any], finding_adjudicated_event: str) -> List[Dict[str, Any]]: ...   # 可选 S4 实证抽验编排（sandbox_cfg 缺省走只读降级；产出 prove/<id>.json 与 gap 记账）
 ```
 
-机制要点：`ReleaseGateEvaluator.evaluate_all` 是 `tools/generate_release_evidence.py` 与 `docs/RELEASE-CHECKLIST.md` 的统一评估入口，`not_applicable` 与 `fail` 均逐门披露 reason，任一必需能力 unknown 即阻止发布（不静默通过）；`s6_metrics.build_run_stats` 汇聚遥测/覆盖/损失分型并以参数显式声明口径来源（error 事件型、coverage 记账事件型、guard 事件名均为调用方传入常量，模块内无魔法字符串）；`dossier_ops.build_dossier_payloads` 与 `publish_dossier_records` 分离"构造"与"落盘"（构造产物可在 finalize 事务外审阅）；`s4_ops.execute_s4_prove_if_enabled` 仅在 `enable_s4` 且 OS 沙箱四前提验证通过时执行，`SandboxUnavailableError` 保持 `E2` 完整并披露缺口（不伪造实证）。
+机制要点：`ReleaseGateEvaluator.evaluate_all` 是 `tools/generate_release_evidence.py` 与 `docs/RELEASE-CHECKLIST.md` 的统一评估入口，`not_applicable` 与 `fail` 均逐门披露 reason，任一必需能力 unknown 即阻止发布（不静默通过）；`s6_metrics.build_run_stats` 汇聚遥测/覆盖/损失分型并以参数显式声明口径来源（error 事件型、coverage 记账事件型、guard 事件名均为调用方传入常量，模块内无魔法字符串）；`dossier_ops.build_dossier_payloads` 与 `publish_dossier_records` 分离"构造"与"落盘"（构造产物在 finalize 内经 `stage_for_finalize(extra_payloads=…)` 进 B1/B2 同事务发布，`findings/<id>/` 权威副本随 generation 目录落盘；`publish_dossier_records` 定位为恢复原语——post-commit legacy mirror 为 best-effort，中断时用它补齐固定路径兼容副本，不重放全管线）；`s4_ops.execute_s4_prove_if_enabled` 仅在 `enable_s4` 且 OS 沙箱四前提验证通过时执行，`SandboxUnavailableError` 保持 `E2` 完整并披露缺口（不伪造实证）。
 
 ### 4.2 `contracts/` — 契约、校验与门禁（CON）
 

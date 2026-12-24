@@ -134,6 +134,9 @@ def _g2(findings, revision, submitted_tasks=None, dispatched_tasks=None, in_flig
 
 
 def _g3(report_findings_count, db_findings_count, generation_id, revision):
+    # Ledger-side facts are EXPLICIT (fail-closed G3-1): a missing
+    # db_generation_id/db_revision must fail the gate, never fall back to
+    # the report-side value and pass by identity.
     return _ENGINE.evaluate(
         "",
         "G3",
@@ -141,7 +144,9 @@ def _g3(report_findings_count, db_findings_count, generation_id, revision):
             "report_findings_count": report_findings_count,
             "db_findings_count": db_findings_count,
             "generation_id": generation_id,
+            "db_generation_id": generation_id,
             "revision": revision,
+            "db_revision": revision,
         },
     )
 
@@ -304,6 +309,20 @@ class TestSWR026RuntimeGates(unittest.TestCase):
         self.assertEqual(mismatch.status, "fail")
         no_gen = _g3(4, 4, "", 2)
         self.assertEqual(no_gen.status, "fail")
+
+        # Fail-closed: missing ledger-side facts must FAIL, not fall back.
+        partial = _ENGINE.evaluate(
+            "",
+            "G3",
+            {
+                "report_findings_count": 4,
+                "db_findings_count": 4,
+                "generation_id": "gen-1",
+                "revision": 2,
+            },
+        )
+        self.assertEqual(partial.status, "fail")
+        self.assertIn("fail-closed", partial.reason or "")
 
     def test_g4_revision_and_sanitization_pass_and_fail(self):
         ok = _g4(True, True, 9)

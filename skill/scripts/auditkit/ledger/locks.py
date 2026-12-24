@@ -246,7 +246,15 @@ class ControlInbox:
         self,
         handler_fn: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> List[Dict[str, Any]]:
-        """Consume each pending control message exactly once in FIFO order."""
+        """Consume each pending control message in FIFO order.
+
+        Delivery semantics are AT-MOST-ONCE, not exactly-once: the atomic
+        rename into processed/ happens BEFORE the handler runs, so a crash
+        inside handler_fn loses that message (honest loss instead of
+        duplicate processing; the single-consumer guarantee comes from the
+        rename itself). Control messages are operator-triggered and
+        idempotent by construction — re-issue instead of expecting replay.
+        """
         if not self.inbox_dir.is_dir():
             return []
         self.processed_dir.mkdir(parents=True, exist_ok=True)

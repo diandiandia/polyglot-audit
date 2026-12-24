@@ -4961,6 +4961,27 @@ class AuditService:
         "password",
         "crypt",
         "verif",
+        # 2026-12-23 append-only tuning batch (STRONG-SIGNAL-CO-OCCURRENCE
+        # analysis over 10 real campaigns, 4,529 unexamined declarations:
+        # only 23% were classified strong-signal by the 8-word list above).
+        # All 12 additions clear the >=2-independent-run admission bar
+        # (Tier-1 injection/deserial/overflow/traversal 7-9/10 runs;
+        # Tier-2 race/xxe/privilege/xss/csrf/redos/spoof/symlink 3-4/10).
+        # Substring matching keeps the existing mechanism: false positives
+        # only enlarge the disclosure surface (D3b residual, non-blocking);
+        # Tier-3 (memcpy/extractall/rce) intentionally deferred.
+        "injection",
+        "deserial",
+        "overflow",
+        "traversal",
+        "race",
+        "xxe",
+        "privilege",
+        "xss",
+        "csrf",
+        "redos",
+        "spoof",
+        "symlink",
     )
 
     @classmethod

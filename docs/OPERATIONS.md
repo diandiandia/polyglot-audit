@@ -17,7 +17,7 @@
 
 - **三桶预算**：`bucket_1_hunt`/`bucket_2_verify`/`bucket_3_escalate` 隔离；`budget_exhausted` **不是完成**——`resume --top-up <bucket>=<N>` 补齐后重跑（`next` 的 `stop_reason` 区分 `queue_drained` 与欠额）；桶 2/桶 3 种子由 prepare 投影（`est_verify_demand = ⌈est_hunt_packets × 4.4⌉`、`est_escalate_demand = max(4, ⌈est × 0.5⌉)`），不足时回执 warnings 带精确 top-up 建议。
 - **补洞轮**：`resume --patch-holes` 对计划单元 context 覆盖缺口定向入队 `patch:` 任务（incomplete run 的唯一合法消费路径；`run` 直接重激活会被拒）。
-- **单飞约束**：同一 run 目录禁止并行 driver 会话（无跨 run 配额协调机制前，多战役串行排队）。
+- **单项目约束（设计不变量）**：skill 按设计一次审计一个项目，并发 driver run 属设计外场景；多项目审计串行排队（2026-12-24 用户裁决：跨 run 配额协调设计排除，不再作为开发项）。
 - **并发与超时**：`--concurrency auto` 阶梯探测 + 获胜档位持续负载浸泡（限频信号降档 `sustained_rate_limited`）；真实宿主实测并发 4 稳定（8 触发账号级 429）；`--task-timeout 1800` 为大包任务实测推荐值，缺省按 `max(600, min(3600, 120 + packet_max_chars//300))` 推导并在 run 回执披露。
 - **prepare 原子性**：中断尸体（`.prepare_in_progress` 标记在）自动丢弃重试；`ready` 尸体保守拒绝并点名人工处置。
 - **状态口径**：`status.provisional_findings` 为未校准投影（P0～P3 严重度仅 finalize 计算）；`complete-with-residual`（D3b）披露残差不阻断收敛。
@@ -262,8 +262,10 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 | 命令退出 1 / `INTERNAL_ERROR` | 1 | 查看 stderr 诊断；多为路径不存在或环境问题，提 issue 附 `doctor` 输出 |
 
 
-## 多 run 并发约束（RUN-LESSONS 4run L10）
+## 单项目设计约束（2026-12-24 用户裁决，取代 RUN-LESSONS 4run L10）
 
-- **单飞约束（当前 v2.1 边界）**：driver 各自并发探测只感知本 run；两个 driver 并发跑会共享宿主 API 配额并互相触发限频（实测 429 熔断）。在跨 run 配额协调机制落地前（该机制被"多 run 并发真实场景缺失"阻塞），**同时只运行一个 driver**。
+- **skill 按设计一次审计一个项目**：并发多个 driver run 属设计外场景，不在支持范围；多项目审计串行排队执行。
+- 宿主 API 配额与并发探测按"单 run 独占"假设设计（driver 只感知本 run）；多项目同时跑共享宿主配额会互相触发限频（实测 429 熔断），属误用而非缺陷。
+- 原"跨 run 配额协调机制"开发项**设计排除**（无产品需求，非证据阻塞）——后续评审不得再以"缺真实场景证据"名义重提。
 - 批量战役按 ①→②→③ 串行排程；run 的 `resume --top-up` 控制收件箱可在 driver 运行中热补预算，无需停 driver。
 - 若必须并发（如不同宿主账号/不同机器），以进程级隔离为前提，且不共享同一 API 凭据。

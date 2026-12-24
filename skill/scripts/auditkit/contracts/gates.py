@@ -487,11 +487,34 @@ class GateEngine:
 
     def _eval_g3(self, run_id: str, ctx: Dict[str, Any], revision: int) -> GateVerdict:
         checks: List[GateCheck] = []
-        report_count = int(ctx.get("report_findings_count", 0))
-        db_count = int(ctx.get("db_findings_count", 0))
-        generation_id = ctx.get("generation_id")
-        db_generation_id = ctx.get("db_generation_id", generation_id)
-        db_revision = ctx.get("db_revision", revision)
+        # Fail-closed fact extraction (ex-review finding): a MISSING ledger-side
+        # fact must never fall back to the report-side value (or 0==0) — that
+        # turned G3-1 into a constant pass. Absent facts are an explicit fail.
+        _fact_keys = (
+            "report_findings_count",
+            "db_findings_count",
+            "generation_id",
+            "db_generation_id",
+            "db_revision",
+        )
+        missing = [k for k in _fact_keys if ctx.get(k) is None]
+        if missing:
+            checks.append(
+                GateCheck(
+                    "G3-1",
+                    "Report/Ledger Same-Gen Reconciliation",
+                    "fail",
+                    f"Gate context missing ledger-side facts (fail-closed): {', '.join(missing)}",
+                )
+            )
+            status = "fail"
+            reason = "; ".join(c.message for c in checks if c.status == "fail")
+            return GateVerdict("G3", status, checks, revision, reason)
+        report_count = int(ctx["report_findings_count"])
+        db_count = int(ctx["db_findings_count"])
+        generation_id = ctx["generation_id"]
+        db_generation_id = ctx["db_generation_id"]
+        db_revision = int(ctx["db_revision"])
 
         if report_count == db_count and generation_id == db_generation_id and int(db_revision) == revision:
             checks.append(
