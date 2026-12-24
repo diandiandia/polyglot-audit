@@ -188,10 +188,13 @@ def sample_falsify(
                     "line_end": max(1, int(ep.get("line_end", ep.get("line", 1)) or 1)),
                 })
 
+        import hashlib as _hashlib
+        ep_sig = "|".join(f"{r['path']}:{r['line_start']}-{r['line_end']}" for r in sampled_ranges)
+        det_suffix = _hashlib.sha256(f"{snapshot_id}|{guard.guard_id}|{ep_sig}".encode("utf-8")).hexdigest()[:8]
         tasks.append({
             "schema_version": "2.1",
             "task_kind": "hunt",
-            "task_key": f"falsify:{guard.guard_id}:{uuid.uuid4().hex[:6]}",
+            "task_key": f"falsify:{guard.guard_id}:{det_suffix}",
             "snapshot_id": str(snapshot_id or "default"),
             "falsification_for_guard": guard.guard_id,
             "target_guard_status": guard.status,
@@ -397,7 +400,7 @@ def evaluate_guards(candidate: Dict[str, Any], guard_records: List[Any]) -> Dict
         exempt = False
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.1",
         "exempt": exempt,
         "status": status,
         "reasons": reasons,

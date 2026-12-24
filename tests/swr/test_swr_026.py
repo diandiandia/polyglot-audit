@@ -154,6 +154,7 @@ def _g4(revision_consistent, export_sanitized, revision):
             "revision_consistent": revision_consistent,
             "export_sanitized": export_sanitized,
             "portable_present": True,
+            "portable_doc": {"export_locked": True, "revision": revision},
             "skill_review_present": True,
             "revision": revision,
         },

@@ -11,7 +11,7 @@
 - **日常迭代**：`python3 tools/run_all_tests.py --fast`——跳过网络/凭据绑定的 real_cli、model_eval 两类（无外网或未登录宿主 CLI 时，real_cli 探针会等待外部进程直至超时，RUN-LESSONS O-08）；`--categories deterministic,fault_injection,scale` 可进一步选取子集。**发布证据仍必须跑完整五类**（`--fast`/`--categories` 的跳过类别"不声明、不进分母"）。
 - **发布证据**：`python3 tools/generate_release_evidence.py`（内部跑完整编排器；`--skip-tests` 仅用于重生成格式，跳过的类别如实 unknown——2026-11-19 曾发生无编排器输出的降级再生成，已回滚，勿再以半量运行覆盖完整证据）。
 - **开源/第三方交付**：`python3 tools/anonymize_evidence.py --src docs/evidence --dst <portable-dir>`——对证据 JSON 中的 run/ev 标识符做**不可逆加盐哈希**（每次导出独立盐值、导出内一致、不写映射表、禁止源目录原地覆盖）；非 JSON 文件原样拷贝。
-- **超大型仓库（XL，500 万行+）标准工作流**：不要追求单次 run 全量——按组件目录分区（`scope.include` 每分区一次 run），**每个分区内部仍然全量**（DA-10：预算自动覆盖该分区全部单元）；分区覆盖在卷宗按组件报告，合并各分区卷宗即整体覆盖。勿用 `budget_autosize=false` 做抽样摸底——那是故障注入逃生阀，不是探索模式。
+- **超大型仓库（XL，500 万行+）标准工作流**：不要追求单次 run 全量——按组件目录分区（`scope.include` 每分区一次 run），**每个分区内部仍然全量**（每个分区内部按 `coverage_strategy` 覆盖该分区全部单元）；分区覆盖在卷宗按组件报告，合并各分区卷宗即整体覆盖。
 
 ### 0b. v2.1 运营要点速览（2026-12 四连战役批次机制，详见 SD §4.1 机制要点）
 
@@ -171,13 +171,13 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 |---|---|---|---|
 | `guide` | `--query`、`--language` | — | 轻量问答；模糊请求返回澄清问题；**不建卷宗** |
 | `doctor` | `--host claude\|codex\|session`、`--probe` | — | 探测宿主环境、Python、CLI 与静态前端可用性（只读） |
-| `prepare` | `--target`、`--run-dir`、`--config`（均必填）、`--snapshot-from`、`--link-prior-run`、`--framework-pack` | — | 校验并冻结快照、规划单元与三桶预算、评 G0 |
-| `run` | `--run-dir`、`--host`、`--concurrency`、`--enable-s4` | — | `--host claude\|codex`：进入驱动循环直至清零/暂停；`--host session`（默认）：激活并提示循环执行指引 |
+| `prepare` | `--target`、`--run-dir`、`--config`（均必填）、`--snapshot-from`、`--link-prior-run`、`--enable-s4`、`--framework-pack` | — | 校验并冻结快照、规划单元与三桶预算、评 G0 |
+| `run` | `--run-dir`、`--host`、`--concurrency`、`--task-timeout`、`--max-tasks`、`--max-verify-tasks`、`--enable-s4` | — | `--host claude\|codex`：进入驱动循环直至清零/暂停；`--host session`（默认）：激活并提示循环执行指引 |
 | `next` | `--run-dir`、`--batch` | — | 先自动回收过期租约，再按桶领批并返回 `stop_reason` / `remaining_pending`（无明文 token） |
-| `submit` | `--run-dir`、`--attempt`、`--status failed`、`--dry-run` | result JSON | 单事务提交结果或失败上报（严格校验 `kind == task_kind`；`Usage` 可随结果上报） |
+| `submit` | `--run-dir`、`--attempt`、`--status failed`、`--dry-run` | result JSON | 单事务提交结果或失败上报（严格校验 `kind == task_kind`；遥测仅由宿主/服务侧记录，禁 Worker 自报） |
 | `status` | `--run-dir` | — | 输出 run 状态、revision、任务与三桶余额计数 |
 | `pause` | `--run-dir`、`--reason`、`--reclaim` | — | 安全暂停调度（`--reclaim` 可立即失效释放 `in_session` 孤儿租约） |
-| `resume` | `--run-dir`、`--salvage`、`--top-up`、`--cede-verify` | — | 校验完整性后恢复，或从损坏账本重放、加额、让渡 |
+| `resume` | `--run-dir`、`--salvage`、`--top-up`、`--cede-verify`、`--patch-holes` | — | 校验完整性后恢复，或从损坏账本重放、加额、让渡、定向补洞入队 |
 | `finalize` | `--run-dir`、`--adjudicate` | — | 评 G1..G4 原子发布层 B1（含 `REPORT.md`、`SECURITY-ISSUES.md`、`lessons.md`）与层 B2 |
 | `report` | `--run-dir`、`--export`、`--merge-runs`、`--out-dir` | — | 读取最新完整代次报告，支持跨分区合并汇总 `FINAL-SECURITY-ISSUES.md` / `FINAL-LESSONS.md` |
 | `mcp` | `--run-dir` | JSON-RPC 行 | stdio MCP 服务器（`next` / `submit` / `status` / `read_artifact`）；线上固定 JSON-RPC 2.0 |
@@ -215,7 +215,7 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 
 ### 6.4 事件重放
 
-`events.db` 中 `events` 表为唯一事实来源；恢复/对账（`resume`、`finalize` 的对账段）通过顺序重放事件核对 revision、任务状态与产物引用。人工核查可直接只读查询：`sqlite3 <run-dir>/events.db "SELECT * FROM events ORDER BY id"`。
+`events.db` 中 `events` 表为唯一事实来源；恢复/对账（`resume`、`finalize` 的对账段）通过顺序重放事件核对 revision、任务状态与产物引用。人工核查可直接只读查询：`sqlite3 <run-dir>/events.db "SELECT * FROM events ORDER BY seq"`。
 
 ## 7. 已支持版本（实测结论 + 未实测保持 unknown）
 
@@ -223,7 +223,7 @@ OS 级隔离未经验证时 `safety_acceptance.user_approved` 必须为 `true` �
 
 | 项 | 状态 |
 |---|---|
-| Python 下限 | 声明下限 3.9（GATE-07）；**实测矩阵仅覆盖 3.14.4**——其余版本为未实测，不标受支持 |
+| Python 下限 | 声明下限 3.10（v2.1）；**实测矩阵仅覆盖 3.14.4**——其余版本为未实测，不标受支持 |
 | Claude Code CLI 版本 | 结构化输出/探针在真实宿主通过（real_cli 7 passed）；隔离与预算能力 unknown（GATE-01-b），具体版本号未定——不标受支持 |
 | Codex CLI 版本 | 本沙箱 headless 不可用（O-08）；真实环境实测后评估——保持 unknown |
 | SQLite 文件系统适用范围 | GATE-02 故障注入结论：pass（`docs/evidence/gate02-summary.json`） |

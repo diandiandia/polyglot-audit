@@ -592,15 +592,15 @@ def build_next_envelope(claims: List[Dict[str, Any]], status: Optional[Dict[str,
             f"Dispatched {len(claims)} task(s); {rem_pending} pending and {in_flight} in-flight remain. "
             "Submit each attempt and continue calling `next` until queue_drained."
         )
+    elif in_flight > 0:
+        stop_reason = "waiting_in_flight"
+        guidance = f"Waiting on {in_flight} active in-flight lease(s) ({rem_pending} pending)."
     elif rem_pending > 0 and exhausted_buckets:
         stop_reason = "budget_exhausted"
         guidance = (
             f"Queue NOT complete: {rem_pending} pending task(s) blocked by exhausted bucket(s) "
             f"{exhausted_buckets}. Run `resume --top-up <bucket>=<N>` to finish full audit."
         )
-    elif in_flight > 0:
-        stop_reason = "waiting_in_flight"
-        guidance = f"Waiting on {in_flight} active in-flight lease(s) ({rem_pending} pending)."
     else:
         stop_reason = "queue_drained"
         guidance = "All queued tasks completed (0 pending, 0 in-flight); ready for `finalize`."

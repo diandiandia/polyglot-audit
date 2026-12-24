@@ -27,10 +27,10 @@
 | GATE-01 | 明确受支持的 Claude/Codex 版本，并在真实宿主验证结构化结果、配置加载、委派、只读/执行/网络和认证 | capability_matrix：`docs/evidence/gate01-capability-matrix.json`；实测记录：`docs/evidence/gate01-realrun-host-behavior.json` + real_cli 类别（7 passed / 1 skipped，2026-11-18）；capability 缺口：`gate01-summary.json`（GATE-01-b：claude_cli execution/filesystem/network_isolation、hard_token_budget 等 unknown） | `fail`（必需能力未在真实宿主验证） |
 | GATE-02 | 并发/崩溃/迟到提交及快照竞态夹具验证一致性；给出文件系统适用范围 | tests/ledger/test_atomicity、concurrency 夹具：全绿；适用范围说明：`docs/evidence/gate02-summary.json` | `pass` |
 | GATE-03 | 宿主证据证明 token/费用最坏上限与用量完整性，或只发布明确的软预算/任务预算模式 | `docs/evidence/gate03-usage-unavailable.json`（26/26 usage unavailable，`status: downgrade_documented`，`release_note_required: true`）；tasks 为唯一硬预算维度 | `fail`（诚实降级已实测归档；发布说明签署后可按 SD §5.2 降级分支放行） |
-| GATE-04 | 逐语言评审 150 类公开依据、适用性与正反例；实际测量跨单元与留出语料 | 15×10 卡片评审记录：无（全部 `pending_review` 草案）；留出语料测量：`docs/evidence/gate04-holdout.json`（信号级接线评测 tp=150/fn=0/fp=37/分母 300；`llm_results=unknown`——无在线模型凭据） | `fail` |
+| GATE-04 | 逐语言评审 160 类公开依据、适用性与正反例；实际测量跨单元与留出语料 | 16×10 卡片评审记录：无（全部 `pending_review` 草案）；留出语料测量：`docs/evidence/gate04-holdout.json`（旧 150 类基线：信号级接线评测 tp=150/fn=0/fp=37/分母 300；`llm_results=unknown`——无在线模型凭据，需按 160 类重跑） | `fail` |
 | GATE-05 | 规定机器、文件分布、预算与统计口径下测量性能/成本/覆盖；公布缺失数据 | tests/performance 结果：`docs/evidence/gate05-summary.json`；机器与口径：aarch64 容器（32G），口径见证据文件 | `pass` |
 | GATE-06 | 明确导出字段、敏感性、人工审核责任与失败关闭行为；合成反例测试 | tests/security 导出边界结果：`docs/evidence/gate06-export-boundary.json`；合成回归：tests/security | `pass` |
-| GATE-07 | 选定受支持 Python 下限、JSON Schema 子集与 CLI/MCP 接口版本并通过兼容测试 | Python 版本矩阵：`docs/evidence/gate07-summary.json`（下限声明 3.9；实测矩阵仅覆盖 3.14.4）；CLI 冻结（tests/cli）：全绿；MCP 兼容：`gate07-summary.json` | `pass` |
+| GATE-07 | 选定受支持 Python 下限、JSON Schema 子集与 CLI/MCP 接口版本并通过兼容测试 | Python 版本矩阵：`docs/evidence/gate07-summary.json`（v2.1 声明下限 3.10；实测矩阵仅覆盖 3.14.4）；CLI 冻结（tests/cli）：全绿；MCP 兼容：`gate07-summary.json` | `pass` |
 
 > 评估器结论（2026-11-18 证据）：**release_blocked**（GATE-01/03/04 未关闭）。不满足时按 SOFTWARE_DESIGN_REVIEW §3"不满足时"列执行（不标受支持、名册保持草案、不得宣称硬预算等）。
 
@@ -43,8 +43,8 @@
 3. 跨语言边界为启发式正则，深链分析留缺口而非伪造结论
 4. E2 语义核验依赖模型推理，准确率属待评测假设
 5. 提示注入防御为缓解（mitigation），不可宣称绝对免疫
-6. 150 张卡片为草案，未经逐语言专家评审不得标"已评审"（GATE-04 未关闭）
-7. 最低 Python 版本为 3.9（非 3.10）；真实宿主版本兼容矩阵待统一测试（GATE-07）
+6. 160 张卡片为草案，未经逐语言专家评审不得标"已评审"（GATE-04 未关闭）
+7. 最低 Python 版本为 3.10；真实宿主版本兼容矩阵待统一测试（GATE-07）
 
 ## 3. 发布前操作核验
 

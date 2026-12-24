@@ -1,7 +1,7 @@
 """Requirements traceability integrity checks (REQUIREMENTS_TRACEABILITY_V2_1.md §4).
 
-Mechanically guarantees the binding between the 57 system requirements
-(``SDR21-001..057``) and the 28 software requirements (``SWR21-001..028``):
+Mechanically guarantees the binding between the 58 system requirements
+(``SDR21-001..058``) and the 29 software requirements (``SWR21-001..029``):
 
 - Proposition A (forward completeness): every SDR has >= 1 primary SWR mapping.
 - Proposition B (no orphan SWR): every SWR is referenced by >= 1 mapping.

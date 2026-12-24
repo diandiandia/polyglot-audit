@@ -302,6 +302,12 @@ class BudgetLedger:
                 "UPDATE reservations SET state = 'released', settled_val = 0 WHERE attempt_id = ? AND dimension = ?",
                 (attempt_id, r["dimension"]),
             )
+            if str(r["dimension"]) == BUCKET_3_ESCALATE:
+                meta = self.get_dimension_metadata(rid, BUCKET_3_ESCALATE)
+                active = list(meta.get("s4_active_reservations") or [])
+                if attempt_id in active:
+                    meta["s4_active_reservations"] = [k for k in active if k != attempt_id]
+                    self._write_dimension_metadata(rid, BUCKET_3_ESCALATE, meta)
             total += val
         return total
 
@@ -591,20 +597,32 @@ class BudgetLedger:
             raise
 
     def reserve_s4(self, run_id: str, reservation_key: str) -> None:
-        """Reserve one bucket-3 unit for an S4 prove, enforcing the S4 gate and sub-quota."""
+        """Reserve one bucket-3 unit for an S4 prove, enforcing the S4 gate and sub-quota (incl. in-flight)."""
         self.conn.execute("BEGIN IMMEDIATE;")
         try:
             meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
             limit = int(meta.get("s4_limit") or 0)
             consumed = int(meta.get("s4_consumed") or 0)
-            if not meta.get("enable_s4") or consumed >= limit:
+            active = list(meta.get("s4_active_reservations") or [])
+            if not meta.get("enable_s4"):
                 raise BudgetExhaustedError(
                     f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_limit={limit})",
                     bucket=BUCKET_3_ESCALATE,
                     dimension=BUCKET_3_ESCALATE,
-                    details={"s4_limit": limit, "s4_consumed": consumed},
+                    details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(active)},
                 )
-            self._apply_reserve(run_id, BUCKET_3_ESCALATE, reservation_key, 1)
+            if reservation_key not in active:
+                if consumed + len(active) >= limit:
+                    raise BudgetExhaustedError(
+                        f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_reserved={len(active)}, s4_limit={limit})",
+                        bucket=BUCKET_3_ESCALATE,
+                        dimension=BUCKET_3_ESCALATE,
+                        details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(active)},
+                    )
+                self._apply_reserve(run_id, BUCKET_3_ESCALATE, reservation_key, 1)
+                active.append(reservation_key)
+                meta["s4_active_reservations"] = active
+                self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
             self.conn.execute("COMMIT;")
         except Exception:
             try:
@@ -621,6 +639,9 @@ class BudgetLedger:
             if settled:
                 meta = self.get_dimension_metadata(run_id, BUCKET_3_ESCALATE)
                 meta["s4_consumed"] = int(meta.get("s4_consumed") or 0) + settled
+                active = list(meta.get("s4_active_reservations") or [])
+                if reservation_key in active:
+                    meta["s4_active_reservations"] = [k for k in active if k != reservation_key]
                 self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
             self.conn.execute("COMMIT;")
             return settled

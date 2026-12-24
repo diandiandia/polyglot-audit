@@ -255,8 +255,11 @@ def get_readonly_connection(db_path: str | Path, busy_timeout_ms: int = DEFAULT_
     treat an unreadable ledger as "no committed generation" rather than
     guessing from directory names.
     """
+    from urllib.parse import quote as _url_quote
+
+    uri_path = _url_quote(str(Path(db_path).resolve()), safe="/:")
     conn = sqlite3.connect(
-        f"file:{Path(db_path)}?mode=ro",
+        f"file:{uri_path}?mode=ro",
         uri=True,
         timeout=max(1.0, busy_timeout_ms / 1000.0),
         isolation_level=None,
@@ -264,6 +267,7 @@ def get_readonly_connection(db_path: str | Path, busy_timeout_ms: int = DEFAULT_
     )
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA query_only = ON;")
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)};")
     except sqlite3.DatabaseError:
         conn.close()

@@ -1,12 +1,12 @@
 """Language detection and base-language relationships.
 
 Implements DSR-014 / DSR-038 / SD-02 / SR-003:
-- Supports 15 core catalog languages + unknown language handling.
+- Supports 16 core catalog languages (C..Shell + Objective-C) + unknown language handling.
 - Maps base language associations:
   - TypeScript -> JavaScript
-  - Kotlin -> Java (when on JVM)
-  - Scala -> Java
-  - C++ -> C
+  - Objective-C -> C
+  - Kotlin / Scala -> Java (when on JVM)
+  - C++ -> C (when C-interface/memory signals detected)
 - Recognizes extensions, filenames, and shebang lines.
 """
 
@@ -150,6 +150,8 @@ def get_base_languages(
     low = (language or "").strip().lower()
     if low == "typescript":
         return ["javascript"]
+    if low == "objective-c":
+        return ["c"]
     if low == "cpp":
         return ["c"] if cpp_c_signals else []
     if low in ("kotlin", "scala"):
@@ -249,6 +251,8 @@ class LanguageResolver:
         for lang in sorted(langs_present):
             if lang == "typescript":
                 matrix[lang] = {"base_languages": ["javascript"], "platform_base": "javascript", "platform_unknown": False}
+            elif lang == "objective-c":
+                matrix[lang] = {"base_languages": ["c"], "platform_base": "c", "platform_unknown": False}
             elif lang == "cpp":
                 bases = ["c"] if has_c_interface_signals else []
                 matrix[lang] = {

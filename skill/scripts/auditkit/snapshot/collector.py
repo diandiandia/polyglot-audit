@@ -106,15 +106,40 @@ def check_hygiene_exclusion(relpath: str) -> Tuple[bool, str, str]:
         return True, "hygiene_binary", f"Excluded binary/media extension ({ext})"
     return False, "", ""
 
+def _safe_git_env() -> Dict[str, str]:
+    """Return a minimal isolated environment for read-only git metadata probes."""
+    env: Dict[str, str] = {}
+    for key in ("PATH", "LANG", "LC_ALL"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_ATTR_NOSYSTEM"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+_SAFE_GIT_CONFIG_ARGS = (
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=" + os.devnull,
+    "-c", "core.pager=cat",
+    "-c", "protocol.file.allow=never",
+    "-c", "core.sshCommand=false",
+    "-c", "diff.external=false",
+)
+
+
 def check_git_status(target_dir: str | Path) -> Dict[str, Any]:
     """Detect Git repository clean/dirty/non_git/unknown metadata read-only."""
+    git_env = _safe_git_env()
     try:
         proc = subprocess.run(
-            ["git", "-C", str(target_dir), "status", "--porcelain"],
+            ["git", "--no-optional-locks", *_SAFE_GIT_CONFIG_ARGS, "-C", str(target_dir), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=15,
             stdin=subprocess.DEVNULL,
+            env=git_env,
         )
     except FileNotFoundError:
         return {"status": "unknown", "reason": "git binary not available"}
@@ -132,11 +157,12 @@ def check_git_status(target_dir: str | Path) -> Dict[str, Any]:
     head = "unknown"
     try:
         head_proc = subprocess.run(
-            ["git", "-C", str(target_dir), "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", *_SAFE_GIT_CONFIG_ARGS, "-C", str(target_dir), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             timeout=5,
             stdin=subprocess.DEVNULL,
+            env=git_env,
         )
         if head_proc.returncode == 0 and head_proc.stdout.strip():
             head = head_proc.stdout.strip()[:40]

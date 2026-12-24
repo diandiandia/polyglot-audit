@@ -7,7 +7,7 @@
   "status": "active"
  },
  {
-  "api": "malloc/calloc/realloc/alalloca called with a computed size; loop bounds and memcpy sizes derived from the same product",
+  "api": "malloc/calloc/realloc/alloca called with a computed size; loop bounds and memcpy sizes derived from the same product",
   "language": "c",
   "card_id": "c-02",
   "doc_url": "https://cwe.mitre.org/data/definitions/190.html",

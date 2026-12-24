@@ -159,7 +159,11 @@ class ProveRunner:
                 tmpdir_ok = False
             if target_dir is not None and ro_ok:
                 target_path = Path(target_dir)
-                if _is_subpath(tmpdir_path, target_path) or tmpdir_path.resolve() == target_path.resolve():
+                if (
+                    _is_subpath(tmpdir_path, target_path)
+                    or _is_subpath(target_path, tmpdir_path)
+                    or tmpdir_path.resolve() == target_path.resolve()
+                ):
                     ro_ok = False
                     tmpdir_ok = False
 
@@ -392,6 +396,7 @@ class ProveRunner:
             "attempt_id": eff_attempt,
             "sandbox_verified": True,
             "sandbox_checks": dict(checks),
+            "os_probe": os_probe,
             "command": cmd_used,
             "exit_code": exit_code,
             "artifact_path": rel_artifact,

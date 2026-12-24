@@ -16,7 +16,7 @@
 ## 二、治理决策与勘误记录（Governance & Errata）
 
 - [DECISIONS.md](DECISIONS.md)：架构决策记录（ADR）。
-- [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)：只追加的设计对齐勘误记录（`DA-01`～`DA-08`）。
+- [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)：只追加的设计对齐勘误记录（`DA-01`～`DA-16`）。
 - [SOFTWARE_DESIGN_REVIEW.md](SOFTWARE_DESIGN_REVIEW.md)：历史发布门禁评审记录（`GATE-01`～`GATE-07` 来源）。
 
 ## 三、历史 V1 / V2 归档（`docs/design/archive/` — 非 V2.1 权威基线）

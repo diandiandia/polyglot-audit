@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from auditkit.contracts.errors import (
+    BudgetExhaustedError,
     ContentConflictError,
     InvalidInputError,
     LedgerCorruptError,
@@ -405,13 +407,13 @@ class TaskQueue:
                 FROM tasks
                 WHERE run_id = ? AND state IN ('pending', 'failed'){kind_filter}
                 ORDER BY
+                    priority DESC,
                     CASE bucket_id
                         WHEN 'adjudicate_pool' THEN 0
                         WHEN 'bucket_2_verify' THEN 1
                         WHEN 'bucket_3_escalate' THEN 2
                         ELSE 3
                     END ASC,
-                    priority DESC,
                     task_id ASC
                 """,
                 (run_id,) + kind_params,
@@ -425,13 +427,18 @@ class TaskQueue:
                 if self.budget.get_remaining(run_id, bucket) <= 0:
                     # Bucket 1 exhausted skips Hunt tasks while Bucket 2 Verify still runs!
                     continue
-                offer = self.claim(
-                    str(r["task_id"]),
-                    mode=mode,
-                    run_dir=run_dir,
-                    ttl_seconds=ttl_seconds,
-                    in_tx=True,
-                )
+                try:
+                    offer = self.claim(
+                        str(r["task_id"]),
+                        mode=mode,
+                        run_dir=run_dir,
+                        ttl_seconds=ttl_seconds,
+                        in_tx=True,
+                    )
+                except BudgetExhaustedError:
+                    # A continuation task may need reserve_amount > 1 while remaining == 1;
+                    # skip it instead of rolling back the whole batch.
+                    continue
                 claimed.append(offer)
 
             self.conn.execute("COMMIT;")
@@ -736,7 +743,7 @@ class TaskQueue:
                         claim_json_path=claim_json_path,
                         run_dir=run_dir,
                     )
-                    if not tok or sha256_text(tok) != str(claim_row["token_sha256"]):
+                    if not tok or not hmac.compare_digest(sha256_text(tok), str(claim_row["token_sha256"])):
                         raise StaleAttemptError(
                             f"Missing or invalid claim_token for in_session attempt '{attempt_id}'"
                         )
@@ -806,7 +813,7 @@ class TaskQueue:
                 }
 
             # 4. Atomic Commit: settle budget + done + coverage + usage + downstream enqueues + events
-            self.budget._apply_settle(attempt_id, actual_amount=1, run_id=run_id)
+            self.budget._apply_settle(attempt_id, actual_amount=None, run_id=run_id)
 
             for cov in parsed.get("coverage") or []:
                 snap_id = str(cov["snapshot_id"])
@@ -837,7 +844,8 @@ class TaskQueue:
                     )
 
             now = utc_now_iso()
-            raw_usage = usage_data or parsed.get("usage")
+            # SD §1.4 / §1.5: never accept worker self-reported usage; only host/service-supplied `usage_data`.
+            raw_usage = usage_data
             if raw_usage is not None:
                 usage_rec = parse_usage(raw_usage)
                 if usage_rec.attempt_id != attempt_id:
@@ -983,7 +991,7 @@ class TaskQueue:
             ).fetchone()
             if row is None:
                 raise InvalidInputError(f"Attempt '{attempt_id}' not found")
-            if str(row["status"]) == "submitted":
+            if str(row["status"]) not in ("claimed", "running"):
                 if not in_tx:
                     self.conn.execute("ROLLBACK;")
                 return
@@ -993,7 +1001,7 @@ class TaskQueue:
             self.conn.execute("UPDATE attempts SET status = 'failed' WHERE attempt_id = ?", (attempt_id,))
 
             if quarantine:
-                self.budget._apply_settle(attempt_id, actual_amount=1, run_id=run_id)
+                self.budget._apply_settle(attempt_id, actual_amount=None, run_id=run_id)
                 new_task_state = "quarantined"
             else:
                 self.budget._apply_release(attempt_id, run_id=run_id)
@@ -1074,7 +1082,7 @@ class TaskQueue:
                 """,
                 (attempt_id,),
             ).fetchone()
-            if row is None or str(row["status"]) == "submitted":
+            if row is None or str(row["status"]) not in ("claimed", "running"):
                 if not in_tx:
                     self.conn.execute("ROLLBACK;")
                 return

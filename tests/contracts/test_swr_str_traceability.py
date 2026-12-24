@@ -2,7 +2,7 @@
 
 Mechanically guarantees the binding defined in ``SWR_STR_TRACEABILITY_V2_1.md``:
 
-- Proposition A (forward completeness): every SWR21-001..025 is covered by at
+- Proposition A (forward completeness): every SWR21-001..029 is covered by at
   least one STR; the SWR set parsed from the upstream document equals the set
   covered by the matrix.
 - Proposition B (no orphan STR): every STR traces back to at least one defined
@@ -128,6 +128,13 @@ class TestSwrStrTraceability(unittest.TestCase):
                     sorted(set(cited)), sorted(stems),
                     f"§2 evidence {sorted(set(cited))} vs JSON {sorted(stems)} for {sid}",
                 )
+                # Guard against semantic polarity drift between JSON clause and MD summary (e.g. STR21-037 D3b).
+                j_clause = entry.get("clause") or ""
+                md_summary = cells[4]
+                if "阻断 complete" in j_clause and "披露残差" in md_summary:
+                    self.fail(f"{sid} JSON clause claims '阻断 complete' while MD summary claims '披露残差'")
+                if "披露残差" in j_clause and "阻断 complete" in md_summary:
+                    self.fail(f"{sid} JSON clause claims '披露残差' while MD summary claims '阻断 complete'")
 
         forward: dict = {}
         for s in self.strs:

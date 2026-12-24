@@ -335,11 +335,15 @@ def build_run_stats(
 
     usage_missing_rows = conn.execute(
         """
-        SELECT count(*) AS cnt
+        SELECT count(DISTINCT a.attempt_id) AS cnt
         FROM attempts a
         JOIN tasks t ON a.task_id = t.task_id
-        LEFT JOIN usage_records u ON u.attempt_id = a.attempt_id
-        WHERE t.run_id = ? AND (u.attempt_id IS NULL OR u.availability = 'unavailable')
+        WHERE t.run_id = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM usage_records u
+              WHERE u.attempt_id = a.attempt_id
+                AND u.availability IN ('exact', 'estimated')
+          )
         """,
         (run_id,),
     ).fetchone()["cnt"]

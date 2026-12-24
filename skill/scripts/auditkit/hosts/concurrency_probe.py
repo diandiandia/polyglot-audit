@@ -183,7 +183,17 @@ def probe_concurrency_limit(
                 soak["kinds"] = sorted(set(soak["kinds"]) | set(soak_kinds))
                 soak["demoted"] = True
                 ceiling = max(1, ceiling // 2)
-                stop_reason = "sustained_rate_limited"
+                if "rate" in soak_kinds or "rate_limited" in soak_kinds or "rate_limit" in soak_kinds:
+                    stop_reason = "sustained_rate_limited"
+                else:
+                    stop_reason = f"sustained_{soak_kinds[0]}"
+                break
+            if not level.get("ok", True):
+                err_kinds = sorted(set(k for k in level.get("kinds") or ["local_failure"]))
+                soak["kinds"] = sorted(set(soak["kinds"]) | set(err_kinds))
+                soak["demoted"] = True
+                ceiling = max(1, ceiling // 2)
+                stop_reason = f"sustained_local_failure:{','.join(err_kinds)}"
                 break
 
     summary = _summary(

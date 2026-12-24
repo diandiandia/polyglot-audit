@@ -98,7 +98,7 @@ sequenceDiagram
 
 - **技术路线**：Python 3 标准库单包应用，零第三方依赖；单一入口 `skill/scripts/audit.py` → `auditkit` 包；SQLite（WAL）为唯一持久化；`flock` 做进程互斥；`subprocess` 拉起无头宿主 CLI；`json`/`hashlib`/`ast` 承载契约、指纹与精确索引。
 - **组装规则**：CLI 与 MCP 是**传输外壳**，二者共用唯一应用服务门面 `auditkit.app.service.AuditService`（下称 Service），**禁止绕过 Service 直接写 SQLite**；所有状态变更都在 Service 方法内经 ledger 完成事务提交。
-- **编码约定**〔实现细化〕：模块内禁用网络与任意 `exec`；仅 `analysis/` 与 `hosts/` 允许构造子进程，且分别严格限于 OS 沙箱动态复现（`S4`）与受控探测（`probes.json` 安全档）/无头宿主 CLI 调用（`ClaudeDriverAdapter`/`CodexDriverAdapter`）；路径一律经 `snapshot.paths` 规范化出口。
+- **编码约定**〔实现细化〕：模块内禁用网络与任意 `exec`；仅 `analysis/` 与 `hosts/` 允许构造子进程，且分别严格限于 OS 沙箱动态复现（`S4`）与受控探测（`probes.json` 安全档）/无头宿主 CLI 调用（`ClaudeDriverAdapter`/`CodexDriverAdapter`）；唯一例外为 `snapshot/collector.py` 的隔离只读 `git` 元信息探测（强制禁系统/全局配置、`core.fsmonitor=false`、`core.hooksPath=/dev/null`、`protocol.file.allow=never` 与 `--no-optional-locks`）；路径一律经 `snapshot.paths` 规范化出口。
 
 ### 3.2 逻辑视图
 
@@ -302,8 +302,7 @@ class ReleaseGateEvaluator:    # GATE-01～07 发布门禁评估器（RELEASE-CH
     def evaluate_all(evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...   # 评估全部门禁，输出 ReleaseGateVerdict 汇总
     def evaluate_gate(gate_id: str) -> GateResult: ...   # 按 gate_id 评估单门禁
 
-class ReleaseGateVerdict:    # 门禁评估汇总结论（逐门结果 + 总裁决）
-    def to_dict() -> Dict[str, Any]: ...
+GateResult = ReleaseGateVerdict  # 别名（与 contracts.gates.GateResult 同名异型，按模块限定引用）
 ```
 
 ```python
@@ -655,7 +654,7 @@ sequenceDiagram
    - 核心表及主键/唯一键（`ledger/db.py`）：`events(seq PK AUTOINCREMENT, event_id UNIQUE, run_id, revision, event_type, occurred_at, actor, payload_version, payload_sha256, payload_json, UNIQUE(run_id, revision))`（只追加 16 类型）；`tasks(task_id PK, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json, UNIQUE(run_id, task_key))`；`attempts(attempt_id PK, task_id, generation, mode, status, token_digest, expires_at, result_digest, …, UNIQUE(task_id, generation))`；`claims(attempt_id PK, run_id, task_id, token_sha256, generation, expires_at)`（仅存摘要与时限，绝不存明文 token，独立于 `0600` 权限 `claim.json`）；`artifacts(artifact_id PK, run_id, kind, layer, relative_path, size_bytes, report_generation_id, generation, …, UNIQUE(run_id, relative_path, report_generation_id))`；其余投影表 `runs`、`budget_dimensions`、`reservations`、`usage_records`、`coverage_intervals`、`units`、`findings`、`guards`、`half_chains`、`connections`、`analysis_gaps`、`gate_results`（控制收件箱是 `control/` 目录文件，不入库）。字段级契约一律以 8 份权威 Schema 为准；物理目录按层 A/B1/B2 隔离（`SYSTEM_DESIGN_V2_1.md` §3.4）。
 2. **可观测日志与安全监测埋点**：
    - 运行诊断轨迹：`tasks/<id>/validation.json`（保留被拒原始 JSON 与校验故障明细）、`tasks/<id>/usage.json`（仅记录实测/信封遥测，缺则 `null`）、`report/AUDIT-TRAIL.md`（Run 到 Finding 全链路溯源）；
-   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。〔实现细化 2026-12-10，跨 run 教训 X-01/X-02 修复〕卡片引用率（`cards_cited`）聚合的**权威数据源是磁盘 `tasks/<id>/result.json`**（账本 `attempts.receipt_json` 是不含引用列表的瘦身提交记录，仅作缺盘回退）——此前误读账本曾使真实 run 的引用率恒报 `0/150`；错误检测器**只计真失败事件**（`attempt_failed`），`analysis_gap_recorded` 记账缺口走覆盖/缺口检测器与 `AUTO-03`，不计入错误数。〔实现细化 2026-12-11 外审死代码裁决批〕按 Q8-5 同一纪律复核外审点名的"仅测试引用"符号：`AuditService.activate`（故障注入/隔离测试装定 run 态的测试装缝）、`ReportGenerator.generate_all`（报告测试主入口缝）、`InSessionAdapter`/`McpRunAdapter`（测试背书的一次性门面）、`triage_strong_signals`/`Hunter.harvest`/`Dedup.fingerprint`/`Collector.freeze`/`get_base_languages`/`inclusion_summary`（各自有活跃 L1 测试引用，部分为 STR 证据文件）——**全部判活保留**，非死代码；真正删除的只有无引用实现细节：`PacketBuilder._is_derived_field`（双分支相同恒真）、`_normalize_portable_metrics` 的 `slo_values` legacy 回退（无生产者的键）、generator 未用 `_logger`、`SelfReview.metrics` 未用 `language` 形参、`dedup.py` 未用 `Tuple` 导入、`packets.py` 重复拼接行；`_usage_from_block` 与 `_kill_process_group` 双宿主字节级重复分别收敛到 `hosts/retry.py` 与新模块 `hosts/proc_utils.py`（终结健壮性修复不再可能只落一个宿主）；`SelfReview` 异常类别词表单源化到 `contracts/types.py`（`reporting.self_review.CATEGORIES` 与 `knowledge.admission.SELF_REVIEW_ANOMALY_CATEGORIES` 不再是两份漂移副本）。
+   - 运行时安全体检：`skill-review/SKILL-REVIEW.md` 统计按保真度分层的检出/确认率、卡片零产出率、重试/隔离损失及 `<untrusted_derived>` 自由文本注入模式告警。〔实现细化 2026-12-10，跨 run 教训 X-01/X-02 修复〕卡片引用率（`cards_cited`）聚合的**权威数据源是磁盘 `tasks/<id>/result.json`**（账本 `attempts.receipt_json` 是不含引用列表的瘦身提交记录，仅作缺盘回退）——此前误读账本曾使真实 run 的引用率恒报 `0/150`；错误检测器**只计真失败事件**（`attempt_failed`），`analysis_gap_recorded` 记账缺口走覆盖/缺口检测器与 `AUTO-03`，不计入错误数。〔实现细化 2026-12-11 外审死代码裁决批〕按 Q8-5 同一纪律复核外审点名的"仅测试引用"符号：`AuditService.activate`（故障注入/隔离测试装定 run 态的测试装缝）、`ReportGenerator.generate_all`（报告测试主入口缝）、`InSessionAdapter`/`McpRunAdapter`（测试背书的一次性门面）、`triage_strong_signals`/`Hunter.harvest`/`Dedup.fingerprint`/`Collector.freeze`/`get_base_languages`/`inclusion_summary`（各自有活跃 L1 测试引用，部分为 STR 证据文件）——**全部判活保留**，非死代码；真正删除的只有无引用实现细节：`PacketBuilder._is_derived_field`（双分支相同恒真）、`_normalize_portable_metrics` 的 `slo_values` legacy 回退（无生产者的键）、generator 未用 `_logger`、`SelfReview.metrics` 未用 `language` 形参、`dedup.py` 未用 `Tuple` 导入、`packets.py` 重复拼接行；`_usage_from_block` 与 `_kill_process_group` 双宿主字节级重复分别收敛到 `hosts/retry.py` 与新模块 `hosts/proc_utils.py`（终结健壮性修复不再可能只落一个宿主）；`SelfReview` 异常类别词表单源化到 `contracts/types.py`（`reporting.self_review.CATEGORIES` 直接引用；`knowledge/` 为无业务依赖叶包，其 `admission.py` 保留受 `TestSelfReviewVocabularySync` 锁死的字面量副本）。
 
 ---
 
@@ -667,7 +666,7 @@ sequenceDiagram
 - 对齐上游设计 §3.4 二/4：`run.json` 固化记录 `schema_version`、`skill_version` 与 `knowledge_version`；读取不受支持的旧格式或未来版本 Run 时直接抛出 `VersionMismatchError`（退出码 2）拒绝，**严禁对活跃或未完成 Run 做静默自动迁移**。
 - 发布回滚保证：`finalize` 的先写临时文件 → `fsync` → 原子 `rename` → `artifacts` 幂等替换保证了任何中途故障均不会污染上一完整发布的 `report_generation_id` 代次；DB 投影损坏仅在 append-only 事件页完好时经 `resume --salvage` 从零重放恢复并强制标为 `salvaged_from_corrupt`。
 
-v1 代码（`auditkit` 九包 + 22 份 schema）的迁移处置基线——**历史记录：代码基线 `2.1.0` 已完成下表迁移**，模块现状以 §3.3 为准（下表“N 模块”为 v1 时的计数；现 `contracts/` 7、`ledger/` 7、`hosts/` 12 模块（2026-12-11 增 `proc_utils.py`））：
+v1 代码（`auditkit` 九包 + 22 份 schema）的迁移处置基线——**历史记录：代码基线 `2.1.0` 已完成下表迁移**，模块现状以 §3.3 为准（下表“N 模块”为 v1 时的计数；现 `contracts/` 7、`ledger/` 7、`hosts/` 13 模块（2026-12-11 增 `proc_utils.py`））：
 
 | 现存 | v2.1 去向 | 关键改造 |
 |---|---|---|

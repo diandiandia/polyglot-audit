@@ -187,7 +187,15 @@ class MCPServer:
                 raise InvalidInputError(f"MCP '{tool_name}' requires a non-empty 'run_id'")
 
         if tool_name == "next":
-            batch = int(arguments.get("batch_size", 1))
+            raw_batch = arguments.get("batch_size", 1)
+            if isinstance(raw_batch, bool):
+                raise InvalidInputError("MCP 'next' batch_size must be a positive integer")
+            try:
+                batch = int(raw_batch)
+            except (TypeError, ValueError) as exc:
+                raise InvalidInputError(f"MCP 'next' invalid batch_size: {raw_batch!r}") from exc
+            if batch <= 0 or batch > 100:
+                raise InvalidInputError(f"MCP 'next' batch_size must be in 1..100, got {batch}")
             claims = self.service.next_batch(run_id, batch, run_dir=str(self.run_dir))
             st = self.service.status(run_id, run_dir=str(self.run_dir)) if hasattr(self.service, "status") else {}
             return build_next_envelope(claims, st)

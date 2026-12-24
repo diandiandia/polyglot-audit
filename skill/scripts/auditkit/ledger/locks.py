@@ -9,8 +9,8 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.5, §5.2 and SWR21-011:
 - `short` lock backs off deterministically aligned to `busy_timeout` against peer `short`
   locks, while immediately refusing with `LockHeldError` if an active `long` holder exists
   from another process.
-- `<run-dir>/control/` supports wait-free deposits of `pause`, `top-up` and `cede` control
-  messages when a `long` lock is active, consumed once by driver ticks.
+- `<run-dir>/control/` supports wait-free deposits of `pause`, `top-up`, `cede`, and
+  `patch-holes` control messages when a `long` lock is active, consumed once by driver ticks.
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ class RunLock:
             if existing and existing.get("alive"):
                 holder_pid = existing.get("pid")
                 holder_kind = existing.get("lock_kind")
-                # An active long lock owned by another PID ALWAYS fails non-blocking immediately
-                if holder_kind == "long" and holder_pid != os.getpid():
+                # An active long lock blocks immediately (including same-PID nested re-entry to avoid self-deadlock).
+                if holder_kind == "long" and (holder_pid != os.getpid() or self.lock_kind == "short"):
                     raise LockHeldError(
                         f"Active long lock on '{self.run_dir}' held by PID {holder_pid} ({existing.get('command', '')})",
                         holder_pid=holder_pid,

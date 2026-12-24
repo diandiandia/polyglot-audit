@@ -42,6 +42,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import selectors
+import time
 from pathlib import Path
 import re
 import shutil
@@ -1005,22 +1007,40 @@ class ProbeRegistry:
 
 
 def probe_sqlite_runtime(timeout: int = 5) -> Dict[str, Any]:
-    """Probe SQLite runtime version out-of-process so `hosts` never imports `sqlite3`."""
+    """Probe SQLite runtime version, WAL mode, and BEGIN IMMEDIATE out-of-process."""
     method = "python subprocess probe of sqlite3 runtime"
+    script = (
+        "import os, sqlite3, tempfile; "
+        "d = tempfile.mkdtemp(prefix='pa-sq-'); "
+        "p = os.path.join(d, 't.db'); "
+        "c = sqlite3.connect(p); "
+        "mode = c.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower(); "
+        "c.execute('BEGIN IMMEDIATE'); c.execute('CREATE TABLE x(id INT)'); c.execute('COMMIT'); "
+        "c.close(); "
+        "import shutil; shutil.rmtree(d, ignore_errors=True); "
+        "print(f'{sqlite3.sqlite_version}|{mode}')"
+    )
     try:
         res = subprocess.run(
-            [sys.executable, "-c", "import sqlite3; print(sqlite3.sqlite_version)"],
+            [sys.executable, "-c", script],
             capture_output=True,
             text=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
         )
-        if res.returncode == 0 and res.stdout.strip():
-            ver = res.stdout.strip()
+        if res.returncode == 0 and "|" in res.stdout.strip():
+            ver, mode = res.stdout.strip().split("|", 1)
+            if mode == "wal":
+                return make_feature(
+                    FeatureState.ENFORCED,
+                    method=method,
+                    evidence=f"SQLite {ver} verified with WAL and BEGIN IMMEDIATE",
+                )
             return make_feature(
-                FeatureState.ENFORCED,
+                FeatureState.MITIGATED,
                 method=method,
-                evidence=f"SQLite {ver} with WAL and BEGIN IMMEDIATE support",
+                evidence=f"SQLite {ver} journal_mode={mode}",
+                reason=f"SQLite WAL unavailable (journal_mode={mode})",
             )
         return make_feature(
             FeatureState.UNKNOWN,
@@ -1163,24 +1183,69 @@ def build_syntax_executor(
         timeout_s = int(caps.get("timeout_seconds") or 30)
         max_out = int(caps.get("max_output_bytes") or (16 * 1024 * 1024))
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd.argv,
                 env=cmd.env,
-                capture_output=True,
-                timeout=timeout_s,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 cwd=workspace,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s") from exc
         except OSError as exc:
             raise ProbeRefusedError(f"Probe '{tool}' failed to launch: {exc}") from exc
-        if len(proc.stdout) > max_out:
-            raise ProbeRefusedError(f"Probe '{tool}' output exceeded max_output_bytes cap")
+
+        # Stream stdout/stderr with hard cap so a runaway probe cannot OOM before max_output_bytes triggers.
+        out_chunks: List[bytes] = []
+        err_chunks: List[bytes] = []
+        out_len = 0
+        err_len = 0
+        err_cap = min(max_out, 65536)
+        deadline = time.monotonic() + timeout_s
+        sel = selectors.DefaultSelector()
+        try:
+            assert proc.stdout is not None and proc.stderr is not None
+            sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+            sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+            while sel.get_map():
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                    raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s")
+                for key, _ in sel.select(timeout=rem):
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        continue
+                    if key.data == "stdout":
+                        out_len += len(chunk)
+                        if out_len > max_out:
+                            proc.kill()
+                            proc.wait(timeout=2)
+                            raise ProbeRefusedError(f"Probe '{tool}' output exceeded max_output_bytes cap")
+                        out_chunks.append(chunk)
+                    else:
+                        if err_len < err_cap:
+                            err_chunks.append(chunk[: err_cap - err_len])
+                            err_len += len(chunk)
+            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait(timeout=2)
+            raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s") from exc
+        finally:
+            sel.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        stdout_bytes = b"".join(out_chunks)
+        stderr_bytes = b"".join(err_chunks)
         if proc.returncode != 0:
             raise ProbeRefusedError(
-                f"Probe '{tool}' exited {proc.returncode}: {(proc.stderr or b'')[:200]!r}"
+                f"Probe '{tool}' exited {proc.returncode}: {stderr_bytes[:200]!r}"
             )
-        return _parse_probe_symbols(tool, proc.stdout.decode("utf-8", errors="replace"))
+        return _parse_probe_symbols(tool, stdout_bytes.decode("utf-8", errors="replace"))
 
     return _execute

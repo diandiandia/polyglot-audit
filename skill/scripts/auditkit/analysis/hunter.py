@@ -93,7 +93,8 @@ class HuntResultParser:
         - Drops bulk `cleared` tables instead of storing bloat.
         - Preserves `cards_cited` (including `other:<tag>`).
         - Allows at most 1 automatic retry for `skipped_ranges`; further skipped ranges
-          and ALL `unexamined_categories` emit unresolved `analysis_gaps` blocking `complete`.
+          and `unexamined_categories` emit `analysis_gaps` (under D3b, `unmet_context_units`
+          is the sole actionable `complete` blocker and event-level counters are disclosed residuals).
         - Keeps empty-finding receipts <= 1 KB.
         """
         eff_task_id = str(task_id or (receipt.get("task_id") if isinstance(receipt, dict) else "") or "hunt-task")

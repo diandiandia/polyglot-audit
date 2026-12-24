@@ -3,7 +3,7 @@
 Implements SWR21-003 and SOFTWARE_DESIGN_V2_1.md §3.3 / §6:
 - Enforces the 8 authoritative JSON Schemas under `skill/schemas/`.
 - Enforces the locked 16 standard domain events (redline <= 16), 11 run states,
-  and 23 valid state transitions under `skill/registry/events.json`.
+  and 24 valid state transitions under `skill/registry/events.json`.
 - Enforces registered security-profiled syntax probes (`universal-ctags`,
   `javac`, `go_list`) and their 4 invariants under `skill/registry/probes.json`.
 - Rejects unregistered schemas, events, probes, or disallowed flags with

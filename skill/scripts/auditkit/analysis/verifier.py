@@ -801,6 +801,8 @@ class Verifier:
         prev_level = str(finding.get("evidence_level") or ("E2" if first_verdict == "confirmed" else "E1"))
         finding["verdict"] = "needs_validation"
         finding["evidence_level"] = "E1"
+        # Preserve both on-disk prove/<id>.json and the disputed prove_record for
+        # audit history alongside the E3 -> E1 ratchet (SD §4.7 / test_verifier_gates).
         finding["blockers"] = ["insufficient_evidence"]
         finding["validation_plan"] = (
             f"Resolve conflict ({first_verdict} vs {second_opinion_verdict}: "

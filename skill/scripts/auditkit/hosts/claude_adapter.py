@@ -312,11 +312,14 @@ class ClaudeDriverAdapter:
 
             envelope_usage_block = None
             work_text = stdout.strip()
+            envelope_usage_block = None
+            is_wrapped_envelope = False
             try:
                 envelope = json.loads(work_text)
             except json.JSONDecodeError:
                 envelope = None
             if isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
+                is_wrapped_envelope = True
                 work_text = envelope["result"].strip()
                 if isinstance(envelope.get("usage"), dict):
                     envelope_usage_block = envelope["usage"]
@@ -340,7 +343,9 @@ class ClaudeDriverAdapter:
                 # subagent_stats. Wrapping only the usage block here silently
                 # dropped every verified field in driver mode.
                 usage = build_usage_envelope(envelope, attempt_id, source=type(self).__name__)
-            if usage is None:
+            elif not is_wrapped_envelope:
+                # Only treat top-level stdout usage as host telemetry when stdout
+                # itself was NOT a wrapped CLI envelope; never trust inner worker JSON.
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage
 

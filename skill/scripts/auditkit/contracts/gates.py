@@ -6,8 +6,9 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.2, §5.3 and SWR21-005:
   must always carry an explicit non-empty reason.
 - G0 checks three-root isolation, snapshot root hash/mount, exclusion rules/reasons,
   explicit coverage strategy, dual denominators, and three-bucket budget consistency.
-- G1 reconciles `plan_scoped_total` original units (excluding `cont:` continuations)
-  and blocks `complete` when unexamined gaps/overflows remain.
+- G1 reconciles `plan_scoped_total` original units (excluding `cont:` continuations);
+  `unmet_context_units` is the sole actionable blocker while event-level counters
+  (skipped ranges / strong-signal unexamined / uncovered_tail overflow) are residual disclosures.
 - G2 enforces Verify conservation (`verified_done + quarantined + unverified_on_halt == total`),
   finding semantic integrity, E2 strong anchors, E3 ProveRecord requirement, and
   High/Critical second-opinion completion.
@@ -582,9 +583,7 @@ class GateEngine:
         else:
             checks.append(GateCheck("G4-3", "Layer B1 Secret-Literal Masking", "fail", "Raw secret literal leaked in Layer B1"))
 
-        portable_locked_ok = True
-        if isinstance(portable_doc, dict) and portable_doc.get("export_locked") is not True:
-            portable_locked_ok = False
+        portable_locked_ok = isinstance(portable_doc, dict) and portable_doc.get("export_locked") is True
         if export_sanitized_b2 and portable_locked_ok:
             checks.append(
                 GateCheck("G4-4", "Layer B2 Portable Anonymous Boundary", "pass", "portable.json sanitized and export_locked=true")

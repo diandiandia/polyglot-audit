@@ -19,7 +19,8 @@ DSR-069 / DSR-070 / DSR-071 / SD-08 / SD-11 / SWR-010 / SWR-012 / SWR-014 / SWR-
 - Minimal i18n: zh/en label tables, ``en`` default, unknown language falls
   back to ``zh`` and the fallback is recorded (DSR-068 / SWR-012).
 - The portable skill-review JSON export (skill-review/portable.json) is
-  opt-in and strictly whitelist-only (DSR-045 / SWR-016); the local
+  always generated on finalize, strictly whitelist-only, and export-locked
+  by default (`export_locked: true`, SDR21-008/037); the local
   skill-review/SKILL-REVIEW.md is always written. Design §10.1 keeps the
   skill self-review in its own dossier directory — report/ holds only the
   §9.3 report set.
@@ -285,7 +286,7 @@ class ReportGenerator:
             payloads.extend(tuple(p) for p in extra_payloads)
 
         # Evaluate G3-G4 BEFORE atomic replace when gate_context supplied
-        b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
+        b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2, require_export_locked=True)
         if not b2_clean or portable_b2.get("export_locked") is not True:
             raise StorageError(f"G4 Layer B2 boundary violation: {b2_errs or ['export_locked != True']}")
 
@@ -436,7 +437,7 @@ class ReportGenerator:
                             f"{'; '.join(str(v) for v in violations[:3])}"
                         )
 
-        b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2)
+        b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2, require_export_locked=True)
         if not b2_clean or portable_b2.get("export_locked") is not True:
             raise StorageError(f"G4 Layer B2 boundary violation: {b2_errs or ['export_locked != True']}")
 
@@ -1281,7 +1282,7 @@ class ReportGenerator:
                 "raise `main_report_max_bytes` or accept the overshoot explicitly."
             )
         if not moved:
-            return report_text, []
+            return paged_text, []
         attachment = "\n".join([
             "# Findings Table (paged from REPORT.md)",
             f"- **Generation**: `{generation_id}`",
@@ -2028,6 +2029,20 @@ class ReportGenerator:
                     if not isinstance(fv, int) or isinstance(fv, bool) or fv < 0:
                         raise InvalidInputError(
                             f"skill-review export rejected: findings_summary['{fk}'] must be integer >= 0"
+                        )
+            elif key == "coverage":
+                if not isinstance(value, dict):
+                    raise InvalidInputError("skill-review export rejected: coverage must be object")
+                allowed_cov = {"context_coverage_ratio", "cards_cited_distinct"}
+                for ck, cv in value.items():
+                    if ck not in allowed_cov:
+                        raise InvalidInputError(
+                            f"skill-review export rejected: non-whitelisted coverage key '{ck}'",
+                            details={"key": ck},
+                        )
+                    if cv is not None and (not isinstance(cv, (int, float)) or isinstance(cv, bool)):
+                        raise InvalidInputError(
+                            f"skill-review export rejected: coverage['{ck}'] must be number|null"
                         )
             elif key == "injection_alerts":
                 if not isinstance(value, list):

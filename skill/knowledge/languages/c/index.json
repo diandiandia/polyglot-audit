@@ -8,8 +8,8 @@
   {
     "id": "c-02",
     "title": "Integer Overflow and Truncation in Allocation",
-    "sink_clue": "malloc/calloc/realloc/alalloca called with a computed size; loop bounds and memcpy sizes derived from the same product",
-    "when_to_open": "When auditing C code: Integer Overflow and Truncation in Allocation. Sink: malloc/calloc/realloc/alalloca called with a computed size; loop bounds and memcpy sizes derived from the same product"
+    "sink_clue": "malloc/calloc/realloc/alloca called with a computed size; loop bounds and memcpy sizes derived from the same product",
+    "when_to_open": "When auditing C code: Integer Overflow and Truncation in Allocation. Sink: malloc/calloc/realloc/alloca called with a computed size; loop bounds and memcpy sizes derived from the same product"
   },
   {
     "id": "c-03",

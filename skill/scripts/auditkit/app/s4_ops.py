@@ -115,6 +115,7 @@ def execute_s4_prove_if_enabled(
                 "evidence_level": str(upgraded_finding.get("evidence_level") or "E3"),
                 "fingerprint_digest": fp_digest,
                 "prove_id": pid,
+                "prove_record": prove_rec,
             },
         )
         outcomes.append({

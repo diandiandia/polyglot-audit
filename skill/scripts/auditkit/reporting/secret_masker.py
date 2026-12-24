@@ -42,7 +42,7 @@ SECRET_PATTERNS = [
     # stops the masked ``[REDACTED_PASSWORD]`` token itself from re-matching and
     # appending one bracket per pass.
     (re.compile(r"(?i)(password\s*[:=]\s*['\"]?)[^'\"\s,;}{)\[\]\\]{4,}(['\"]?)"), r"\1[REDACTED_PASSWORD]\2"),
-    (re.compile(r"(?i)(claim_token\s*[:=]\s*['\"]?)[a-zA-Z0-9]{16,}(['\"]?)"), r"\1[REDACTED_TOKEN]\2"),
+    (re.compile(r"(?i)(claim_token\s*[:=]\s*['\"]?)[a-zA-Z0-9_\-]{16,}(['\"]?)"), r"\1[REDACTED_TOKEN]\2"),
     (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
 ]
 
@@ -112,7 +112,7 @@ class SecretMasker:
         "error", "usage_missing", "unknown", "none", "true", "false", "exact",
         "unavailable", "computed", "enforced", "mitigated", "portable",
         "c", "cpp", "csharp", "go", "java", "rust", "python", "javascript",
-        "typescript", "kotlin", "scala", "php", "ruby", "swift", "shell", "en", "zh",
+        "typescript", "kotlin", "scala", "php", "ruby", "swift", "shell", "objective-c", "en", "zh",
         "snapshot_drift", "coverage_gap", "budget_exhausted", "packet_overflow",
     })
 
@@ -220,10 +220,18 @@ class SecretMasker:
         cls,
         portable_doc: Dict[str, Any],
         forbidden_identifiers: Optional[List[str]] = None,
+        *,
+        require_export_locked: bool = False,
     ) -> Tuple[bool, List[str]]:
-        """Validate Layer B2 portable doc contains zero leaked target terms/paths/URLs."""
+        """Validate Layer B2 portable doc contains zero leaked secrets/target terms/paths/URLs/free text."""
         errors: List[str] = []
+        if require_export_locked and (not isinstance(portable_doc, dict) or portable_doc.get("export_locked") is not True):
+            errors.append("Layer B2 violation: export_locked must be True")
         serialized = json.dumps(portable_doc, ensure_ascii=False)
+        for regex, _repl in SECRET_PATTERNS:
+            if regex.search(serialized):
+                errors.append("Layer B2 violation: secret literal leaked")
+                break
         if cls._URL_RE.search(serialized):
             errors.append("Layer B2 violation: URL leaked")
         if cls._EMAIL_RE.search(serialized):
@@ -231,4 +239,21 @@ class SecretMasker:
         for term in forbidden_identifiers or []:
             if term and re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", serialized, re.IGNORECASE):
                 errors.append(f"Layer B2 violation: private identifier '{term}' leaked")
+
+        def _walk_values(node: Any, key_name: str = "") -> None:
+            if isinstance(node, str):
+                if len(node) > 64:
+                    errors.append(f"Layer B2 violation: free text exceeds 64 chars at '{key_name}'")
+                    return
+                if key_name not in cls._SAFE_SCALAR_KEYS and cls._UNIX_OR_WIN_PATH_RE.search(node):
+                    if "[MASKED_PATH]" not in node:
+                        errors.append(f"Layer B2 violation: path leaked at '{key_name}'")
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    _walk_values(v, str(k))
+            elif isinstance(node, (list, tuple)):
+                for v in node:
+                    _walk_values(v, key_name)
+
+        _walk_values(portable_doc)
         return len(errors) == 0, errors

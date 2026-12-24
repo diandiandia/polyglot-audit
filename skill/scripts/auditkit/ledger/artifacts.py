@@ -172,14 +172,15 @@ class ArtifactManager:
     def _artifact_disk_candidates(self, rel: str, generation: Optional[str]) -> list:
         """Authoritative-first disk candidates for a registered artifact (`A2`).
 
-        The committed generation directory is authoritative; the legacy fixed
-        path is the compatibility mirror and stays the fallback for runs
-        published before the generation-dir scheme."""
-        candidates = []
+        When a committed generation directory exists on disk it is the sole
+        authoritative copy (no per-file fallback to legacy fixed paths that
+        could mix generations). Legacy fixed paths are used only for runs
+        published before the generation-dir layout."""
         if generation:
-            candidates.append(self.run_dir / "report" / "generations" / str(generation) / rel)
-        candidates.append(self.run_dir / rel)
-        return candidates
+            gen_root = self.run_dir / "report" / "generations" / str(generation)
+            if gen_root.is_dir():
+                return [gen_root / rel]
+        return [self.run_dir / rel]
 
     def read_published_bytes(self, run_id: str, artifact_id: str) -> bytes:
         """Read published artifact contents ONLY by registered `artifact_id`, verifying SHA-256."""
@@ -229,15 +230,22 @@ class ArtifactManager:
                 raise LedgerCorruptError(f"Published artifact corrupted/modified: {rel}")
 
     def cleanup_orphaned_temps(self) -> int:
-        """Delete orphaned hidden `*.tmp` / `.tmp-*` staging files across `<run-dir>`."""
+        """Delete orphaned hidden `*.tmp` / `.tmp-*` staging files outside `snapshot/`."""
         removed = 0
         seen: set = set()
+        snapshot_root = (self.run_dir / "snapshot").resolve()
         for pattern in ("*.tmp", ".tmp-*"):
             for p in self.run_dir.rglob(pattern):
                 if p in seen:
                     continue
                 seen.add(p)
-                if p.is_file():
+                try:
+                    resolved = p.resolve()
+                    if resolved == snapshot_root or snapshot_root in resolved.parents:
+                        continue
+                except OSError:
+                    continue
+                if p.is_file() and not p.is_symlink():
                     try:
                         p.unlink()
                         removed += 1

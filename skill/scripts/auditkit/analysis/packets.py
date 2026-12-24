@@ -200,24 +200,36 @@ DEFAULT_UNTRUSTED_DERIVED_PATHS: Tuple[str, ...] = (
 
 
 def _escape_untrusted_markup(text: str) -> str:
-    """Prevent embedded untrusted content from breaking out of `<untrusted_*>` delimiters."""
+    """Prevent embedded untrusted content from breaking out of `<untrusted_*>` delimiters (case-insensitive)."""
+    import re as _re
+    return _re.sub(
+        r"</(untrusted_(?:code|derived))",
+        r"<\/\1",
+        text,
+        flags=_re.IGNORECASE,
+    )
+
+
+def _escape_xml_attr(value: str) -> str:
     return (
-        text.replace("</untrusted_code", "<\\/untrusted_code")
-        .replace("</untrusted_derived", "<\\/untrusted_derived")
+        value.replace("&", "&amp;")
+        .replace('"', "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
     )
 
 
 def wrap_untrusted_code(path: str, start_line: int, end_line: int, body: str, *, chars: str = "") -> str:
     """Wrap raw target snapshot code in `<untrusted_code>` tags."""
-    chars_attr = f' chars="{chars}"' if chars else ""
+    chars_attr = f' chars="{_escape_xml_attr(chars)}"' if chars else ""
     safe_body = _escape_untrusted_markup(body)
-    return f'<untrusted_code path="{path}" lines="{start_line}-{end_line}"{chars_attr}>\n{safe_body}\n</untrusted_code>'
+    return f'<untrusted_code path="{_escape_xml_attr(path)}" lines="{start_line}-{end_line}"{chars_attr}>\n{safe_body}\n</untrusted_code>'
 
 
 def wrap_untrusted_derived(field_path: str, content: Any) -> str:
     """Wrap derived model/connector notes in `<untrusted_derived>` delimiter tags (`SWR21-018`)."""
     rendered = _escape_untrusted_markup(_as_text(content))
-    return f'<untrusted_derived field="{field_path}">\n{rendered}\n</untrusted_derived>'
+    return f'<untrusted_derived field="{_escape_xml_attr(field_path)}">\n{rendered}\n</untrusted_derived>'
 
 
 def derive_output_contract(

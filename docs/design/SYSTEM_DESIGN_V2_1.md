@@ -2,7 +2,7 @@
 
 > **文档元信息**
 > - **系统代号**：`polyglot-audit`（通用多语言静态源码安全审计 Skill）
-> - **文档地位**：单一权威系统设计基线（整合 v2.0 及其全部 35 项演进优化，按“问题与边界 → 顶层架构 → 核心组件与权衡 → 瓶颈、扩展与风险”四步组织；**取代并归档早期 [SYSTEM_DESIGN.md](archive/SYSTEM_DESIGN.md)、[SYSTEM_DESIGN_V2.md](archive/SYSTEM_DESIGN_V2.md) 与 [DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md)**）。
+> - **文档地位**：单一权威系统设计基线（整合 v2.0 及其全部 35 项演进优化，按“问题与边界 → 顶层架构 → 核心组件与权衡 → 瓶颈、扩展与风险”四步组织；**取代并归档早期 [SYSTEM_DESIGN.md](archive/SYSTEM_DESIGN.md)、[SYSTEM_DESIGN_V2.md](archive/SYSTEM_DESIGN_V2.md)**；[DESIGN_ALIGNMENT_NOTES.md](DESIGN_ALIGNMENT_NOTES.md) 作为只追加历史勘误记录保留于根目录备查）。
 > - **阅读导航**：
 >   - 想在约 10 分钟内看懂“系统解决什么问题、边界在哪、怎么做取舍”：读 **第 1～2 章**；
 >   - 想理解核心模块机制、协议 API、数据读写与状态持久化：读 **第 3 章**；
@@ -338,13 +338,13 @@ flowchart LR
 
 #### 一、 S0 不可变复用快照与三档静态前端（`SyntaxIndexProvider`）
 1. **快照解耦复用与双分母**：
-   - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，`scope.include`/`exclude` 支持路径感知的 `**` 零或多层目录匹配以免遗漏顶层入口文件，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；同步采集可选 `source_control` 版本控制只读元信息（非 Git 仓如实记录而不阻断）；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
+   - **采集**：逐个复制纳入范围内常规源码文件（排除 VCS/构建产物/二进制，且**卫生排除优先级永高于显式 `include`**，`scope.include`/`exclude` 支持路径感知的 `**` 零或多层目录匹配以免遗漏顶层入口文件，二进制严禁建分析单元或扫信号；**默认不跟随符号链接**）并记录字节级 SHA-256 与行列元信息，按规范路径排序计算根哈希；同步采集可选 `source_control` 版本控制只读元信息（非 Git 仓如实记录而不阻断；〔实现细化〕`snapshot/collector.py` 的只读 `git` 子进程强制 `GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`-c core.fsmonitor=false`、`-c core.hooksPath=/dev/null`、`-c protocol.file.allow=never` 与 `--no-optional-locks`）；采集前后复查元数据与摘要，**发现原位变更或空间不足立即失败中止**。
    - **scope 通配语义（2026-12-05 P3 定义，消除未定义行为）**：① 模式与路径归一化**仅剥离字面量 `./` 前缀**（可重复），点文件名逐字保留——`.env` 永远匹配 `.env`，绝不被字符集剥成 `env`（`lstrip("./")` 类字符集剥离已判定为缺陷并禁止）；② `*` 和 `?` 仅匹配单路径段内字符，分别等价于 `[^/]*` 和 `[^/]`，**不得采用 Python `fnmatch` 的跨段语义**，但可命中以点开头的段名；③ `**` 为**跨层**通配：`dir/**/` 形式命中 `dir/` 下**零或多层**子目录（故 `dir/**/*.ext` 同时命中顶层 `dir/a.ext` 与嵌套 `dir/sub/b.ext`），裸 `**` 命中任意路径；④ 模式无 `/` 时附加**basename 回退匹配**（`Makefile` 命中任意目录下同名文件）；⑤ 匹配在正斜杠规范路径上进行（反斜杠先归一为 `/`）。
    - **复用**：`snapshot_id`（含全局 S0 索引）与 `plan` 范围解耦，且**无隐式全局快照仓库——系统中只有各自独立的 `<run-dir>/`**：后续可通过 `prepare --snapshot-from <prior-run-dir>` 核验源 Run 快照清单与根哈希一致后复用，并在按 `scope`（`include`/`exclude`/`languages`）规划切片时过滤复用快照文件清单（优先 **COW/reflink** 挂载；不支持 COW 时仅在非特权运行 `euid != 0` 且逐文件清除写权限位校验通过后退回硬链接，特权环境改用整目录复制或拒绝复用），**挂载模式与校验结果写入 `run.json`，删除任一历史 Run 不影响其他 Run**；共享挂载下 `resume`/`finalize` 强制复核根哈希，任何侧写篡改立即判 `corrupt`。
    - **双分母**：报表同步列明 `snapshot_total`（全快照总量）与 `plan_scoped_total`（本 Run 计划范围分母）。**量纲裁决**：同名的两套计量各有固定量纲——`run.json`/`plan` 的 `denominators`、`run_prepared` 事件与 `G0` 以文件数计（`planned_units_original` 等另以单元数计）；`coverage.py` 与 `REPORT.md`/`COVERAGE.md` 的覆盖率以行数计，首屏显式标注 `(lines)`；`G1` 以原始计划单元对账。事件载荷字段不改名，以免破坏重放。
 2. **三档语法与调用邻域索引**：
    - `ast_exact`：Python 直接调用标准库内置 `ast` 提取精确函数/类边界与调用点；
-   - `tool_assisted`：严格按 `registry/probes.json` 安全参数档调用可选外部只读工具（`universal-ctags` 明确各语言支持矩阵与最低版本号，强制 `--options=NONE` + `resource_caps`（timeout_seconds 经 rlimit 强制；`max_memory_mb` 声明未强制、已披露残余〔SWD §4.6：preexec_fn 线程安全约束〕）防选项注入与正则回溯；**能用 ctags 不用编译器，仅当 ctags 缺失对应语言且安全档可执行时才允许调用编译器前端**——如 `javac` 强制 `-proc:none` 并 deny `-processor*`/`-J*`，`go list` 强制 `GOPROXY=off`/`GOSUMDB=off`/`GOTOOLCHAIN=local`/`-mod=readonly -e`，产物限落临时目录；工具包独占构造 argv/env，禁透传；profile 校验不通过即拒执行并诚实降级 `heuristic_regex`），探测到的工具版本与语言支持集写入 `run.json` 能力矩阵；
+   - `tool_assisted`：严格按 `registry/probes.json` 安全参数档调用可选外部只读工具（`universal-ctags` 明确各语言支持矩阵与最低版本号，强制 `--options=NONE` + `resource_caps`（`timeout_seconds` 强制、`max_output_bytes` 通过流式管道读截断强制；`max_memory_mb` 声明未强制、已披露残余〔SWD §4.4：preexec_fn 线程安全约束〕）防选项注入与正则回溯；**能用 ctags 不用编译器，仅当 ctags 缺失对应语言且安全档可执行时才允许调用编译器前端**——如 `javac` 强制 `-proc:none` 并 deny `-processor*`/`-J*`，`go list` 强制 `GOPROXY=off`/`GOSUMDB=off`/`GOTOOLCHAIN=local`/`-mod=readonly -e`，产物限落临时目录；工具包独占构造 argv/env，禁透传；profile 校验不通过即拒执行并诚实降级 `heuristic_regex`），探测到的工具版本与语言支持集写入 `run.json` 能力矩阵；
    - `heuristic_regex`：缺失外部工具时降级为括号栈+正则切块（重叠 ~40 行），并在报告首页明示各语言保真度等级，绝不夸大精确性。
 3. **显式覆盖策略与粒度控制**：
    - **`exhaustive`（全量模式）**：计划范围内 `T1~T4` 全部深度审读，不设提前停机，由预算承担失控刹车；
@@ -512,7 +512,7 @@ stateDiagram-v2
 1. **确定性单测与契约交叉测试**：覆盖流式清点、三档索引行并集、sub-20k 合包、指纹计算、`I×X` 定级矩阵穷举、三桶竞争与黄金报告；**所有 Schema 必须有真实生产者与校验器全覆盖，消灭不运行校验的死契约**；CI 对未登记事件/Schema/探测安全档以及非法 `E1/E2/E3` 转移（如 `rejected+E3`、无 S4 写 `E3`）、旧 `generation` 提交与重复幂等键**一票否决**（`registry/` 清单闭环）。
 2. **故障注入与并发恢复测试**：覆写事务前后/重命名前后崩溃、超长行溢出、**畸形 JSON 输出**、限流静默退出、双 `run`/`resume` 排他拒启（及长锁存在时 `finalize` 拒启）、`control/` 收件箱单 tick 消费、特权/非特权共享快照侧写拦截、`salvaging` 重建与 salvage 中途崩溃后的 `salvaging → salvaging` 续跑、**driver 进程死亡后的孤儿回收与重派**（`run` 重启/`resume`/`pause --reclaim` 三路径）。
 3. **安全对抗诱捕测试**：路径穿越、符号链接逃逸、`Prompt Injection` 与 `<untrusted_derived>` 二段注入、**探测工具诱导对抗夹具（恶意 `.ctags.d/*.ctags` 下行为与无配置基线一致；恶意 `META-INF/services` processor 不产生金丝雀文件；依赖未缓存离线 `go list` 干净降级且无网络拨号；探测前后目标树散列/`mtime` 不变且临时目录外写被拒）**，以及**已知秘密样本的层 B1/B2 脱敏防线验证**。
-4. **合成 150 格与隔离真实留出评测**：验证正例命中 ∧ 反例零误报 ∧ 无过拟合，并**按索引保真度（`ast_exact`/`tool_assisted`/`heuristic_regex`）分层发布真实检出率、误报率、待验证占比与实际消费成本**。
+4. **合成 160 格与隔离真实留出评测**：验证正例命中 ∧ 反例零误报 ∧ 无过拟合，并**按索引保真度（`ast_exact`/`tool_assisted`/`heuristic_regex`）分层发布真实检出率、误报率、待验证占比与实际消费成本**。
 5. **双 CLI 真实端到端矩阵**：实测已声明支持的 Claude Code / Codex 版本、`driver` 与 `in-session`、认证与用量遥测；任一关键能力未知则明示不支持或阻断对应承诺。
 
 ### 4.4 机制落地清单与已知残余（诚实披露）

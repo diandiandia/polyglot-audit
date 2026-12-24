@@ -55,6 +55,21 @@ class Doctor:
 
         # 1. Python & SQLite Core (sqlite_version injected by app or probed out-of-process)
         py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        py_min_ok = sys.version_info >= (3, 10)
+        py_min_feat = (
+            make_feature(
+                FeatureState.ENFORCED,
+                method="sys.version_info >= (3, 10)",
+                evidence=f"Python {py_ver} satisfies minimum 3.10",
+            )
+            if py_min_ok
+            else make_feature(
+                FeatureState.MITIGATED,
+                method="sys.version_info >= (3, 10)",
+                evidence=f"Python {py_ver}",
+                reason=f"Python {py_ver} is below declared v2.1 minimum 3.10",
+            )
+        )
         if sqlite_version:
             sqlite_feat = make_feature(
                 FeatureState.ENFORCED,
@@ -65,6 +80,7 @@ class Doctor:
             sqlite_feat = probe_sqlite_runtime()
 
         core_features = {
+            "python_min_version": py_min_feat,
             "sqlite_wal": sqlite_feat,
             "stdlib_offline": probe_stdlib_modules(),
             "filesystem_isolation": make_feature(

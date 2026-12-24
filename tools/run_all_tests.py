@@ -64,7 +64,7 @@ CATEGORY_SUITES = {
         ("Snapshot & Paths", "tests/snapshot", "test_*.py", None, False),
         ("Ledger, Tasks, & Budget", "tests/ledger", "test_*.py", None, False),
         ("Analysis, Verifier, & Rating", "tests/analysis", "test_*.py", None, False),
-        ("Knowledge Catalog & 150 Cards", "tests/knowledge", "test_*.py", None, False),
+        ("Knowledge Catalog & 160 Cards", "tests/knowledge", "test_*.py", None, False),
         ("Reporting & Coverage", "tests/reporting", "test_*.py", None, False),
         ("Security & Adversarial", "tests/security", "test_*.py", None, False),
         ("Holdout Wiring (synthetic corpus)", "tests/holdout", "test_*.py", None, False),

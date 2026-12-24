@@ -35,7 +35,7 @@ Design constraints (SDR21-039..043 / SWR21-025, ex DSR-051 / SR-029 / design pri
 - Every emitted JSON carries ``generated_at`` and the environment/hardware
   block.
 - Nothing is fabricated: items that cannot be automated (LLM online
-  evaluation, expert review of the 150 knowledge cards, provider-side token
+  evaluation, expert review of the 160 knowledge cards, provider-side token
   cost bounds, aggressive-level isolation counterexamples, expert review of
   export-field sensitivity) stay unknown and are listed under
   ``manual_pending`` in the release summary. A blocked release is the
@@ -498,7 +498,7 @@ def build_capability_matrix_evidence(
 def build_holdout_evidence(report: Dict[str, Any], env: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize the holdout tool report into GATE-04 evidence.
 
-    The gate04 requirement includes per-language expert review of the 150
+    The gate04 requirement includes per-language expert review of the 160
     cards, an independent (maintainer-authored) holdout corpus, and real
     LLM-side measurement. Only the signal-level wiring measurement is
     automated, so the gate evidence stays ``unknown`` overall — the measured
@@ -517,7 +517,7 @@ def build_holdout_evidence(report: Dict[str, Any], env: Dict[str, Any]) -> Dict[
             "已自动化：信号级留出语料接线评测（分母={denominator}, 检出 tp={tp}, "
             "漏报 fn={fn}, 误报 fp={fp}, 未决 pending={pending}, unknown 类别={unknown}/{cards}）。"
             "未自动化（保持 unknown）：LLM 在线评测（llm_results={llm}）、独立留出集、"
-            "150 类逐语言专家评审。".format(
+            "160 类逐语言专家评审。".format(
                 denominator=totals.get("denominator", "unknown"),
                 tp=totals.get("true_positive", "unknown"),
                 fn=totals.get("false_negative", "unknown"),
@@ -537,7 +537,7 @@ def build_holdout_evidence(report: Dict[str, Any], env: Dict[str, Any]) -> Dict[
         "not_automated": [
             "LLM 在线评测（不伪造在线模型结论；llm_results 保持 unknown）",
             "独立维护者编写的留出集（当前语料为开发期合成数据）",
-            "150 类知识卡逐语言公开依据/适用性/正反例专家评审",
+            "160 类知识卡逐语言公开依据/适用性/正反例专家评审",
         ],
     }
 
@@ -1219,7 +1219,7 @@ def collect_evidence(
         gate03_manual,
         {
             "gate": "GATE-04",
-            "item": "LLM 在线评测、独立维护者留出集、150 类逐语言专家评审",
+            "item": "LLM 在线评测、独立维护者留出集、160 类逐语言专家评审",
             "status": "unknown",
         },
         {

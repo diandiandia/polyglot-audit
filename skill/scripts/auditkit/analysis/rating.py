@@ -25,6 +25,7 @@ from auditkit.contracts.semantic_validator import (
     SEVERITY_ORDER,
     calculate_severity,
     calculate_urgency,
+    calculate_validation_priority,
 )
 
 
@@ -136,6 +137,11 @@ class RatingEngine:
             adjustment=eff_adj,
         )
         updated = copy.deepcopy(finding)
+        verdict = str(updated.get("verdict") or "")
+        if verdict in ("needs_validation", "unverified"):
+            computed.pop("calculated_urgency", None)
+            computed.pop("final_urgency", None)
+            computed["validation_priority"] = calculate_validation_priority(eff_impact, eff_expl)
         updated["rating"] = computed
         return updated
 

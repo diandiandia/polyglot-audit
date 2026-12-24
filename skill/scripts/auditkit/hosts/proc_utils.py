@@ -25,6 +25,9 @@ def kill_process_group(proc: subprocess.Popen) -> bool:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         else:
             proc.kill()
+    except ProcessLookupError:
+        # Process already exited before killpg; confirm via wait below.
+        pass
     except OSError:
         return False
     try:

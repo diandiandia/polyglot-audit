@@ -26,7 +26,8 @@
         "PHP",
         "Ruby",
         "Swift",
-        "Shell"
+        "Shell",
+        "Objective-C"
       ],
       "argv_profile": [
         "--options=NONE",

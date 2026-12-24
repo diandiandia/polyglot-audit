@@ -197,6 +197,7 @@ from auditkit.ledger.db import (
     check_run_json_version_compatibility,
     check_version_compatibility,
     get_db_connection,
+    get_readonly_connection,
     init_database,
 )
 from auditkit.ledger.event_store import EventStore, utc_now_iso
@@ -683,7 +684,7 @@ class AuditService:
         return out
 
     @staticmethod
-    def _discard_interrupted_prepare(run_path: Path, marker_path: Path) -> None:
+    def _discard_interrupted_prepare(run_path: Path) -> None:
         """Recover a prepare corpse identified by the in-progress marker (RUN-LESSONS 4run L6).
 
         A marker means prepare never reached ``ready`` — nothing is published
@@ -737,25 +738,23 @@ class AuditService:
         self._run_config_validator.validate_or_raise(cfg)
 
         target_path, _skill_path, run_path = validate_three_roots(target_dir, str(self.skill_dir), run_dir)
-        marker_path = run_path / PREPARE_IN_PROGRESS_MARKER
-        if run_path.exists() and any(run_path.iterdir()):
-            if not marker_path.is_file():
-                raise LedgerCorruptError(f"Run directory already exists and is non-empty: {run_path}")
-            # RUN-LESSONS 4run L6: a crash mid-prepare used to leave a poisoned
-            # half-dossier that blocked every retry behind an opaque non-empty
-            # refusal. The marker (written before any heavy work, removed only
-            # after the run reaches `ready`) identifies that corpse honestly:
-            # nothing with a marker was ever published, so the directory is
-            # discarded and the retry starts fresh — except when run.json
-            # already reached `ready` (death in the publish→marker-delete
-            # window), where the operator decides, not the tool.
-            self._discard_interrupted_prepare(run_path, marker_path)
 
         cap = Capability("safety_check", "2.1")
         cap.verify_safety_policy(cfg.get("safety_acceptance", {}))
 
         if "framework_packs" in cfg:
             cfg["framework_packs"] = self._resolve_framework_packs(cfg, target_path)
+
+        marker_path = run_path / PREPARE_IN_PROGRESS_MARKER
+        if run_path.exists() and any(run_path.iterdir()):
+            if not marker_path.is_file():
+                raise LedgerCorruptError(f"Run directory already exists and is non-empty: {run_path}")
+            # RUN-LESSONS 4run L6: a crash mid-prepare used to leave a poisoned
+            # half-dossier that blocked every retry behind an opaque non-empty
+            # refusal. Only discard after safety/pack validation passes so an
+            # unapproved prepare call cannot wipe an interrupted corpse dir.
+            self._discard_interrupted_prepare(run_path)
+
         knowledge_catalog = self._knowledge_catalog(packs=list(cfg.get("framework_packs") or []))
 
         effective_snapshot_from = cfg.get("snapshot_from")
@@ -2763,10 +2762,11 @@ class AuditService:
                         f"Attempt '{attempt_id}' not found",
                         details={"attempt_id": attempt_id},
                     )
-                if str(row["att_status"]) == "submitted":
+                att_status = str(row["att_status"])
+                if att_status in ("submitted", "expired", "superseded"):
                     raise InvalidInputError(
-                        f"Attempt '{attempt_id}' already submitted; failures apply only to in-flight attempts",
-                        details={"attempt_id": attempt_id, "task_id": str(row["task_id"])},
+                        f"Attempt '{attempt_id}' is '{att_status}'; failures apply only to in-flight attempts",
+                        details={"attempt_id": attempt_id, "task_id": str(row["task_id"]), "status": att_status},
                     )
                 receipt: Dict[str, Any] = {
                     "schema_version": "2.1",
@@ -4758,10 +4758,16 @@ class AuditService:
         availability = usage.get("availability")
         value = usage.get("value")
         if not isinstance(value, int) or isinstance(value, bool):
-            numerics = [
-                v for v in usage.values() if isinstance(v, int) and not isinstance(v, bool)
-            ]
-            value = sum(numerics) if numerics else None
+            total_tok = usage.get("total_tokens")
+            if isinstance(total_tok, int) and not isinstance(total_tok, bool):
+                value = total_tok
+            else:
+                in_raw = usage.get("input_tokens") if usage.get("input_tokens") is not None else usage.get("prompt_tokens")
+                out_raw = usage.get("output_tokens") if usage.get("output_tokens") is not None else usage.get("completion_tokens")
+                tok_parts = [
+                    v for v in (in_raw, out_raw) if isinstance(v, int) and not isinstance(v, bool)
+                ]
+                value = sum(tok_parts) if tok_parts else None
         if availability == "unavailable" or value is None:
             record["availability"] = "unavailable"
             record["value"] = None
@@ -4813,7 +4819,7 @@ class AuditService:
 
         Requirements: SWR-018(只读探查) / DSR-066(support)
         """
-        conn = get_db_connection(Path(run_dir) / "events.db")
+        conn = get_readonly_connection(Path(run_dir) / "events.db")
         try:
             return conn.execute(sql, params).fetchone()[0]
         finally:
@@ -4871,12 +4877,9 @@ class AuditService:
             if not isinstance(raw, dict):
                 return raw, usage
             out = dict(raw)
-            if isinstance(out.get("usage"), dict) and not all(
-                k in out["usage"] for k in ("attempt_id", "dimension", "unit", "source")
-            ):
-                # Adapter already extracted `captured_usage`; prevent raw host CLI
-                # token dicts without ledger attribution from failing `worker_result.schema.json`.
-                out.pop("usage", None)
+            # SD §1.4 / §1.5: strip any worker-emitted `usage` block unconditionally;
+            # host-captured telemetry travels separately via the `usage` tuple slot.
+            out.pop("usage", None)
             # SDR21-013 red line: transport framing only. Server-side binding of
             # authoritative attribution fields (schema_version/task_id/attempt_id/kind)
             # is allowed -- they are claim context the server owns -- but analysis
@@ -5052,10 +5055,6 @@ class AuditService:
                 max_per_unit = int(cap_raw)
         except Exception:
             max_per_unit = None
-        existing_children = conn.execute(
-            "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'patch:%'",
-            (run_id,),
-        ).fetchone()["cnt"]
         existing_keys: set[str] = set()
         # Per-PARENT-UNIT quota accounting (B1): `max_continuation_per_unit`
         # caps one unit's patch tasks, so keys are bucketed by the parent uid
@@ -5652,7 +5651,6 @@ class AuditService:
         backoff_base = float(getattr(adapter, "backoff_base", 0.5))
         backoff_max = float(getattr(adapter, "backoff_max", 30.0))
         run_path = Path(run_dir)
-        inbox = ControlInbox(run_path)
 
         db_lock = threading.Lock()
         ctrl_lock = threading.Lock()
@@ -7914,7 +7912,9 @@ class AuditService:
                                 if p_doc.get("revision") != int(rev_now or 0):
                                     rev_consistent = False
                                 layer_b2_ok, b2_errs = SecretMasker().check_layer_b2_clean(
-                                    p_doc, forbidden_identifiers=list(self._target_identity_tokens(run_path))
+                                    p_doc,
+                                    forbidden_identifiers=list(self._target_identity_tokens(run_path)),
+                                    require_export_locked=True,
                                 )
                                 if layer_b2_ok:
                                     schema_v = SchemaValidator(load_schema("dossier_export", self.schemas_dir)).validate(p_doc)

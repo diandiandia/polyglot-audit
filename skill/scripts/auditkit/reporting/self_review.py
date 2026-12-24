@@ -679,7 +679,10 @@ class SelfReviewCollector:
             "coverage": {
                 "context_coverage_ratio": slos["context_coverage_ratio"].get("value"),
                 "cards_cited_distinct": (
-                    len(stats.get("cited_card_ids"))
+                    len({
+                        c for c in stats["cited_card_ids"]
+                        if isinstance(c, str) and c and not c.startswith("other:")
+                    })
                     if isinstance(stats.get("cited_card_ids"), list)
                     else None
                 ),

@@ -695,6 +695,20 @@ class CardAdmissionChecker:
                         raise KnowledgeInputError(
                             f"controlled import rejected: findings_summary['{fk}'] must be integer >= 0"
                         )
+            elif key == "coverage":
+                if not isinstance(value, dict):
+                    raise KnowledgeInputError("controlled import rejected: coverage must be object")
+                allowed_cov = {"context_coverage_ratio", "cards_cited_distinct"}
+                for ck, cv in value.items():
+                    if ck not in allowed_cov:
+                        raise KnowledgeInputError(
+                            f"controlled import rejected: non-whitelisted coverage key '{ck}'",
+                            details={"key": ck},
+                        )
+                    if cv is not None and (not isinstance(cv, (int, float)) or isinstance(cv, bool)):
+                        raise KnowledgeInputError(
+                            f"controlled import rejected: coverage['{ck}'] must be number|null"
+                        )
             elif key == "injection_alerts":
                 if not isinstance(value, list):
                     raise KnowledgeInputError("controlled import rejected: injection_alerts must be array")

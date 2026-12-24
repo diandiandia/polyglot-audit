@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 CARD_STATUS_ACTIVE = "active"
-OTHER_CATEGORY_PREFIX = "other:"
 
 BASE_LANGUAGE_MAP: Dict[str, List[str]] = {
     "typescript": ["javascript"],
@@ -65,7 +64,7 @@ def _resolve_base_languages(
 class KnowledgeCatalog:
     """Loads and serves language vulnerability cards, indices, signals, and optional extensions.
 
-    Requirements: SWR21-022(15语言+生命周期+可选扩展包+other:<tag>), SWR-002, SWR-003
+    Requirements: SWR21-022(16语言+生命周期+可选扩展包+other:<tag>), SWR-002, SWR-003
     """
 
     def __init__(

@@ -304,6 +304,8 @@ class CodexDriverAdapter:
         output_file: Optional[str] = None
 
         eff_schema = strip_x_keys(output_schema) if output_schema is not None else self.output_schema
+        if isinstance(eff_schema, dict):
+            eff_schema = {k: v for k, v in eff_schema.items() if k not in ("$schema", "$id", "$comment")}
         if eff_schema is not None:
             schema_file = os.path.join(workdir, "output_schema.json")
             with open(schema_file, "w", encoding="utf-8") as sf:
@@ -353,11 +355,14 @@ class CodexDriverAdapter:
 
             stdout_envelope = _extract_codex_stdout_envelope(stdout)
             raw_output = stdout
+            used_output_file = False
             if output_file and os.path.isfile(output_file):
                 try:
-                    msg_txt = open(output_file, "r", encoding="utf-8").read().strip()
+                    with open(output_file, "r", encoding="utf-8") as fh:
+                        msg_txt = fh.read().strip()
                     if msg_txt:
                         raw_output = msg_txt
+                        used_output_file = True
                 except OSError:
                     pass
 
@@ -373,7 +378,8 @@ class CodexDriverAdapter:
                 usage = build_usage_envelope(eff_envelope, attempt_id, source=type(self).__name__)
             elif stdout_envelope is not None:
                 usage = build_usage_envelope(stdout_envelope, attempt_id, source=type(self).__name__)
-            if usage is None:
+            elif not used_output_file:
+                # Never trust inner worker result file (`-o`) for usage telemetry.
                 usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage
 

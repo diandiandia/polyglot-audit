@@ -601,14 +601,27 @@ def _check_finding(finding: Any, ctx: Dict[str, Any], violations: List[Violation
                         )
                     )
             elif run_dir is not None:
-                if not (run_dir / art_path).is_file():
+                run_root = Path(run_dir).resolve()
+                art_candidate = (run_root / art_path).resolve()
+                try:
+                    art_candidate.relative_to(run_root)
+                except ValueError:
                     violations.append(
                         Violation(
                             path="finding.prove_record.artifact_path",
-                            message=f"E3 prove artifact '{art_path}' does not exist in {run_dir}",
-                            rule_id="e3_artifact_missing",
+                            message=f"E3 prove artifact '{art_path}' escapes run_dir {run_dir}",
+                            rule_id="e3_artifact_escape",
                         )
                     )
+                else:
+                    if not art_candidate.is_file():
+                        violations.append(
+                            Violation(
+                                path="finding.prove_record.artifact_path",
+                                message=f"E3 prove artifact '{art_path}' does not exist in {run_dir}",
+                                rule_id="e3_artifact_missing",
+                            )
+                        )
         if not prove_tasks:
             violations.append(
                 Violation(
