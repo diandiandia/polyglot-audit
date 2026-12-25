@@ -2580,7 +2580,9 @@ class AuditService:
         store = EventStore(conn)
 
         # Worker-reported overflow records -> analysis_gap_recorded
+        worker_overflow_seen = False
         for ov in worker_result.get("overflow", []) or []:
+            worker_overflow_seen = True
             if not isinstance(ov, dict):
                 self._record_gap(
                     store,
@@ -2749,15 +2751,202 @@ class AuditService:
                         )
                         break
 
-            self._ingest_candidate_records(
+            parser_overflow_count = self._ingest_candidate_records(
                 conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx
             )
+            # D2-B bounded overflow -> followup task (D3b residual stays non-blocking on cap/exhaustion).
+            if worker_overflow_seen or parser_overflow_count:
+                self._enqueue_overflow_followup(conn, run_id, claim, store, in_tx=in_tx)
         elif kind == "verify":
             spec = self._task_spec(conn, claim)
             if spec.get("second_opinion"):
                 self._adjudicate_second_opinion(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
             else:
                 self._store_verified_findings(conn, run_path, run_id, claim, worker_result, store, in_tx=in_tx)
+
+    def _enqueue_overflow_followup(
+        self,
+        conn: Any,
+        run_id: str,
+        claim: Dict[str, Any],
+        store: EventStore,
+        *,
+        in_tx: bool = False,
+    ) -> Optional[str]:
+        """Enqueue at most one bounded depth-1 followup for an overflowing Hunt task (`D2-B`)."""
+        trow = conn.execute(
+            "SELECT task_key, spec_json FROM tasks WHERE task_id = ?",
+            (claim["task_id"],),
+        ).fetchone()
+        if trow is None:
+            return None
+        parent_key = str(trow["task_key"] or "")
+        try:
+            parent_spec = json.loads(trow["spec_json"])
+        except (TypeError, ValueError):
+            return None
+        snap_row = conn.execute("SELECT snapshot_id FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        snap_id = str(snap_row["snapshot_id"]) if snap_row else ""
+        spec = pipeline_ops.build_overflow_followup_spec(
+            parent_spec,
+            parent_task_id=str(claim["task_id"]),
+            parent_task_key=parent_key,
+            snapshot_id=snap_id,
+        )
+        if spec is None:
+            return None
+        existing_cnt = int(
+            conn.execute(
+                "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'overflow-followup:%'",
+                (run_id,),
+            ).fetchone()["cnt"]
+        )
+        if existing_cnt >= pipeline_ops.MAX_OVERFLOW_FOLLOWUPS_PER_RUN:
+            self._record_gap(
+                store,
+                run_id,
+                "packet_overflow",
+                f"overflow followup cap {pipeline_ops.MAX_OVERFLOW_FOLLOWUPS_PER_RUN} reached for task {claim['task_id']}",
+                actor="service",
+                in_tx=in_tx,
+                task_id=claim["task_id"],
+                disposition="uncovered_tail",
+            )
+            return None
+        if BudgetLedger(conn).get_remaining(run_id, BUCKET_1_HUNT) <= 0:
+            self._record_gap(
+                store,
+                run_id,
+                "packet_overflow",
+                f"overflow followup skipped: bucket_1_hunt exhausted for task {claim['task_id']}",
+                actor="service",
+                in_tx=in_tx,
+                task_id=claim["task_id"],
+                disposition="uncovered_tail",
+            )
+            return None
+        f_task_id = TaskQueue(conn).enqueue(
+            run_id=run_id,
+            task_key=f"overflow-followup:{claim['task_id']}",
+            kind="hunt",
+            spec=self._validated_task_spec(spec),
+            priority=VERIFY_TASK_PRIORITY - 5,
+            in_tx=in_tx,
+        )
+        self._record_gap(
+            store,
+            run_id,
+            "overflow_followup_enqueued",
+            f"enqueued bounded overflow followup task {f_task_id} for {claim['task_id']}",
+            actor="service",
+            in_tx=in_tx,
+            task_id=claim["task_id"],
+            followup_task_id=f_task_id,
+            disposition="queued_followup",
+        )
+        return f_task_id
+
+    def _enqueue_sink_probe_followups(
+        self,
+        conn: Any,
+        run_path: Path,
+        run_id: str,
+        claim: Dict[str, Any],
+        pending_probes: List[Dict[str, Any]],
+        newly_marked_ids: List[str],
+        store: EventStore,
+        *,
+        in_tx: bool = False,
+    ) -> List[str]:
+        """Enqueue bounded depth-1 caller-neighborhood followups for unpaired `sink_probe` records (`D2-B`)."""
+        if not newly_marked_ids or not pending_probes:
+            return []
+        marked_set = set(newly_marked_ids)
+        trow = conn.execute(
+            "SELECT task_key, spec_json FROM tasks WHERE task_id = ?",
+            (claim["task_id"],),
+        ).fetchone()
+        if trow is None:
+            return []
+        parent_key = str(trow["task_key"] or "")
+        try:
+            parent_spec = json.loads(trow["spec_json"])
+        except (TypeError, ValueError):
+            return []
+        snap_row = conn.execute("SELECT snapshot_id FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        snap_id = str(snap_row["snapshot_id"]) if snap_row else ""
+        existing_cnt = int(
+            conn.execute(
+                "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'sink-probe:%'",
+                (run_id,),
+            ).fetchone()["cnt"]
+        )
+        enqueued: List[str] = []
+        queue = TaskQueue(conn)
+        ledger = BudgetLedger(conn)
+        for entry in pending_probes:
+            rec = entry.get("record") if isinstance(entry.get("record"), dict) else {}
+            pid = str(rec.get("probe_id") or "")
+            if not pid or pid not in marked_set:
+                continue
+            spec = pipeline_ops.build_sink_probe_followup_spec(
+                run_path,
+                rec,
+                parent_spec=parent_spec,
+                parent_task_id=str(claim["task_id"]),
+                parent_task_key=parent_key,
+                snapshot_id=snap_id,
+            )
+            if spec is None:
+                continue
+            if existing_cnt + len(enqueued) >= pipeline_ops.MAX_SINK_PROBE_FOLLOWUPS_PER_RUN:
+                self._record_gap(
+                    store,
+                    run_id,
+                    "sink_probe_followup_skipped",
+                    f"sink_probe followup cap {pipeline_ops.MAX_SINK_PROBE_FOLLOWUPS_PER_RUN} reached for {pid}",
+                    actor="service",
+                    in_tx=in_tx,
+                    task_id=claim["task_id"],
+                    record_id=pid,
+                    disposition="uncovered_tail",
+                )
+                break
+            if ledger.get_remaining(run_id, BUCKET_1_HUNT) <= 0:
+                self._record_gap(
+                    store,
+                    run_id,
+                    "sink_probe_followup_skipped",
+                    f"sink_probe followup skipped: bucket_1_hunt exhausted for {pid}",
+                    actor="service",
+                    in_tx=in_tx,
+                    task_id=claim["task_id"],
+                    record_id=pid,
+                    disposition="uncovered_tail",
+                )
+                break
+            f_task_id = queue.enqueue(
+                run_id=run_id,
+                task_key=f"sink-probe:{pid}",
+                kind="hunt",
+                spec=self._validated_task_spec(spec),
+                priority=VERIFY_TASK_PRIORITY - 4,
+                in_tx=in_tx,
+            )
+            self._record_gap(
+                store,
+                run_id,
+                "sink_probe_followup_enqueued",
+                f"enqueued bounded sink_probe followup task {f_task_id} for {pid}",
+                actor="service",
+                in_tx=in_tx,
+                task_id=claim["task_id"],
+                followup_task_id=f_task_id,
+                record_id=pid,
+                disposition="queued_followup",
+            )
+            enqueued.append(f_task_id)
+        return enqueued
 
     def _ingest_candidate_records(
         self,
@@ -2769,7 +2958,7 @@ class AuditService:
         store: EventStore,
         *,
         in_tx: bool = False,
-    ) -> None:
+    ) -> int:
         """Extract candidates & half-chains from a submission, deduplicate, and enqueue Verify/Connect."""
         candidates, frontiers, probes, parser_overflows = HuntResultParser().parse_worker_payload(
             worker_result, claim["task_id"]
@@ -2829,11 +3018,21 @@ class AuditService:
             )
         else:
             result = {"connections": []}
-        self._record_unpaired_half_chains(
+        newly_marked = self._record_unpaired_half_chains(
             run_id, pending, result, store,
             in_tx=in_tx,
             exclude_ids=set(result.get("placed_half_chain_ids") or []),
         )
+        # D2-B: bounded caller-neighborhood followup for newly unpaired sink_probe half-chains.
+        if probes and newly_marked:
+            self._enqueue_sink_probe_followups(
+                conn, run_path, run_id, claim,
+                pending.get("probes") or [],
+                newly_marked,
+                store,
+                in_tx=in_tx,
+            )
+        return len(parser_overflows)
 
     @staticmethod
     def _match_connect_attachments(

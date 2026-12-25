@@ -18,6 +18,11 @@ CONNECTOR_EVALUATION_CAP = 200
 CONNECTOR_EVALUATION_SCALE_CAP = 20000
 VARIANT_SEARCH_MAX_VARIANTS = 5
 VARIANT_SEARCH_MAX_FILES = 20
+# D2-B bounded auto-followup caps (D3b residual disclosure remains intact on cap/exhaustion).
+MAX_OVERFLOW_FOLLOWUPS_PER_RUN = 16
+MAX_SINK_PROBE_FOLLOWUPS_PER_RUN = 16
+MAX_SINK_PROBE_CALLER_FILES = 4
+FOLLOWUP_TASK_KEY_PREFIXES = ("overflow-followup:", "sink-probe:", "patch:")
 
 SECOND_OPINION_STRATEGY_CONTRACTS = {
     "heterogeneous": (
@@ -234,3 +239,142 @@ def second_opinion_strategy(run_path: Optional[Path]) -> str:
             cfg = {}
     mode = cfg.get("second_opinion_mode") if isinstance(cfg, dict) else None
     return mode if mode in SECOND_OPINION_STRATEGY_CONTRACTS else "heterogeneous"
+
+
+def _load_manifest_line_counts(run_path: Path) -> Dict[str, int]:
+    try:
+        mf = json.loads((Path(run_path) / "snapshot" / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: Dict[str, int] = {}
+    for entry in mf.get("files") or []:
+        if isinstance(entry, dict) and entry.get("path"):
+            out[str(entry["path"])] = max(1, int(entry.get("line_count") or 1))
+    return out
+
+
+def _load_reverse_call_neighbors(run_path: Path, sink_path: str, *, limit: int) -> List[str]:
+    try:
+        cg = json.loads((Path(run_path) / "inventory" / "call_graph.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(cg, dict):
+        return []
+    edges = cg.get("edges") if isinstance(cg.get("edges"), dict) else {}
+    callers: List[str] = []
+    for src, dsts in sorted(edges.items()):
+        if src == sink_path:
+            continue
+        if isinstance(dsts, list) and sink_path in dsts:
+            callers.append(str(src))
+            if len(callers) >= limit:
+                break
+    return callers
+
+
+def build_overflow_followup_spec(
+    parent_spec: Dict[str, Any],
+    *,
+    parent_task_id: str,
+    parent_task_key: str,
+    snapshot_id: str,
+) -> Optional[Dict[str, Any]]:
+    """Build a bounded depth-1 followup Hunt spec for an overflowing Hunt task (`D2-B`).
+
+    Returns `None` when the task is already a followup/patch (prevents recursion)
+    or lacks concrete planned ranges.
+    """
+    if not isinstance(parent_spec, dict):
+        return None
+    if str(parent_task_key or "").startswith(FOLLOWUP_TASK_KEY_PREFIXES):
+        return None
+    if int(parent_spec.get("continuation_depth") or 0) >= 1:
+        return None
+    parent_unit = parent_spec.get("unit") if isinstance(parent_spec.get("unit"), dict) else {}
+    raw_ranges = [
+        r for r in (parent_unit.get("ranges") or [])
+        if isinstance(r, dict) and r.get("path")
+    ]
+    if not raw_ranges:
+        return None
+    safe_parent = re.sub(r"[^A-Za-z0-9._-]", "_", str(parent_task_id))[:36] or "task"
+    cont_unit: Dict[str, Any] = {
+        "unit_id": f"cont:ov-{safe_parent}",
+        "ranges": [
+            {
+                "path": str(r["path"]),
+                "line_start": max(1, int(r.get("line_start") or 1)),
+                "line_end": max(max(1, int(r.get("line_start") or 1)), int(r.get("line_end") or r.get("line_start") or 1)),
+            }
+            for r in raw_ranges
+        ],
+        "disposition": "deep_audit",
+        "tier": str(parent_unit.get("tier") or "T2"),
+        "surface_class": str(parent_unit.get("surface_class") or "internal"),
+    }
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "hunt_mode": "continuation",
+        "snapshot_id": str(parent_spec.get("snapshot_id") or snapshot_id or ""),
+        "parent_task_id": str(parent_task_id),
+        "continuation_depth": 1,
+        "unit": cont_unit,
+    }
+
+
+def build_sink_probe_followup_spec(
+    run_path: Path,
+    probe_record: Dict[str, Any],
+    *,
+    parent_spec: Dict[str, Any],
+    parent_task_id: str,
+    parent_task_key: str,
+    snapshot_id: str,
+    max_callers: int = MAX_SINK_PROBE_CALLER_FILES,
+) -> Optional[Dict[str, Any]]:
+    """Build a bounded depth-1 caller-neighborhood followup Hunt spec for an unpaired `sink_probe` (`D2-B`)."""
+    if not isinstance(probe_record, dict):
+        return None
+    if str(parent_task_key or "").startswith(FOLLOWUP_TASK_KEY_PREFIXES):
+        return None
+    if int(parent_spec.get("continuation_depth") or 0) >= 1:
+        return None
+    probe_id = str(probe_record.get("probe_id") or "").strip()
+    sink = probe_record.get("sink") if isinstance(probe_record.get("sink"), dict) else {}
+    sink_path = str(sink.get("path") or "").strip()
+    if not probe_id or not sink_path:
+        return None
+    line_counts = _load_manifest_line_counts(run_path)
+    if sink_path not in line_counts:
+        return None
+    sink_lc = line_counts[sink_path]
+    raw_line = sink.get("line")
+    if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1:
+        ls = max(1, raw_line - 60)
+        le = min(sink_lc, raw_line + 60)
+    else:
+        ls = 1
+        le = min(sink_lc, 200)
+    ranges: List[Dict[str, Any]] = [{"path": sink_path, "line_start": ls, "line_end": max(ls, le)}]
+    for caller in _load_reverse_call_neighbors(run_path, sink_path, limit=max_callers):
+        c_lc = line_counts.get(caller)
+        if c_lc:
+            ranges.append({"path": caller, "line_start": 1, "line_end": min(c_lc, 200)})
+    safe_pid = re.sub(r"[^A-Za-z0-9._-]", "_", probe_id)[:36] or "probe"
+    return {
+        "schema_version": "2.1",
+        "task_kind": "hunt",
+        "hunt_mode": "continuation",
+        "snapshot_id": str(parent_spec.get("snapshot_id") or snapshot_id or ""),
+        "parent_task_id": str(parent_task_id),
+        "continuation_depth": 1,
+        "cluster_probes": [probe_record],
+        "unit": {
+            "unit_id": f"cont:sp-{safe_pid}",
+            "ranges": ranges,
+            "disposition": "deep_audit",
+            "tier": "T1",
+            "surface_class": "remote",
+        },
+    }

@@ -354,8 +354,8 @@ class GateEngine:
         # queue drained and budgets settled). They are DISCLOSED
         # residuals: the pass message names every count, the finalize
         # receipt carries `complete_residual`, and the report first screen
-        # renders the same numbers. (D2-B overflow→followup tasks would
-        # give overflow a consumer and move it back to actionable.)
+        # renders the same numbers. (D2-B adds bounded depth-1 followups for
+        # overflow and unpaired sink_probe; caps/exhaustion remain D3b residual.)
         if unmet_context_units:
             checks.append(
                 GateCheck(

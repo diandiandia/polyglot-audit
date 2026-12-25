@@ -319,5 +319,208 @@ class TestFirstScreenHalfChainSplit(_FinalizeHelperMixin, unittest.TestCase):
         self.assertIn("sink_probe=2", report)
 
 
+class TestD2BBoundedFollowups(_FinalizeHelperMixin, unittest.TestCase):
+    """D2-B: bounded depth-1 followups for overflow and unpaired sink_probe (D3b residual kept)."""
+
+    def _drain_recon_and_get_hunt(self, run_id, run_dir):
+        claims = self.app.next(run_id, run_dir, batch_size=5)
+        recon = next(c for c in claims if c["kind"] == "recon")
+        self.app.submit(
+            run_id,
+            recon["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": recon["task_id"],
+                "attempt_id": recon["attempt_id"],
+                "kind": "recon",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [],
+                "overflow": [],
+            },
+            run_dir=run_dir,
+        )
+        hunts = [c for c in claims if c["kind"] == "hunt"]
+        if hunts:
+            return hunts[0]
+        claims = self.app.next(run_id, run_dir, batch_size=5)
+        return next(c for c in claims if c["kind"] == "hunt")
+
+    def _count_tasks(self, run_dir, prefix):
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            return int(
+                conn.execute(
+                    "SELECT count(*) AS cnt FROM tasks WHERE task_key LIKE ?",
+                    (f"{prefix}%",),
+                ).fetchone()["cnt"]
+            )
+        finally:
+            conn.close()
+
+    def test_overflow_followup_is_bounded_depth_1_and_keeps_f8(self):
+        run_id, run_dir = self._prepared_run()
+        hunt = self._drain_recon_and_get_hunt(run_id, run_dir)
+        self.app.submit(
+            run_id,
+            hunt["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": hunt["task_id"],
+                "attempt_id": hunt["attempt_id"],
+                "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [],
+                "overflow": [
+                    {
+                        "dimension": "candidate",
+                        "estimated_count": 3,
+                        "disposition": "queued_followup",
+                        "reason": "cap reached in worker",
+                    }
+                ],
+            },
+            run_dir=run_dir,
+        )
+        self.assertEqual(self._count_tasks(run_dir, "overflow-followup:"), 1)
+        # Worker self-reported disposition is still stripped on hunter_overflow (F8).
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            import json
+
+            rows = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type = 'analysis_gap_recorded'"
+            ).fetchall()
+            payloads = [json.loads(r["payload_json"]) for r in rows]
+        finally:
+            conn.close()
+        ho = [p for p in payloads if p.get("gap_kind") == "hunter_overflow"]
+        self.assertTrue(ho)
+        self.assertNotIn("disposition", ho[0])
+        enq = [p for p in payloads if p.get("gap_kind") == "overflow_followup_enqueued"]
+        self.assertEqual(len(enq), 1)
+        self.assertEqual(enq[0]["disposition"], "queued_followup")
+
+        # Claim the followup and submit another overflow: depth-1 cap forbids recursion.
+        claims = self.app.next(run_id, run_dir, batch_size=10)
+        f_claim = next(c for c in claims if c["task_id"] == enq[0]["followup_task_id"])
+        self.app.submit(
+            run_id,
+            f_claim["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": f_claim["task_id"],
+                "attempt_id": f_claim["attempt_id"],
+                "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [],
+                "overflow": [{"dimension": "candidate", "estimated_count": 1, "reason": "again"}],
+            },
+            run_dir=run_dir,
+        )
+        self.assertEqual(self._count_tasks(run_dir, "overflow-followup:"), 1)
+
+    def test_unpaired_sink_probe_enqueues_bounded_caller_followup(self):
+        import json
+        from tests.e2e.test_pipeline_closure import probe_record
+
+        run_id, run_dir = self._prepared_run()
+        mf = json.loads((run_dir / "snapshot" / "manifest.json").read_text(encoding="utf-8"))
+        sample_path = mf["files"][0]["path"]
+        hunt = self._drain_recon_and_get_hunt(run_id, run_dir)
+        self.app.submit(
+            run_id,
+            hunt["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": hunt["task_id"],
+                "attempt_id": hunt["attempt_id"],
+                "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [probe_record(hunt["task_id"], "probe-d2b-1", path=sample_path)],
+                "overflow": [],
+            },
+            run_dir=run_dir,
+        )
+        self.assertEqual(self._count_tasks(run_dir, "sink-probe:"), 1)
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            sp_tid = str(
+                conn.execute(
+                    "SELECT task_id FROM tasks WHERE task_key = 'sink-probe:probe-d2b-1'"
+                ).fetchone()["task_id"]
+            )
+        finally:
+            conn.close()
+        # Claim followup and emit another sink_probe: depth-1 cap forbids recursion.
+        claims = self.app.next(run_id, run_dir, batch_size=10)
+        sp_claim = next(c for c in claims if c["task_id"] == sp_tid)
+        self.app.submit(
+            run_id,
+            sp_claim["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": sp_claim["task_id"],
+                "attempt_id": sp_claim["attempt_id"],
+                "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [probe_record(sp_claim["task_id"], "probe-d2b-2", path=sample_path)],
+                "overflow": [],
+            },
+            run_dir=run_dir,
+        )
+        self.assertEqual(self._count_tasks(run_dir, "sink-probe:"), 1)
+
+    def test_overflow_followup_cap_discloses_uncovered_tail(self):
+        import json
+
+        run_id, run_dir = self._prepared_run()
+        hunt = self._drain_recon_and_get_hunt(run_id, run_dir)
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            for i in range(16):
+                conn.execute(
+                    "INSERT INTO tasks (task_id, run_id, task_key, kind, bucket_id, state, priority, generation, spec_digest, spec_json) "
+                    "VALUES (?, ?, ?, 'hunt', 'bucket_1_hunt', 'done', 10.0, 0, 'd', '{}')",
+                    (f"task-cap-{i}", run_id, f"overflow-followup:old-{i}"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        self.app.submit(
+            run_id,
+            hunt["attempt_id"],
+            {
+                "schema_version": "2.1",
+                "task_id": hunt["task_id"],
+                "attempt_id": hunt["attempt_id"],
+                "kind": "hunt",
+                "cards_cited": ["other:unit-test"],
+                "coverage": [],
+                "records": [],
+                "overflow": [{"dimension": "candidate", "estimated_count": 2, "reason": "cap test"}],
+            },
+            run_dir=run_dir,
+        )
+        self.assertEqual(self._count_tasks(run_dir, "overflow-followup:"), 16)
+        conn = get_db_connection(run_dir / "events.db")
+        try:
+            rows = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type = 'analysis_gap_recorded'"
+            ).fetchall()
+            payloads = [json.loads(r["payload_json"]) for r in rows]
+        finally:
+            conn.close()
+        capped = [
+            p for p in payloads
+            if p.get("gap_kind") == "packet_overflow" and p.get("disposition") == "uncovered_tail"
+        ]
+        self.assertTrue(capped)
+
+
 if __name__ == "__main__":
     unittest.main()
