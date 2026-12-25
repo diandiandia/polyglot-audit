@@ -141,6 +141,9 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
     "verify": (
         "For normal verify (kind=\"verify\"): each record IS a finding -- it must satisfy finding.schema.json "
         "EXACTLY (additionalProperties=false; that shape also satisfies the worker_result verify_decision branch). "
+        "Finding records NEVER take extra keys: a top-level `reason` on a record is REJECTED (explanations belong "
+        "in `issue` for confirmed/needs_validation or `counter_evidence.rationale` for rejected; the `reason` key "
+        "is ONLY valid inside overflow items). "
         "Required on every record: "
         "{schema_version: \"2.1\", finding_id: \"F-<short>\", candidate_refs: [\"<candidate_id>\"], "
         "fingerprint: {algo: \"sha256\", digest: \"<64-hex -- copy ALL fingerprint fields verbatim from the packet's `Precomputed Fingerprint (trusted)` section when present (the expected digest already matches those tuple values; NEVER use a file hash or hex encoding), else sha256(issue_id|normalized_sink_path|normalized_sink_symbol|source_kind)>\", issue_id: \"<CWE/issue id -- lives HERE inside fingerprint, never at top level>\", normalized_sink_path, normalized_sink_symbol, source_kind}, "
