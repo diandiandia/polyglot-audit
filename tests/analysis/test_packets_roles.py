@@ -16,6 +16,20 @@ CONTENTS = {"app.py": "import os\nos.system(cmd)\n"}
 
 class TestPacketRoles(unittest.TestCase):
 
+    def test_wide_budget_packet_loads_method_markdown(self):
+        """Regression: the `max_chars >= 24000` branch loads `skill/knowledge/method.md`
+        via pathlib. The module previously referenced `Path` without importing it, so
+        every production wide-budget packet render raised NameError while default-width
+        tests (16000 < 24000) silently skipped the branch. Build at production width
+        with the loader cache cleared to exercise the real read."""
+        from auditkit.analysis import packets as packets_mod
+
+        packets_mod._METHOD_MD_CACHE = None  # force the real loader path
+        packet, _digest, _overflow = PacketBuilder(88000).build_hunt_packet("snp-1", UNIT, CONTENTS)
+        self.assertIn("Role: hunt", packet["prompt_text"])
+        self.assertIn("Core Security Audit Methodology", packet["prompt_text"],
+                      "wide-budget packets must embed the loaded method.md, not the fallback summary")
+
     def test_hunt_role_declared_in_header(self):
         packet, digest, overflow = PacketBuilder().build_hunt_packet("snp-1", UNIT, CONTENTS)
         self.assertEqual(packet["role"], "hunt")

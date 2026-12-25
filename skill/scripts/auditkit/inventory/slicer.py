@@ -529,13 +529,10 @@ class UnitPlanner:
                 last_tok = int(last_ready.get("estimated_tokens", 0))
                 tail_tok = sum(int(u["estimated_tokens"]) for u in groups[0])
                 if tail_tok < MIN_BATCH_TOKENS and last_tok + tail_tok <= self.hard_cap_tokens:
-                    last_ranges = list(last_ready.get("ranges") or [])
                     merged_members = list(groups[0])
-                    last_ready["ranges"] = last_ranges + [
-                        r for u in merged_members for r in (u.get("ranges") or [])
-                    ]
-                    last_ready["estimated_tokens"] = last_tok + tail_tok
-                    last_ready["file_count"] = len({r.get("path") for r in last_ready["ranges"] if isinstance(r, dict)})
+                    # Rebuild through the shared merge so the graft stays schema-valid
+                    # (no ad-hoc keys) and member provenance joins `source_units`.
+                    ready[-1] = self._merge_unit_group([last_ready] + merged_members, batch_kind)
                     groups = []
             else:
                 self._rebalance_tail_group(groups)

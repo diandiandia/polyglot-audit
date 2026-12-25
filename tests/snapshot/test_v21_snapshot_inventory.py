@@ -295,6 +295,38 @@ class TestV21InventoryAndPlanning(unittest.TestCase):
         self.assertTrue(any(floor_note in rf for rf in tiny[0]["risk_factors"]))
         self.assertEqual(validate(tiny[0], load_schema("unit")), [])
 
+    def test_single_leftover_group_regraft_is_schema_valid_with_provenance(self):
+        """The single-leftover-group rebalance must not graft ad-hoc keys onto the
+        last ready pack (regression: an emitted `file_count` key was rejected by
+        unit.schema.json `additionalProperties:false`, failing whole prepares on
+        fragmented repos) and must not lose the grafted members' `source_units`."""
+        from auditkit.inventory.slicer import UnitPlanner
+
+        def _u(uid, tokens):
+            return {
+                "schema_version": "2.1", "unit_id": uid, "snapshot_id": "snp-regraft", "component": "c",
+                "language": "py", "ranges": [{"path": f"{uid}.py", "line_start": 1, "line_end": 10}],
+                "risk_factors": ["Tier: T2"], "tier": "T2", "disposition": "deep_audit",
+                "fidelity": "heuristic_regex", "estimated_tokens": tokens, "surface_class": "unknown",
+                "batch_kind": "standard", "source_units": [uid], "overlap_lines": 0, "symbol_outline": [],
+                "priority_score": 1.0,
+            }
+
+        planner = UnitPlanner("snp-regraft", "exhaustive")  # unknown window -> 35k hard cap
+        # "big" passes straight into `ready`; same-language small units merge to an
+        # 11k group (< 20k) in `leftover`; 22k + 11k <= 35k triggers the regraft branch.
+        packs = planner._sweep_under_threshold(
+            [_u("big", 22_000), _u("x", 6_000), _u("y", 5_000)], batch_kind="sub20k_merged"
+        )
+        self.assertEqual(len(packs), 1)
+        merged = packs[0]
+        unit_schema = load_schema("unit")
+        self.assertEqual(validate(merged, unit_schema), [], "regrafted pack must stay schema-valid")
+        self.assertEqual(merged["estimated_tokens"], 33_000)
+        self.assertEqual(sorted(merged["source_units"]), ["big", "x", "y"], "grafted members must join provenance")
+        merged_paths = {r["path"] for r in merged["ranges"]}
+        self.assertEqual(merged_paths, {"big.py", "x.py", "y.py"})
+
     def test_known_window_caps_units_and_small_window_fails_closed(self):
         from auditkit.contracts.errors import InvalidInputError
 
