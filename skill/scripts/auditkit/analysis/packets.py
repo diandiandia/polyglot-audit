@@ -143,7 +143,7 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         "EXACTLY (additionalProperties=false; that shape also satisfies the worker_result verify_decision branch). "
         "Required on every record: "
         "{schema_version: \"2.1\", finding_id: \"F-<short>\", candidate_refs: [\"<candidate_id>\"], "
-        "fingerprint: {algo: \"sha256\", digest: \"<64-hex -- copy the candidate's precomputed_fingerprint.digest verbatim, else sha256(issue_id|normalized_sink_path|normalized_sink_symbol|source_kind)>\", issue_id: \"<CWE/issue id -- lives HERE inside fingerprint, never at top level>\", normalized_sink_path, normalized_sink_symbol, source_kind}, "
+        "fingerprint: {algo: \"sha256\", digest: \"<64-hex -- copy ALL fingerprint fields verbatim from the packet's `Precomputed Fingerprint (trusted)` section when present (the expected digest already matches those tuple values; NEVER use a file hash or hex encoding), else sha256(issue_id|normalized_sink_path|normalized_sink_symbol|source_kind)>\", issue_id: \"<CWE/issue id -- lives HERE inside fingerprint, never at top level>\", normalized_sink_path, normalized_sink_symbol, source_kind}, "
         f"verdict: \"{'|'.join(_SCHEMA_DERIVED['verdicts'])}\", "
         "evidence_level: \"E2 for confirmed (E3 is RESERVED to S4 prove records -- a verify task MUST NOT claim E3); E1 for needs_validation/unverified; E1|E2 for rejected\", "
         "provenance: {hunt_tasks: [\"<originating hunt task_id>\"], verify_tasks: [\"<task_id>\"], verify_attempt_id: \"<attempt_id>\"} (hunt_tasks is REQUIRED by the provenance schema) "
@@ -857,6 +857,29 @@ class PacketBuilder:
         cand = ctx.get("candidate") or (ctx.get("input") or {}).get("candidate") or {}
         finding_in = ctx.get("finding") or (ctx.get("input") or {}).get("finding") or {}
         derived = dict(ctx.get("derived_context") or {})
+        # The service-computed fingerprint is trusted ground truth and must reach
+        # the worker UNCONDITIONALLY. The `<untrusted_derived>` segment has a small
+        # shared char budget and renders keys in sorted order, so a verbose
+        # candidate/finding block can silently drop `verify_precomputed_metadata`
+        # (only an omitted_counts entry remains) — the worker was then left to
+        # hand-compute sha256, and hallucinated digests (file hashes, zeros, hex
+        # encodings) were rejected by the anti-forgery gate. Promote it to its own
+        # trusted section outside the derived budget instead.
+        fp_meta = derived.pop("verify_precomputed_metadata", None)
+        if not (isinstance(fp_meta, dict) and (fp_meta.get("fingerprint") or {}).get("digest")) \
+                and isinstance(finding_in, dict) and isinstance(finding_in.get("fingerprint"), dict) \
+                and finding_in["fingerprint"].get("digest"):
+            fp_meta = {"fingerprint": finding_in["fingerprint"]}
+        trusted_fp_directive = ""
+        if isinstance(fp_meta, dict) and (fp_meta.get("fingerprint") or {}).get("digest"):
+            trusted_fp_directive = (
+                "## Precomputed Fingerprint (trusted, service-computed — copy verbatim)\n"
+                "Your finding record's fingerprint object MUST copy ALL of the following fields\n"
+                "exactly as printed (algo/digest/issue_id/normalized_sink_path/normalized_sink_symbol/\n"
+                "source_kind). The expected digest already matches exactly these tuple values.\n"
+                "Do NOT recompute the digest, do NOT substitute a file hash, do NOT hex-encode the tuple.\n"
+                f"fingerprint = {json.dumps(fp_meta['fingerprint'], ensure_ascii=False, sort_keys=True)}\n"
+            )
         if isinstance(cand, dict) and cand:
             if cand.get("impact_claim"):
                 derived.setdefault("input.candidate.impact_claim", cand["impact_claim"])
@@ -897,6 +920,11 @@ class PacketBuilder:
             derived_context=derived,
             manifest_files=ctx.get("manifest_files"),
         )
+        if trusted_fp_directive:
+            # Prepend the trusted fingerprint (never budget-dropped); re-hash so
+            # packet_digest keeps matching the emitted prompt_text.
+            pkt["prompt_text"] = trusted_fp_directive + "\n" + (pkt.get("prompt_text") or "")
+            pkt["packet_digest"] = hashlib.sha256(pkt["prompt_text"].encode("utf-8")).hexdigest()
         if ctx.get("second_opinion") and trusted_so_directive:
             strategy = str(ctx.get("second_opinion_strategy") or "heterogeneous")
             pkt["second_opinion_strategy"] = strategy

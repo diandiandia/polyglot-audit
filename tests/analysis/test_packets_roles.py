@@ -16,6 +16,69 @@ CONTENTS = {"app.py": "import os\nos.system(cmd)\n"}
 
 class TestPacketRoles(unittest.TestCase):
 
+    def test_verify_trusted_fingerprint_survives_derived_budget(self):
+        """Regression: the service-computed fingerprint used to travel inside
+        `<untrusted_derived>` under `verify_precomputed_metadata`. That segment
+        has a small shared char budget with keys rendered in sorted order, so a
+        verbose candidate/finding block silently dropped the metadata (only an
+        omitted_counts entry remained). Workers then hand-computed sha256 and
+        hallucinated digests (file hashes / zeros / hex encodings), which the
+        anti-forgery gate rejects. The fingerprint now renders as its own
+        trusted section outside the derived budget."""
+        import hashlib
+
+        cand = {
+            "candidate_id": "cand-x",
+            "issue": "very long free-text issue description " * 60,  # alone exceeds the derived budget
+            "source": {"path": "a.c", "line": 1, "kind": "network_input"},
+            "sink": {"path": "b.c", "line": 9, "kind": "stack_write", "symbol": "memcpy"},
+            "open_questions": ["q1", "q2"],
+        }
+        fp = {
+            "algo": "sha256", "digest": "a" * 64, "issue_id": "CWE-121",
+            "normalized_sink_path": "b.c", "normalized_sink_symbol": "memcpy",
+            "source_kind": "network_input",
+        }
+        ctx = {
+            "snapshot_id": "snp-1",
+            "unit": UNIT,
+            "file_contents": CONTENTS,
+            "candidate": cand,
+            "derived_context": {
+                "verify_precomputed_metadata": {"fingerprint": fp},
+                "finding": {k: cand[k] for k in ("candidate_id", "issue", "source", "sink", "open_questions")},
+            },
+        }
+        pkt = PacketBuilder().render_verify(ctx)
+        pt = pkt["prompt_text"]
+        self.assertIn("Precomputed Fingerprint (trusted", pt)
+        self.assertIn("a" * 64, pt)
+        self.assertNotIn('field="verify_precomputed_metadata"', pt,
+                         "fingerprint must not ride the budget-capped derived segment anymore")
+        self.assertEqual(pkt.get("packet_digest"),
+                         hashlib.sha256(pt.encode("utf-8")).hexdigest(),
+                         "packet_digest must be re-hashed after the trusted prepend")
+
+    def test_verify_trusted_fingerprint_from_finding_input(self):
+        """Second-opinion/finding-input verify packets must embed the target
+        finding's fingerprint as the same trusted section (it is absent from
+        the six-key derived['finding'] projection)."""
+        fp = {
+            "algo": "sha256", "digest": "b" * 64, "issue_id": "CWE-787",
+            "normalized_sink_path": "c.c", "normalized_sink_symbol": "strcpy",
+            "source_kind": "path_input",
+        }
+        ctx = {
+            "snapshot_id": "snp-1",
+            "unit": UNIT,
+            "file_contents": CONTENTS,
+            "finding": {"finding_id": "F-1", "fingerprint": fp},
+            "derived_context": {},
+        }
+        pkt = PacketBuilder().render_verify(ctx)
+        self.assertIn("Precomputed Fingerprint (trusted", pkt["prompt_text"])
+        self.assertIn("b" * 64, pkt["prompt_text"])
+
     def test_wide_budget_packet_loads_method_markdown(self):
         """Regression: the `max_chars >= 24000` branch loads `skill/knowledge/method.md`
         via pathlib. The module previously referenced `Path` without importing it, so

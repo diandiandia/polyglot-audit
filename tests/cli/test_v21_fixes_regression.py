@@ -573,11 +573,14 @@ class TestV21FixesRegression(unittest.TestCase):
                 (run_id,),
             ).fetchall()
             self.assertGreaterEqual(len(vrows), 1)
-            # Claiming verify packet exposes precomputed fingerprint metadata & top-level cards_cited contract.
+            # Claiming verify packet exposes the service-computed fingerprint as a
+            # trusted prompt section (never the budget-capped derived segment) &
+            # top-level cards_cited contract.
             v_claims = self.app.next_batch(run_id, 1, run_dir=run_dir)
             self.assertEqual(v_claims[0]["kind"], "verify")
             vpkt = json.loads((run_dir / v_claims[0]["packet_ref"]).read_text(encoding="utf-8"))
-            self.assertIn("verify_precomputed_metadata", vpkt["prompt_text"])
+            self.assertIn("Precomputed Fingerprint (trusted", vpkt["prompt_text"])
+            self.assertNotIn("verify_precomputed_metadata", vpkt["prompt_text"])
             self.assertIn("cards_cited", vpkt["output_contract"])
 
     def test_next_auto_reclaims_expired_and_reports_budget_exhausted_stop_reason(self):
