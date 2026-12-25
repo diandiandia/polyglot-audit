@@ -143,7 +143,8 @@ skill/scripts/audit.py            # 入口：argparse → Service 方法分发
 skill/scripts/auditkit/
   app/        guide.py service.py release.py s6_metrics.py dossier_ops.py s4_ops.py
               dispatch_ops.py patch_ops.py prepare_ops.py pipeline_ops.py
-                                                  # INT：门面、guide、发布准入汇总及准备/调度/补洞/流水线/S4/S6/卷宗拆分模块
+              prepare_flow.py finalize_flow.py
+                                                  # INT：门面、guide、发布准入汇总及准备/终局/调度/补洞/流水线/S4/S6/卷宗拆分模块
   contracts/  schema_validator.py semantic_validator.py gates.py errors.py types.py
               registry.py dag_guard.py            # CON：校验、x-* 剥离、门禁引擎、错误模型、注册表加载、包依赖 DAG 守卫
   snapshot/   collector.py manifest.py paths.py   # SNP：采集、清单/根哈希、路径规范
