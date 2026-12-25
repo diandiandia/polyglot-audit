@@ -72,9 +72,13 @@ def reconcile(
         or (manifest.get("denominators") if isinstance(manifest, dict) else None)
         or {}
     )
+    plan_denoms = (plan or {}).get("denominators") if isinstance(plan, dict) else None
     snapshot_total = int(denoms.get("snapshot_total", included))
     plan_scoped_total = int(
-        denoms.get("plan_scoped_total", included - binary_count)
+        (plan_denoms or {}).get(
+            "plan_scoped_total",
+            denoms.get("plan_scoped_total", included - binary_count),
+        )
     )
 
     summary: Dict[str, Any] = {

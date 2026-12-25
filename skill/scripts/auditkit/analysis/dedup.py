@@ -40,11 +40,11 @@ def compute_fingerprint(candidate: Dict[str, Any]) -> str:
     ``source.path`` stays excluded from the digest and is preserved in `composite_key`
     so distinct source paths reaching the same sink are never irreversibly merged.
     """
-    issue_id = str(candidate.get("issue") or candidate.get("issue_id") or "")
-    source = candidate.get("source") or {}
-    sink = candidate.get("sink") or {}
+    issue_id = str(candidate.get("issue") or candidate.get("issue_id") or "general").strip() or "general"
+    source = candidate.get("source") if isinstance(candidate.get("source"), dict) else {}
+    sink = candidate.get("sink") if isinstance(candidate.get("sink"), dict) else {}
 
-    src_kind = str(source.get("kind") or "")
+    src_kind = str(source.get("kind") or "").strip()
     sink_path = str(sink.get("path") or "")
     sink_sym = str(sink.get("symbol") or "")
 
@@ -101,7 +101,8 @@ class CandidateDeduplicator:
 
         for cand in candidates:
             fp = compute_fingerprint(cand)
-            source_path = cand.get("source", {}).get("path", "")
+            src_obj = cand.get("source") if isinstance(cand.get("source"), dict) else {}
+            source_path = src_obj.get("path", "")
             # Distinct sources for the same sink are never merged
             composite_key = f"{fp}:{source_path}"
 

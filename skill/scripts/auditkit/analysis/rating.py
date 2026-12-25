@@ -174,6 +174,10 @@ class RatingEngine:
             fp_digest = fp_raw.get("digest", "") if isinstance(fp_raw, dict) else str(fp_raw or "")
             if fp_digest and fp_digest in prior_by_fp:
                 item.setdefault("provenance", {})["prior_run_ref"] = f"{prior_run_id}:{prior_snap}"
+                # Prior-run carry-forward is a hypothesis only (E1 until re-verified).
+                item["evidence_level"] = "E1"
+                if item.get("verdict") == "confirmed":
+                    item["verdict"] = "needs_validation"
             linked.append(item)
         return linked
 

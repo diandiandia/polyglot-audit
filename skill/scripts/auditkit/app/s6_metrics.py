@@ -166,7 +166,8 @@ def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Co
         worker_tokens += worker
         counted += 1
     if counted > 0 and worker_tokens > 0:
-        tracker.set_protocol_overhead_ratio(min(1.0, protocol_tokens / worker_tokens))
+        # Do not clamp at 1.0: if fixed prompt headers exceed worker tokens, surface the true ratio.
+        tracker.set_protocol_overhead_ratio(protocol_tokens / worker_tokens)
         # Same measurement feeds the absolute protocol-overhead metric so the
         # rendered value is never permanently unavailable when packets+usage
         # exist; bytes//4 stays an ESTIMATE (never labeled exact).
@@ -215,8 +216,15 @@ def apply_s6_slo_gap_metrics(conn: Any, run_path: Path, run_id: str, tracker: Co
         if not isinstance(udoc, dict) or udoc.get("availability") == "unavailable":
             continue
         cr = udoc.get("cache_read_input_tokens")
+        cc = udoc.get("cache_creation_input_tokens")
+        has_cache_metric = False
         if isinstance(cr, (int, float)) and not isinstance(cr, bool) and cr >= 0:
             cache_hits_total += int(cr)
+            has_cache_metric = True
+        if isinstance(cc, (int, float)) and not isinstance(cc, bool) and cc >= 0:
+            # Record cache creation separately as telemetry presence without inflating cache hits.
+            has_cache_metric = True
+        if has_cache_metric:
             cache_hits_found = True
             if udoc.get("availability") != "exact":
                 cache_hits_all_exact = False
@@ -339,6 +347,7 @@ def build_run_stats(
         FROM attempts a
         JOIN tasks t ON a.task_id = t.task_id
         WHERE t.run_id = ?
+          AND a.status != 'expired'
           AND NOT EXISTS (
               SELECT 1 FROM usage_records u
               WHERE u.attempt_id = a.attempt_id
@@ -456,7 +465,7 @@ def build_lessons_markdown(
         f"| `run_id` | `{run_id}` |",
         f"| 日期 / 快照 ID / skill 版本 | {utc_now_iso_str} / `{snapshot_id or manifest_dict.get('snapshot_id', '?')}` / {skill_ver_str} |",
         f"| 终态 / 发现汇总 | `{provisional_state or 'finalizing'}` (`confirmed={c_cnt}, needs_validation={nv_cnt}, unverified={uv_cnt}`) |",
-        f"| 覆盖率（完成任务 / 计划 Hunt 单元） | {done_units} / {plan_dict.get('hunt_units', '?')} |",
+        f"| 覆盖率（全阶段已完成任务 / 计划 Hunt 单元） | {done_units} / {plan_dict.get('hunt_units', '?')} |",
     ])
     empty_meta_block = (
         "| 项 | 值 |\n"

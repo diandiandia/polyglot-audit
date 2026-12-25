@@ -674,9 +674,14 @@
         "evidence_level",
         "provenance"
       ],
+      "additionalProperties": false,
       "properties": {
         "schema_version": {
           "const": "2.1"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
         },
         "finding_id": {
           "type": "string",
@@ -709,6 +714,48 @@
         "fingerprint": {
           "type": "object"
         },
+        "title": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "languages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "type": "object"
+        },
+        "sink": {
+          "type": "object"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "guards": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "attacker": {
+          "type": "string"
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remediation": {
+          "type": "object"
+        },
         "rating": {
           "type": "object"
         },
@@ -732,6 +779,42 @@
         },
         "unverified_reason": {
           "type": "string"
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_history": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "prove_record": {
+          "type": "object"
+        },
+        "verify_task_id": {
+          "type": "string"
+        },
+        "verify_task_state": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "anchor": {
+          "type": "object"
+        },
+        "reverse_challenge_reason": {
+          "type": "string"
+        },
+        "variant_search": {
+          "type": "object"
+        },
+        "second_opinion": {
+          "type": "object"
         }
       }
     },

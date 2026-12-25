@@ -13,8 +13,8 @@ Design constraints:
   NOT increment the adapter's circuit-breaker counters (a throttled probe is
   telemetry, not a host outage verdict).
 - Only host-level outcomes matter: auth failure, provider rate limit (429),
-  and timeout are limit signals; worker-output format errors are SUCCESS
-  signals (the host accepted and answered, only the response shape differs).
+  and timeout are limit signals; local failures (spawn/IO error, format/parse
+  problem) never prove usable concurrency and mark the level not-ok.
 - Escalating ladder with a latency-saturation guard: a level whose median
   latency exceeds ``latency_ratio`` x the level-1 baseline is treated as
   saturated even without hard failures.
@@ -29,6 +29,7 @@ SD §3.2 四/3, SWD §4.6).
 from __future__ import annotations
 
 import concurrent.futures
+import math
 import statistics
 import time
 from datetime import datetime, timezone
@@ -55,8 +56,8 @@ FAIL_TIMEOUT = "timeout"
 FAIL_UNCERTAIN = "uncertain"
 FAIL_ERROR = "error"
 
-# A probe outcome is only a LIMIT signal when the host actively refused or
-# could not complete in time; format/parse issues prove the host answered.
+# A probe outcome is a LIMIT signal when the host actively refused or could not
+# complete in time; local/format failures are classified as FAIL_ERROR (not ok).
 LIMIT_KINDS = (FAIL_AUTH, FAIL_RATE, FAIL_TIMEOUT, FAIL_UNCERTAIN)
 
 
@@ -74,8 +75,8 @@ def classify_probe_outcome(exc: Optional[BaseException]) -> str:
     if category == CATEGORY_TIMEOUT:
         return FAIL_TIMEOUT
     if category == CATEGORY_FORMAT:
-        # The host accepted and replied; only the JSON shape mismatched.
-        return SUCCESS
+        # Format/parse failures do not prove usable concurrency (SD §3.2 四/4, SWD §4.6).
+        return FAIL_ERROR
     return FAIL_ERROR
 
 
@@ -133,22 +134,31 @@ def probe_concurrency_limit(
     baseline_latency = max(baseline["latency_median"], 0.001)
 
     if not baseline["ok"]:
-        return _summary(
+        s = _summary(
             levels, ceiling=0, stop_reason="baseline_failed",
             requested_cap=requested_cap, probe_timeout=probe_timeout,
             latency_ratio=latency_ratio, safety_factor=safety_factor,
             adapter=adapter,
         )
+        s["soak"] = None
+        return s
+
+    ladder: List[int] = []
+    n = 2
+    while n <= requested_cap:
+        ladder.append(n)
+        n *= 2
+    if requested_cap > 1 and (not ladder or ladder[-1] != requested_cap):
+        ladder.append(requested_cap)
 
     ceiling = 1
     stop_reason = "requested_reached"
-    n = 2
-    while n <= requested_cap:
+    for n in ladder:
         level = run_level_fn(n)
         levels.append(level)
         limit_kinds = [k for k in level["kinds"] if k in LIMIT_KINDS]
         if limit_kinds:
-            ceiling = n // 2 if n > 2 else 1
+            ceiling = max(1, ceiling)
             stop_reason = f"limit_hit:{'+'.join(sorted(set(limit_kinds)))}"
             break
         # 2026-12-12 review: EVERY level's `ok` is checked, not just the
@@ -162,27 +172,26 @@ def probe_concurrency_limit(
             stop_reason = "local_failure:" + ("+".join(local_kinds) if local_kinds else "unknown")
             break
         if level["latency_median"] > baseline_latency * latency_ratio:
-            ceiling = n // 2 if n > 2 else 1
+            ceiling = max(1, ceiling)
             stop_reason = "latency_saturation"
             break
         ceiling = n
-        n *= 2
 
     # RUN-LESSONS 4run L9: the ladder pulses passed at level N while a REAL
     # campaign's sustained load hit account rate limits at the same level —
     # short bursts do not exercise sustained throughput. Soak at the winning
     # level: repeated rounds at `ceiling` width; any rate-limit signal demotes
-    # the ceiling to half and is disclosed instead of silently passing.
+    # the ceiling to ceil(ceiling / 2) and is disclosed instead of silently passing.
     soak: Dict[str, Any] = {"rounds": 0, "kinds": [], "demoted": False}
-    if ceiling >= 2:
-        for _ in range(max(1, soak_rounds)):
+    if ceiling >= 2 and soak_rounds > 0:
+        for _ in range(int(soak_rounds)):
             level = run_level_fn(ceiling)
             soak["rounds"] += 1
             soak_kinds = sorted(set(k for k in level["kinds"] if k in LIMIT_KINDS))
             if soak_kinds:
                 soak["kinds"] = sorted(set(soak["kinds"]) | set(soak_kinds))
                 soak["demoted"] = True
-                ceiling = max(1, ceiling // 2)
+                ceiling = max(1, math.ceil(ceiling / 2))
                 if "rate" in soak_kinds or "rate_limited" in soak_kinds or "rate_limit" in soak_kinds:
                     stop_reason = "sustained_rate_limited"
                 else:
@@ -192,7 +201,7 @@ def probe_concurrency_limit(
                 err_kinds = sorted(set(k for k in level.get("kinds") or ["local_failure"]))
                 soak["kinds"] = sorted(set(soak["kinds"]) | set(err_kinds))
                 soak["demoted"] = True
-                ceiling = max(1, ceiling // 2)
+                ceiling = max(1, math.ceil(ceiling / 2))
                 stop_reason = f"sustained_local_failure:{','.join(err_kinds)}"
                 break
 

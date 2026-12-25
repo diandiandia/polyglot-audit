@@ -139,17 +139,21 @@ class BoundaryScanner:
         matched = []
         for b in boundaries:
             ref = b.get("target_ref", "")
+            decl_file = str(b.get("file") or b.get("path") or "")
             found_target = None
+            ambiguous: List[str] = []
             if ref:
                 ref_normalized = ref.replace("\\", "/")
                 ref_base = os.path.basename(ref_normalized)
                 ref_stem, ref_ext = os.path.splitext(ref_base)
                 ref_ext_lower = ref_ext.lower()
 
-                # 1. Exact basename match (deterministically sorted).
-                exact_hits = sorted(by_basename.get(ref_base, []))
+                # 1. Exact basename match (exclude self-file, deterministically sorted).
+                exact_hits = sorted(p for p in by_basename.get(ref_base, []) if p != decl_file)
                 if exact_hits:
                     found_target = exact_hits[0]
+                    if len(exact_hits) > 1:
+                        ambiguous = exact_hits
                 elif ref_stem:
                     # 2. Same stem within the same extension family. A
                     # reference without an extension (e.g. C ``#include
@@ -161,13 +165,18 @@ class BoundaryScanner:
                     else:
                         allowed_exts = frozenset().union(*self.EXTENSION_FAMILIES)
                     family_hits = sorted(
-                        p for p, e in by_stem.get(ref_stem, []) if e in allowed_exts
+                        p for p, e in by_stem.get(ref_stem, [])
+                        if e in allowed_exts and p != decl_file
                     )
                     if family_hits:
                         found_target = family_hits[0]
+                        if len(family_hits) > 1:
+                            ambiguous = family_hits
 
             if found_target:
                 b["matched_implementation"] = found_target
                 b["is_gap"] = False
+                if ambiguous:
+                    b["ambiguous_candidates"] = ambiguous
             matched.append(b)
         return matched

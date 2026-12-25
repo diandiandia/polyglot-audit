@@ -43,14 +43,14 @@ _spec.loader.exec_module(_tool_mod)
 
 
 class TestCorpusCompleteness(unittest.TestCase):
-    """The synthetic corpus must cover all 150 cards, 2 files each."""
+    """The synthetic corpus must cover all 160 cards, 2 files each."""
 
     def test_corpus_present(self):
         self.assertTrue(CORPUS_DIR.is_dir(), f"missing corpus dir: {CORPUS_DIR}")
 
     def test_all_cards_have_vuln_and_safe_files(self):
         cards = load_cards(KNOWLEDGE_DIR)
-        self.assertGreaterEqual(len(cards), 150, "knowledge card registry shrank below 150")
+        self.assertGreaterEqual(len(cards), 160, "knowledge card registry shrank below 160")
         corpus = discover_corpus(CORPUS_DIR)
         missing = []
         for card in cards:
@@ -191,7 +191,7 @@ class TestEvaluateTool(unittest.TestCase):
         # Structural floor only: the signal pipeline must have produced at
         # least one true positive somewhere; no specific score is asserted.
         self.assertGreaterEqual(self.report["totals"]["true_positive"], 1)
-        self.assertGreaterEqual(self.report["totals"]["denominator"], 300)
+        self.assertGreaterEqual(self.report["totals"]["denominator"], 320)
 
     def test_no_ranking_or_coverage_claims(self):
         claims = self.report["claims"]

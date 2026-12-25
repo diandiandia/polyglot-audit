@@ -125,7 +125,7 @@ class TestStrongSignalTriage(unittest.TestCase):
         gaps = {g["category"]: g for g in out["analysis_gaps"]}
         self.assertEqual(set(gaps), {"xxe", "ssrf"})
         self.assertIn("parser config unreachable", gaps["xxe"]["reason"])
-        self.assertTrue(all(g["blocking_complete"] for g in gaps.values()))
+        self.assertFalse(any(g["blocking_complete"] for g in gaps.values()))
 
 
 if __name__ == "__main__":

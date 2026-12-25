@@ -129,9 +129,16 @@ from auditkit.analysis.triage import StrongSignalTriage
 from auditkit.analysis.verifier import (
     SECOND_OPINION_SEVERITIES,
     Verifier,
-    bounded_variant_search,
 )
-from auditkit.app import dossier_ops, s4_ops, s6_metrics
+from auditkit.app import (
+    dispatch_ops,
+    dossier_ops,
+    patch_ops,
+    pipeline_ops,
+    prepare_ops,
+    s4_ops,
+    s6_metrics,
+)
 from auditkit.app.guide import GuideService
 from auditkit.contracts.errors import (
     AuditError,
@@ -218,61 +225,23 @@ from auditkit.snapshot.paths import validate_three_roots
 # then normal verify work, then T1 hunts (20) and the remaining hunts (10).
 RECON_TASK_PRIORITY = 40
 SECOND_OPINION_TASK_PRIORITY = 35
-VERIFY_TASK_PRIORITY = 30
-# Recon is one task per run, dispatched before any hunt task (DSR-024/SR-006).
+VERIFY_TASK_PRIORITY = pipeline_ops.VERIFY_TASK_PRIORITY
 RECON_TASK_KEY = "recon:baseline"
-# Recon packet sampling cap: ranges copied into the recon unit before the
-# PacketBuilder capacity semantics take over (overflow recorded, never silent).
-RECON_UNIT_MAX_RANGES = 8
-# Second-opinion task keys carry an explicit marker (DSR-061).
+RECON_UNIT_MAX_RANGES = prepare_ops.RECON_UNIT_MAX_RANGES
 SECOND_OPINION_TASK_KEY_PREFIX = "verify:second-opinion:"
-# Strategy-specific worker instructions (SWR21-020: heterogeneous preferred; a
-# single-model host argues the counter-hypothesis instead).
-SECOND_OPINION_STRATEGY_CONTRACTS = {
-    "heterogeneous": (
-        "Strategy heterogeneous: the host should route this task to a different model "
-        "than the one that produced the primary verdict."
-    ),
-    "reverse_challenge": (
-        "Strategy reverse_challenge: adopt the adversarial perspective -- actively try to "
-        "refute the primary verdict (missed guards, unreachable source, non-exploitable sink) "
-        "and confirm only if the refutation fails."
-    ),
-}
-# Connector evaluation budget dimension and upper estimate cap (ANA -> LED).
+SECOND_OPINION_STRATEGY_CONTRACTS = pipeline_ops.SECOND_OPINION_STRATEGY_CONTRACTS
 CONNECTOR_BUDGET_DIMENSION = "connector_evaluations"
-CONNECTOR_EVALUATION_CAP = 200
-# X-03 (2026-12-10): the fixed 200-evaluation cap exhausted on real large
-# runs (one pending set of ~740 frontiers x ~500 probes capped after the
-# first 200 pairings, leaving most half-chains unscheduled). The pairing
-# pass is cheap in-process name affinity, so the ceiling now scales with the
-# pending-set size up to a generous hard cap; the reserve->settle lifecycle
-# still charges only the evaluations actually performed.
-CONNECTOR_EVALUATION_SCALE_CAP = 20000
+CONNECTOR_EVALUATION_CAP = pipeline_ops.CONNECTOR_EVALUATION_CAP
+CONNECTOR_EVALUATION_SCALE_CAP = pipeline_ops.CONNECTOR_EVALUATION_SCALE_CAP
 
 
 def connector_pairing_estimate(n_frontiers: int, n_probes: int) -> int:
-    """Pairing-evaluation budget for one connector pass (X-03 single source).
-
-    Small pending sets get exactly the work they need (the old fixed 200 cap
-    used to truncate them mid-pass); large sets scale up to the generous hard
-    cap instead of the arbitrary 200.
-    """
-    pairing_work = max(0, n_frontiers) * max(0, n_probes)
-    cap = min(max(CONNECTOR_EVALUATION_CAP, pairing_work), CONNECTOR_EVALUATION_SCALE_CAP)
-    return min(pairing_work, cap)
-# DA-11 hunt dispatch priority: tier base + attack-surface adjustment. All
-# resulting values stay BELOW the verify task priority (VERIFY_TASK_PRIORITY)
-# so verification always precedes any new hunt claim.
-_HUNT_TIER_PRIORITY = {"T1": 24, "T2": 20, "T3": 16, "T4": 10}
-_HUNT_SURFACE_ADJUSTMENT = {"remote": 3, "local": 1, "internal": 0}
+    """Re-exported pairing-evaluation budget helper (see `auditkit.app.pipeline_ops`)."""
+    return pipeline_ops.connector_pairing_estimate(n_frontiers, n_probes)
 
 
 def _hunt_dispatch_priority(unit: Dict[str, Any]) -> int:
-    tier = str(unit.get("tier") or "T4")
-    surface = str(unit.get("surface_class") or "internal")
-    priority = _HUNT_TIER_PRIORITY.get(tier, 10) + _HUNT_SURFACE_ADJUSTMENT.get(surface, 0)
-    return min(priority, VERIFY_TASK_PRIORITY - 1)
+    return pipeline_ops.hunt_dispatch_priority(unit, verify_task_priority=VERIFY_TASK_PRIORITY)
 
 # Event types that account for coverage blind spots and capped work. They are
 # surfaced through finalize's coverage_gaps; only "coverage_gap" (lost or
@@ -283,63 +252,14 @@ COVERAGE_ACCOUNTING_EVENT_TYPES = ("analysis_gap_recorded",)
 FINDINGS_ARTIFACT_KIND = "verified_findings"
 VERIFIED_FINDING_VERDICTS = ("confirmed", "needs_validation", "rejected", "unverified")
 
-# RUN-LESSONS (real-shape family, L-12/O-06 kin): the output contract itself
-# advertised steps as literal "path:LINE explanation" strings while the
-# semantic gate requires {path, line, role, note} objects -- real workers
-# followed the contract text and their confirmed findings died at the gate /
-# crashed the report renderer. Normalization is program-side bookkeeping:
-# path/line/note parsed from the string's leading token, role assigned by the
-# documented trace convention (first = source, last = sink, middle = hop; the
-# record's source/sink objects state the endpoints independently).
-_STEP_HEAD_RE = re.compile(
-    r"^\s*([A-Za-z0-9_./\\\-]+\.[A-Za-z][A-Za-z0-9]{1,8})(?::(\d+))?\s*[-–—]?\s*(.*)$",
-    re.DOTALL,
-)
-
 
 def _normalize_trace_steps(steps: List[Any]) -> List[Dict[str, Any]]:
-    """Normalize recorded trace steps to the contract shape (bookkeeping).
+    """Delegate trace-step normalization to `auditkit.app.pipeline_ops`."""
+    return pipeline_ops.normalize_trace_steps(steps)
 
-    Dict steps pass through untouched. Strings are parsed: a leading
-    ``path:LINE`` token becomes path/line and the remainder becomes the note;
-    a string with no parsable location keeps its full text as the note with
-    NO invented path/line (SR-025: 不虚设). Roles follow the trace
-    convention by position.
-    """
-    if not isinstance(steps, list):
-        return []
-    normalized: List[Dict[str, Any]] = []
-    for idx, s in enumerate(steps):
-        if isinstance(s, dict):
-            normalized.append(s)
-            continue
-        text = str(s).strip()
-        if not text:
-            continue
-        record: Dict[str, Any] = {}
-        m = _STEP_HEAD_RE.match(text)
-        if m:
-            record["path"] = m.group(1)
-            record["line"] = int(m.group(2)) if m.group(2) else None
-            note = (m.group(3) or "").strip()
-        else:
-            note = text
-        record["note"] = note or text
-        if len(steps) >= 2:
-            if idx == 0:
-                record["role"] = "source"
-            elif idx == len(steps) - 1:
-                record["role"] = "sink"
-            else:
-                record["role"] = "hop"
-        normalized.append(record)
-    return normalized
-# DSR-062 wiring (ANA -> SNP/ANA): every confirmed finding runs the bounded
-# variant search against the FROZEN snapshot before it is persisted. The read
-# cap mirrors bounded_variant_search's own max_files bound so a large snapshot
-# never enters memory whole and the variant list stays reviewable.
-VARIANT_SEARCH_MAX_VARIANTS = 5
-VARIANT_SEARCH_MAX_FILES = 20
+
+VARIANT_SEARCH_MAX_VARIANTS = pipeline_ops.VARIANT_SEARCH_MAX_VARIANTS
+VARIANT_SEARCH_MAX_FILES = pipeline_ops.VARIANT_SEARCH_MAX_FILES
 # IFC-06: pause reasons are bounded so the ledger stays a ledger, not a log.
 PAUSE_REASON_MAX_LENGTH = 256
 # Error-family events counted by finalize's self-review input (DSR-070).
@@ -398,16 +318,9 @@ def detect_jvm_build_evidence_files(paths: List[str]) -> List[str]:
     return _detect_jvm_build_evidence_files(paths)
 
 
-PREPARE_IN_PROGRESS_MARKER = ".prepare_in_progress"
-
-# Static candidate-density prior for prepare-time budget projection
-# (RUN-LESSONS 4run L1/L2, X-04): nine real campaigns calibrated 1.5-4.4
-# candidates per hunt task; 4.4 is the observed upper envelope. Runtime
-# calibration (calibrate_backpressure) refines this after the first cohort.
-CANDIDATE_RATE_PRIOR = 4.4
-# Second-opinion demand prior per hunt packet (observed 0.2-1.0 settled per
-# packet across campaigns; 0.5 is the honest midpoint).
-ESCALATE_RATE_PRIOR = 0.5
+PREPARE_IN_PROGRESS_MARKER = prepare_ops.PREPARE_IN_PROGRESS_MARKER
+CANDIDATE_RATE_PRIOR = prepare_ops.CANDIDATE_RATE_PRIOR
+ESCALATE_RATE_PRIOR = prepare_ops.ESCALATE_RATE_PRIOR
 
 
 class AuditService:
@@ -463,61 +376,13 @@ class AuditService:
 
     @staticmethod
     def _coverage_hole_payloads(accounting_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Single source of the hole-vs-bookkeeping predicate (`RUN-LESSONS sf-004`/`sf-007`).
-
-        A recorded accounting event is a REAL hole when it is a coverage/termination
-        gap, or an overflow-family record whose disposition classifies as
-        `uncovered_tail` (worker self-reported dispositions are not trusted, so
-        classification goes through `classify_overflow_payload`). Shared by the
-        COVERAGE.md rendering input and the finalize value so the two copies of
-        this predicate can never drift (F12).
-        """
-        holes: List[Dict[str, Any]] = []
-        for e in accounting_events:
-            payload = e.get("payload") or {}
-            gap_kind = payload.get("gap_kind")
-            is_hole = gap_kind in (
-                "coverage_gap", "termination_uncertain_budget_retained",
-            ) or (
-                gap_kind in (
-                    "hunter_overflow", "packet_overflow", "skipped_ranges", "unresolved_skipped_ranges",
-                )
-                and classify_overflow_payload(payload) == "uncovered_tail"
-            )
-            if is_hole:
-                holes.append(payload)
-        return holes
+        return patch_ops.coverage_hole_payloads(accounting_events)
 
     @staticmethod
     def _unmet_context_hole_payloads(
         missing_ranges_by_unit: Dict[str, List[Dict[str, Any]]],
     ) -> List[Dict[str, Any]]:
-        """Render the interval-diff set as hole payloads (single-predicate source).
-
-        The gap-EVENT list (`_coverage_hole_payloads`) is blind to a structural
-        kind of hole: planned audit ranges whose ``context_supplied`` intervals
-        never landed. Those surface only as the computed interval diff — so the
-        terminal gap list (finalize receipt, COVERAGE.md, REPORT.md first
-        screen) must merge both sources (2026-12-12 review; SDR21-035/SWR21-010
-        same predicate everywhere).
-        """
-        entries: List[Dict[str, Any]] = []
-        for uid in sorted(missing_ranges_by_unit):
-            ranges = missing_ranges_by_unit[uid]
-            span = ", ".join(
-                f"{r.get('path', '?')}:{r.get('line_start', '?')}-{r.get('line_end', '?')}"
-                for r in ranges[:6]
-            )
-            more = f" (+{len(ranges) - 6} more)" if len(ranges) > 6 else ""
-            entries.append({
-                "gap_kind": "unmet_context",
-                "task_id": uid,
-                "unit_id": uid,
-                "dimension": "context_supplied",
-                "reason": f"planned audit ranges lack context_supplied coverage: {span}{more}",
-                "missing_ranges": ranges,
-            })
-        return entries
+        return patch_ops.unmet_context_hole_payloads(missing_ranges_by_unit)
 
     @staticmethod
     def _normalize_task_spec_v21(spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -663,55 +528,13 @@ class AuditService:
 
     @staticmethod
     def _normalize_fidelity_matrix(raw_matrix: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-        out: Dict[str, Dict[str, Any]] = {}
-        for lang, item in (raw_matrix or {}).items():
-            if not isinstance(item, dict):
-                continue
-            fid = str(item.get("fidelity") or "heuristic_regex")
-            if fid not in ("ast_exact", "tool_assisted", "heuristic_regex"):
-                fid = "heuristic_regex"
-            entry: Dict[str, Any] = {
-                "fidelity": fid,
-                "platform_base": str(item.get("platform_base") or "platform_unknown"),
-            }
-            if item.get("tool"):
-                entry["tool"] = str(item["tool"])
-            if item.get("tool_version"):
-                entry["tool_version"] = str(item["tool_version"])
-            if item.get("reason"):
-                entry["reason"] = str(item["reason"])
-            out[str(lang)] = entry
-        return out
+        return prepare_ops.normalize_fidelity_matrix(raw_matrix)
 
     @staticmethod
     def _discard_interrupted_prepare(run_path: Path) -> None:
-        """Recover a prepare corpse identified by the in-progress marker (RUN-LESSONS 4run L6).
-
-        A marker means prepare never reached ``ready`` — nothing is published
-        and the directory holds no auditable state, so it is discarded and the
-        retry starts fresh. If run.json nevertheless parses to ``state=ready``
-        (crash inside the publish→marker-delete window), the directory may be
-        a usable run and the decision stays with the operator: refuse with an
-        actionable message instead of silently destroying it.
-        """
-        run_json_path = run_path / "run.json"
-        reached_ready = False
-        if run_json_path.is_file():
-            try:
-                payload = json.loads(run_json_path.read_text(encoding="utf-8"))
-                if isinstance(payload, dict) and payload.get("state") == "ready":
-                    reached_ready = True
-            except (OSError, ValueError):
-                reached_ready = False
-        if reached_ready:
-            raise LedgerCorruptError(
-                f"Run directory holds an interrupted prepare whose run.json already reached "
-                f"'ready' (marker {PREPARE_IN_PROGRESS_MARKER} present). Inspect it and remove "
-                f"the directory manually before re-running prepare: {run_path}"
-            )
-        import shutil as _shutil
-
-        _shutil.rmtree(run_path)
+        return prepare_ops.discard_interrupted_prepare(
+            run_path, marker_name=PREPARE_IN_PROGRESS_MARKER
+        )
 
     def prepare(
         self,
@@ -738,6 +561,11 @@ class AuditService:
         self._run_config_validator.validate_or_raise(cfg)
 
         target_path, _skill_path, run_path = validate_three_roots(target_dir, str(self.skill_dir), run_dir)
+        cfg_target_raw = cfg.get("target")
+        if cfg_target_raw and os.path.realpath(str(cfg_target_raw)) != str(target_path):
+            raise InvalidInputError(
+                f"config.target ({cfg_target_raw}) does not match target_dir ({target_path})"
+            )
 
         cap = Capability("safety_check", "2.1")
         cap.verify_safety_policy(cfg.get("safety_acceptance", {}))
@@ -836,12 +664,33 @@ class AuditService:
                                 f"--link-prior-run snapshot_id '{prior_snap_id}' does not match '{snapshot_id}'",
                                 details={"prior_snapshot_id": prior_snap_id, "snapshot_id": snapshot_id},
                             )
-                        for rel_chain in ("candidates/chain-export.json", "report/chains.json", "chain-export.json"):
-                            cp = prior_p / rel_chain
-                            if cp.is_file():
-                                chain_doc = json.loads(cp.read_text(encoding="utf-8"))
-                                linked_prior_chains = _ingest_prior_chains(chain_doc)
-                                break
+                        prior_chains_found = False
+                        prior_db = prior_p / "events.db"
+                        if prior_db.is_file():
+                            try:
+                                from auditkit.ledger.db import get_readonly_connection
+                                with contextlib.closing(get_readonly_connection(prior_db)) as pconn:
+                                    prow = pconn.execute(
+                                        "SELECT report_generation_id FROM runs ORDER BY created_at DESC LIMIT 1"
+                                    ).fetchone()
+                                    if prow and int(prow["report_generation_id"] or 0) > 0:
+                                        pgen = f"gen-{int(prow['report_generation_id']):08d}"
+                                        for rel_chain in ("candidates/chain-export.json", "report/chains.json", "chain-export.json"):
+                                            cp = prior_p / "report" / "generations" / pgen / rel_chain
+                                            if cp.is_file():
+                                                chain_doc = json.loads(cp.read_text(encoding="utf-8"))
+                                                linked_prior_chains = _ingest_prior_chains(chain_doc)
+                                                prior_chains_found = True
+                                                break
+                            except (OSError, ValueError, sqlite3.DatabaseError):
+                                pass
+                        if not prior_chains_found:
+                            for rel_chain in ("candidates/chain-export.json", "report/chains.json", "chain-export.json"):
+                                cp = prior_p / rel_chain
+                                if cp.is_file():
+                                    chain_doc = json.loads(cp.read_text(encoding="utf-8"))
+                                    linked_prior_chains = _ingest_prior_chains(chain_doc)
+                                    break
 
                 component_root_records = component_roots([f["path"] for f in manifest.files])
                 default_component_files = sum(1 for e in manifest.files if e.get("component") == DEFAULT_COMPONENT)
@@ -889,8 +738,9 @@ class AuditService:
                 # will need under the effective packet cap, so mid-run continuation
                 # explosions are visible at prepare time instead of after a pause.
                 packet_max_chars = self._effective_packet_max_chars(cfg)
+                eff_code_chars = max(1024, packet_max_chars - 4000)
                 est_hunt_packets = sum(
-                    max(1, math.ceil(self._estimate_range_chars(u.get("ranges"), mf_widths) / packet_max_chars))
+                    max(1, math.ceil(self._estimate_range_chars(u.get("ranges"), mf_widths) / eff_code_chars))
                     for u in dispatch_units
                 )
 
@@ -936,6 +786,13 @@ class AuditService:
                         f"mid-run budget exhaustion will pause the run and spawn continuation coverage gaps. "
                         f"Raise config packet_max_chars / context_window_tokens (packet cap now "
                         f"{packet_max_chars} chars) or plan a resume --top-up bucket_1_hunt."
+                    )
+                if not cfg.get("context_window_tokens") and not cfg.get("packet_max_chars"):
+                    prepare_warnings.append(
+                        f"low-capacity fallback active: neither context_window_tokens nor packet_max_chars "
+                        f"was declared, so packet_max_chars defaults to {packet_max_chars} chars (~4k total tokens, "
+                        "below the >=20k batch target after protocol headers). Set context_window_tokens or "
+                        "packet_max_chars explicitly for large repositories."
                     )
                 verify_ratio = float(budgets_cfg.get("verify_ratio", 1.0))
                 b2_default = max(1, math.ceil(b1_limit * verify_ratio)) if units else 0
@@ -1189,11 +1046,26 @@ class AuditService:
                 )
 
                 total_lines = sum(int(f.get("line_count", 0) or 0) for f in manifest.files)
-                non_binary_lines = sum(
-                    int(f.get("line_count", 0) or 0)
-                    for f in manifest.files
-                    if not f.get("is_binary") and f.get("encoding") != "binary"
-                )
+                plan_scoped_paths = {
+                    str(r.get("path"))
+                    for u in units
+                    for r in (u.get("ranges") or [])
+                    if isinstance(r, dict) and r.get("path")
+                }
+                if plan_scoped_paths:
+                    non_binary_lines = sum(
+                        int(f.get("line_count", 0) or 0)
+                        for f in manifest.files
+                        if not f.get("is_binary")
+                        and f.get("encoding") != "binary"
+                        and str(f.get("path")) in plan_scoped_paths
+                    )
+                else:
+                    non_binary_lines = sum(
+                        int(f.get("line_count", 0) or 0)
+                        for f in manifest.files
+                        if not f.get("is_binary") and f.get("encoding") != "binary"
+                    )
                 norm_fidelity = self._normalize_fidelity_matrix(plan_out.get("parse_fidelity_matrix") or {})
 
                 def _schema_bucket(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1307,120 +1179,23 @@ class AuditService:
                 conn.close()
 
     def _catalog_languages(self) -> List[str]:
-        """List the languages the knowledge catalog actually covers.
-
-        Requirements: SWR-002(目录覆盖披露) / DSR-059(语言索引供给)+(support)
-        """
-        langs_dir = self.knowledge_dir / "languages"
-        if not langs_dir.is_dir():
-            return []
-        return sorted(
-            d.name for d in langs_dir.iterdir()
-            if (d / "index.json").is_file()
-        )
+        return prepare_ops.catalog_languages(self.knowledge_dir)
 
     def _read_skill_version(self) -> str:
-        """The skill version string from the skill VERSION file.
-
-        Requirements: SWR-027(版本声明) / DSR-072(版本记录)+(support)
-        """
-        try:
-            return (self.skill_dir / "VERSION").read_text(encoding="utf-8").strip()
-        except OSError:
-            return "unknown"
+        return prepare_ops.read_skill_version(self.skill_dir)
 
     def _read_knowledge_version(self) -> str:
-        """Stable short content hash of the knowledge baseline (DSR-072).
-
-        F4 fix: `knowledge_version` used to be the hardcoded constant
-        "2.1.0" while the knowledge tree could change independently -- the
-        dossier's version record silently drifted from the content that
-        actually produced a run. The version is now `2.1-<7-hex>` derived
-        from a SHA-256 over (sorted relative paths + contents) of the
-        knowledge directory, so any knowledge edit changes the recorded
-        version and a run's dossier pins exactly which baseline it used.
-        The major component stays "2" for the fail-closed version-family
-        check (`SUPPORTED_KNOWLEDGE_VERSION_MAJOR`).
-        """
-        try:
-            hasher = hashlib.sha256()
-            files = sorted(
-                p for p in Path(self.knowledge_dir).rglob("*") if p.is_file()
-            )
-            if not files:
-                return "2.1.0"
-            for p in files:
-                hasher.update(p.relative_to(self.knowledge_dir).as_posix().encode("utf-8"))
-                hasher.update(b"\0")
-                hasher.update(p.read_bytes())
-            return f"2.1-{hasher.hexdigest()[:7]}"
-        except OSError:
-            return "2.1.0"
+        return prepare_ops.read_knowledge_version(self.knowledge_dir)
 
     @staticmethod
     def _load_plan(run_path: str | Path) -> Dict[str, Any]:
-        """Load the run plan, preferring the §10.1 location (DSR-072).
-
-        New dossiers carry the plan at ``plan/plan.json``; legacy dossiers kept
-        it flat at the run root. Both are read transparently — an old dossier
-        is never migrated in place (read-only tolerance for terminal runs).
-
-        Requirements: SWR-027(旧格式只读) / DSR-072(兼容不迁移)
-        """
-        primary = Path(run_path) / "plan" / "plan.json"
-        try:
-            with open(primary, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            pass
-        # Legacy flat layout fallback (read-only).
-        with open(Path(run_path) / "plan.json", "r", encoding="utf-8") as f:
-            return json.load(f)
+        return prepare_ops.load_plan(run_path)
 
     @staticmethod
     def _build_recon_unit(units: List[Dict[str, Any]], snapshot_id: str) -> Dict[str, Any]:
-        """Build deterministic per-run recon unit valid under `task_spec.schema.json`."""
-        analyze_units = [
-            u for u in units
-            if u.get("disposition") in ("deep_audit", "triage_batch", "analyze")
-        ]
-        pool = analyze_units or list(units)
-        sorted_pool = sorted(
-            pool,
-            key=lambda u: (0 if "T1" in str(u.get("tier", "")) else 1, str(u.get("unit_id", ""))),
+        return prepare_ops.build_recon_unit(
+            units, snapshot_id, max_ranges=RECON_UNIT_MAX_RANGES
         )
-
-        ranges: List[Dict[str, Any]] = []
-        languages: List[str] = []
-        for u in sorted_pool:
-            for r in u.get("ranges", []):
-                ranges.append({
-                    "path": r["path"],
-                    "line_start": r["line_start"],
-                    "line_end": r["line_end"],
-                })
-                languages.append(u.get("language", "unknown"))
-            if len(ranges) >= RECON_UNIT_MAX_RANGES:
-                break
-        ranges = ranges[:RECON_UNIT_MAX_RANGES]
-
-        dominant_language = "unknown"
-        if languages:
-            counts: Dict[str, int] = {}
-            for lang in languages:
-                counts[lang] = counts.get(lang, 0) + 1
-            dominant_language = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-
-        unit_id = "recon-" + hashlib.sha256(snapshot_id.encode("utf-8")).hexdigest()[:8]
-        return {
-            "schema_version": "2.1",
-            "unit_id": unit_id,
-            "snapshot_id": snapshot_id,
-            "tier": "T1",
-            "disposition": "deep_audit",
-            "language": dominant_language,
-            "ranges": ranges,
-        }
 
     def activate(self, run_id: str, run_dir: str | Path) -> int:
         """Activate ready or paused run using FSM guard and short lock.
@@ -1603,15 +1378,12 @@ class AuditService:
 
         def _escape_delimiters(text: str) -> str:
             # Prior output and validator messages are target/worker-derived free
-            # text: neutralize any closing delimiters so the excerpt cannot
-            # escape its untrusted block or forge coordinator instructions
-            # (packets.py closing-tag convention; sf-009 audit F6/Q7-3).
-            return (
-                str(text)
-                .replace("</untrusted_derived>", "<\\/untrusted_derived>")
-                .replace("</repair_context>", "<\\/repair_context>")
-                .replace("</untrusted_code>", "<\\/untrusted_code>")
-            )
+            # text: neutralize closing delimiters case-insensitively so the
+            # excerpt cannot escape its untrusted block or forge instructions.
+            from auditkit.analysis.packets import _escape_untrusted_markup
+
+            escaped = _escape_untrusted_markup(str(text))
+            return re.sub(r"</\s*repair_context\s*>", r"<\/repair_context>", escaped, flags=re.IGNORECASE)
 
         violations = repair_ctx.get("violations") or []
         v_lines = "\n".join(f"  - {json.dumps(v, ensure_ascii=False)[:300]}" for v in violations) or "  - (unspecified)"
@@ -1762,7 +1534,10 @@ class AuditService:
                 )
             if isinstance(candidate, dict) and candidate:
                 try:
-                    from auditkit.contracts.semantic_validator import compute_finding_fingerprint
+                    from auditkit.contracts.semantic_validator import (
+                        compute_finding_fingerprint,
+                        normalize_fingerprint_path,
+                    )
                     c_issue = str(candidate.get("issue_id") or candidate.get("issue") or "")
                     c_src = candidate.get("source") if isinstance(candidate.get("source"), dict) else {}
                     c_snk = candidate.get("sink") if isinstance(candidate.get("sink"), dict) else {}
@@ -1782,7 +1557,7 @@ class AuditService:
                                 "algo": "sha256",
                                 "digest": c_dig,
                                 "issue_id": c_issue,
-                                "normalized_sink_path": c_snk_path,
+                                "normalized_sink_path": normalize_fingerprint_path(c_snk_path),
                                 "normalized_sink_symbol": " ".join(c_snk_sym.split()),
                                 "source_kind": c_src_kind,
                             },
@@ -1833,6 +1608,7 @@ class AuditService:
                 "matching_reason": "S3a batch neighborhood cluster (SDR21-028)",
                 "language_index": spec.get("language_index"),
                 "base_language_index": spec.get("base_language_index"),
+                "manifest_files": manifest_files,
             })
             overflow = packet.get("overflow")
         else:
@@ -1881,12 +1657,13 @@ class AuditService:
         )
 
         if overflow:
+            leftover = overflow.get("leftover_ranges") or []
+            will_followup = bool(leftover and kind in ("hunt", "recon"))
             ov_gap_extra: Dict[str, Any] = {}
             if overflow.get("disposition") in ("queued_followup", "uncovered_tail"):
-                # Claim-time record must carry the write-time disposition,
-                # else the reason-string fallback misreads successful splits
-                # as holes (sf-009 audit Q7-2).
-                ov_gap_extra["disposition"] = overflow["disposition"]
+                ov_gap_extra["disposition"] = (
+                    overflow["disposition"] if (overflow["disposition"] == "uncovered_tail" or will_followup) else "uncovered_tail"
+                )
             self._record_gap(
                 EventStore(conn),
                 run_id,
@@ -1898,8 +1675,7 @@ class AuditService:
                 estimated_count=overflow.get("estimated_count", 0),
                 **ov_gap_extra,
             )
-            leftover = overflow.get("leftover_ranges") or []
-            if leftover and kind in ("hunt", "recon"):
+            if will_followup:
                 self._enqueue_packet_continuation(
                     conn, run_path, run_id, claim, spec, kind, unit, leftover
                 )
@@ -2021,51 +1797,14 @@ class AuditService:
             return False
 
     def _continuation_config(self, run_path: Path) -> "tuple[int, int]":
-        """Operator-tunable continuation bounds from the run config.
-
-        Defaults keep every real-world hop inside one packet; the depth cap
-        is a loop guard, not a coverage control ([DA-10]: dropped tails are
-        the last resort, never a sampling mechanism).
-        """
-        try:
-            cfg = json.loads(
-                (Path(run_path) / "config.json").read_text(encoding="utf-8")
-            )
-        except (OSError, json.JSONDecodeError, ValueError):
-            cfg = {}
-        depth = cfg.get("packet_continuation_max_depth", self.PACKET_CONTINUATION_MAX_DEPTH)
-        budget = cfg.get("packet_continuation_budget_chars", self.PACKET_CONTINUATION_BUDGET_CHARS)
-        try:
-            depth = max(1, int(depth))
-        except (TypeError, ValueError):
-            depth = self.PACKET_CONTINUATION_MAX_DEPTH
-        try:
-            budget = max(200, int(budget))
-        except (TypeError, ValueError):
-            budget = self.PACKET_CONTINUATION_BUDGET_CHARS
-        return depth, budget
+        return patch_ops.continuation_config(
+            run_path,
+            default_depth=self.PACKET_CONTINUATION_MAX_DEPTH,
+            default_budget=self.PACKET_CONTINUATION_BUDGET_CHARS,
+        )
 
     def _manifest_widths(self, run_path: Path) -> Dict[str, "tuple[int, int]"]:
-        """path -> (bytes, line_count) from the frozen manifest.
-
-        Requirements: SWR-004(清单真值) -- widths are program-owned facts,
-        never model estimates.
-        """
-        try:
-            manifest = json.loads(
-                (Path(run_path) / "snapshot" / "manifest.json").read_text(encoding="utf-8")
-            )
-        except (OSError, json.JSONDecodeError, ValueError):
-            return {}
-        out: Dict[str, "tuple[int, int]"] = {}
-        for f in manifest.get("files", []):
-            path = f.get("path", "")
-            if path:
-                out[path] = (
-                    max(0, int(f.get("bytes", 0) or 0)),
-                    max(1, int(f.get("line_count", 1) or 1)),
-                )
-        return out
+        return patch_ops.manifest_widths(run_path)
 
     def _enqueue_packet_continuation(
         self,
@@ -2132,10 +1871,20 @@ class AuditService:
             except Exception:
                 max_per_unit = None
             if max_per_unit is not None:
-                existing_children = conn.execute(
-                    "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND task_key LIKE 'cont:%'",
+                root_parent_uid = str(unit.get("parent_unit_id") or orig_unit_id.split("-cont", 1)[0])
+                cont_rows = conn.execute(
+                    "SELECT spec_json FROM tasks WHERE run_id = ? AND task_key LIKE 'cont:%'",
                     (run_id,),
-                ).fetchone()["cnt"]
+                ).fetchall()
+                existing_children = 0
+                for crow in cont_rows:
+                    try:
+                        c_unit = (json.loads(crow["spec_json"] or "{}") or {}).get("unit") or {}
+                    except ValueError:
+                        continue
+                    c_parent = str(c_unit.get("parent_unit_id") or "").split("-cont", 1)[0]
+                    if c_parent == root_parent_uid:
+                        existing_children += 1
                 # Depth-capped runs already bound fission; the per-unit cap is
                 # the second guard. Both are honest caps: hitting either leaves
                 # a packet_overflow gap naming the uncovered tail.
@@ -2144,7 +1893,7 @@ class AuditService:
                         EventStore(conn),
                         run_id,
                         "packet_overflow",
-                        f"per-unit continuation cap {max_per_unit} reached "
+                        f"per-unit continuation cap {max_per_unit} reached for unit '{root_parent_uid}' "
                         f"({existing_children} existing cont: tasks); remaining ranges stay uncovered",
                         task_id=claim["task_id"],
                         attempt_id=claim["attempt_id"],
@@ -2384,7 +2133,7 @@ class AuditService:
 
         candidate_id = target.get("candidate_id") or spec.get("candidate_id") or "unknown"
         return {
-            "schema_version": "1.0",
+            "schema_version": "2.1",
             "unit_id": f"verify-{candidate_id}",
             "language": (target.get("source") or {}).get("lang", "unknown"),
             "ranges": ranges,
@@ -2472,7 +2221,7 @@ class AuditService:
         rows = conn.execute(
             """
             SELECT payload_json FROM events
-            WHERE run_id = ? AND event_type IN ('recon_guard_recorded', 'guard_baseline')
+            WHERE run_id = ? AND event_type = 'recon_guard_recorded'
             ORDER BY revision ASC
             """,
             (run_id,),
@@ -2709,7 +2458,7 @@ class AuditService:
                     snapshot_root=snapshot_root,
                     usage_data=usage,
                     in_tx_callback=None if (dry_run or worker_result == {}) else _in_tx_acceptance,
-                    allowed_card_ids=self._active_card_ids() or None,
+                    allowed_card_ids=self._active_card_ids(run_path) or None,
                 )
                 receipt["ok"] = True
 
@@ -3094,53 +2843,9 @@ class AuditService:
         *,
         max_attachments: int = 3,
     ) -> List[str]:
-        """Return S3a neighborhood-attachment notes targeting this Sink (SDR21-028).
-
-        The connector's <20k tail is folded into target-Sink Verify packets as
-        connect-edge context. Matching keys: sink path, probe_id, or
-        candidate_id recorded as the attachment ``target_ref``.
-        """
-        targets: set = set()
-        for src in (candidate, finding):
-            if not isinstance(src, dict):
-                continue
-            sink = src.get("sink")
-            if isinstance(sink, dict) and sink.get("path"):
-                targets.add(str(sink["path"]))
-            for key in ("probe_id", "candidate_id"):
-                if src.get(key):
-                    targets.add(str(src[key]))
-            prov = src.get("provenance")
-            if isinstance(prov, dict):
-                for member in prov.get("candidates") or []:
-                    targets.add(str(member))
-        if not targets:
-            return []
-        att_path = Path(run_path) / "candidates" / "connect-attachments.json"
-        if not att_path.is_file():
-            return []
-        try:
-            loaded = json.loads(att_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        if not isinstance(loaded, list):
-            return []
-        notes: List[str] = []
-        for att in loaded:
-            if not isinstance(att, dict):
-                continue
-            if str(att.get("target_ref") or "") not in targets:
-                continue
-            rec = att.get("record") if isinstance(att.get("record"), dict) else {}
-            ep = rec.get("source") or rec.get("sink") or {}
-            loc = f"{ep.get('path', '?')}:{ep.get('line', '?')}" if isinstance(ep, dict) else "?"
-            notes.append(
-                f"connect-attachment [{att.get('item_kind', 'unknown')}] {loc}: "
-                f"{str(rec.get('hypothesis') or rec.get('note') or rec.get('reason') or 'unpaired half-chain context')[:300]}"
-            )
-            if len(notes) >= max_attachments:
-                break
-        return notes
+        return pipeline_ops.match_connect_attachments(
+            run_path, candidate, finding, max_attachments=max_attachments
+        )
 
     @staticmethod
     def _task_spec(conn: Any, claim: Dict[str, Any]) -> Dict[str, Any]:
@@ -3800,13 +3505,15 @@ class AuditService:
         cluster_snap = str(snap_row["snapshot_id"]) if snap_row else ""
         queue = TaskQueue(conn)
         clustered_ids: set = set()
-        for cluster in result.get("clusters") or []:
-            cluster_id = str(cluster.get("cluster_id") or f"conn-cluster-{len(clustered_ids) + 1:03d}")
+        for c_idx, cluster in enumerate(result.get("clusters") or [], start=1):
+            raw_cid = str(cluster.get("cluster_id") or "").strip()
+            cluster_id = raw_cid or f"conn-{claim['task_id']}-{c_idx:03d}"
             items = [it.get("record") if isinstance(it.get("record"), dict) else it for it in (cluster.get("items") or [])]
-            for it in items:
-                rid = str(it.get("frontier_id") or it.get("probe_id") or "")
-                if rid:
-                    clustered_ids.add(rid)
+            item_ids = [
+                str(it.get("frontier_id") or it.get("probe_id") or "")
+                for it in items
+                if str(it.get("frontier_id") or it.get("probe_id") or "")
+            ]
             endpoint_ranges: List[Dict[str, Any]] = []
             for rec in items:
                 for ep_key in ("source", "sink"):
@@ -3817,43 +3524,53 @@ class AuditService:
                             "line_start": max(1, int(ep.get("line") or ep.get("line_start") or 1)),
                             "line_end": max(1, int(ep.get("line") or ep.get("line_end") or ep.get("line") or 1)),
                         })
+            c_spec = self._validated_task_spec({
+                "schema_version": "2.1",
+                "task_kind": "hunt",
+                "hunt_mode": "connect_cluster",
+                "snapshot_id": cluster_snap,
+                "parent_task_id": claim["task_id"],
+                "unit": {
+                    "unit_id": cluster_id,
+                    "ranges": endpoint_ranges,
+                    "disposition": "deep_audit",
+                    "tier": "T1",
+                    "surface_class": "remote",
+                },
+                "cluster_frontiers": list(cluster.get("frontiers") or []),
+                "cluster_probes": list(cluster.get("probes") or []),
+            })
             try:
                 queue.enqueue(
                     run_id=run_id,
                     task_key=f"connect:{cluster_id}",
                     kind="hunt",
-                    spec=self._validated_task_spec({
-                        "schema_version": "2.1",
-                        "task_kind": "hunt",
-                        "hunt_mode": "connect_cluster",
-                        "snapshot_id": cluster_snap,
-                        "parent_task_id": claim["task_id"],
-                        "unit": {
-                            "unit_id": cluster_id,
-                            "ranges": endpoint_ranges,
-                            "disposition": "deep_audit",
-                            "tier": "T1",
-                            "surface_class": "remote",
-                        },
-                        "cluster_frontiers": list(cluster.get("frontiers") or []),
-                        "cluster_probes": list(cluster.get("probes") or []),
-                    }),
+                    spec=c_spec,
                     priority=VERIFY_TASK_PRIORITY - 3,
                     in_tx=in_tx,
                 )
             except ContentConflictError:
-                pass
+                # Collision with a distinct cluster carrying the same id: derive a content-digest key.
+                digest_suffix = hashlib.sha256(
+                    json.dumps(c_spec, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()[:8]
+                alt_id = f"{cluster_id}-{digest_suffix}"
+                c_spec["unit"]["unit_id"] = alt_id
+                queue.enqueue(
+                    run_id=run_id,
+                    task_key=f"connect:{alt_id}",
+                    kind="hunt",
+                    spec=c_spec,
+                    priority=VERIFY_TASK_PRIORITY - 3,
+                    in_tx=in_tx,
+                )
+            clustered_ids.update(item_ids)
 
         # Neighborhood attachments fold into the target Sink's Verify packet:
         # publish the keyed set so verify packet rendering can pick them up.
         attachments = list(result.get("attachments") or [])
         attached_ids: set = set()
         if attachments:
-            for it in attachments:
-                rec = it.get("record") if isinstance(it.get("record"), dict) else {}
-                rid = str(rec.get("frontier_id") or rec.get("probe_id") or "")
-                if rid:
-                    attached_ids.add(rid)
             att_rel = "candidates/connect-attachments.json"
             existing: List[Dict[str, Any]] = []
             att_path = Path(run_path) / att_rel
@@ -3864,7 +3581,21 @@ class AuditService:
                         existing = loaded
                 except (OSError, ValueError):
                     existing = []
-            existing.extend(attachments)
+            seen_att_ids = set()
+            for it in existing:
+                rec = it.get("record") if isinstance(it, dict) and isinstance(it.get("record"), dict) else {}
+                rid = str(rec.get("frontier_id") or rec.get("probe_id") or "")
+                if rid:
+                    seen_att_ids.add(rid)
+            for it in attachments:
+                rec = it.get("record") if isinstance(it.get("record"), dict) else {}
+                rid = str(rec.get("frontier_id") or rec.get("probe_id") or "")
+                if rid:
+                    attached_ids.add(rid)
+                    if rid in seen_att_ids:
+                        continue
+                    seen_att_ids.add(rid)
+                existing.append(it)
             ArtifactManager(run_path, conn).publish_artifact(
                 run_id,
                 CONNECT_ATTACHMENTS_ARTIFACT_KIND,
@@ -4098,17 +3829,6 @@ class AuditService:
                     # Pending findings carry the pending rating shape only:
                     # repair urgency / unfabricated factor reasons are dropped
                     # (SYSTEM_DESIGN §3.3: needs_validation carries V1-V3).
-                    r0 = f.get("rating")
-                    if isinstance(r0, dict):
-                        for k in ("calculated_urgency", "final_urgency", "factor_reasons", "adjustment"):
-                            r0.pop(k, None)
-                        if not r0.get("validation_priority"):
-                            from auditkit.contracts.semantic_validator import (
-                                calculate_validation_priority as _cvp,
-                            )
-                            r0["validation_priority"] = _cvp(
-                                int(r0.get("impact") or 3), int(r0.get("exploitability") or 3)
-                            )
                     hist = f.setdefault("evidence_history", [])
                     if isinstance(hist, list):
                         hist.append({
@@ -4296,47 +4016,11 @@ class AuditService:
             "read_errors": read_errors,
         }
 
+    @staticmethod
     def _normalize_counter_evidence_anchors(
-        self, run_path: Path, anchors: Any
+        run_path: Path, anchors: Any
     ) -> List[Dict[str, Any]]:
-        """Complete counter-evidence anchors into the authoritative anchor shape.
-
-        The finding schema requires verifiable snapshot pointers (snapshot_id,
-        path, line_start, line_end, file_sha256, optional symbol). External
-        adjudication inputs and legacy fallbacks carry looser shapes; the
-        program completes them from the frozen snapshot manifest (path →
-        sha256, snapshot_id) and drops keys outside the closed anchor set.
-        """
-        manifest_path = run_path / "snapshot" / "manifest.json"
-        snapshot_id = ""
-        sha_by_path: Dict[str, str] = {}
-        try:
-            mf = json.loads(manifest_path.read_text(encoding="utf-8"))
-            snapshot_id = str(mf.get("snapshot_id") or "")
-            for entry in mf.get("files") or []:
-                if isinstance(entry, dict) and entry.get("path"):
-                    sha_by_path[str(entry["path"])] = str(entry.get("sha256") or "")
-        except (OSError, ValueError):
-            pass
-        out: List[Dict[str, Any]] = []
-        for a in anchors or []:
-            if not isinstance(a, dict):
-                continue
-            path = str(a.get("path") or "")
-            line_start = int(a.get("line_start", a.get("line", 0)) or 0)
-            line_end = int(a.get("line_end", a.get("line", line_start)) or line_start)
-            norm: Dict[str, Any] = {
-                "snapshot_id": str(a.get("snapshot_id") or snapshot_id),
-                "path": path,
-                "line_start": line_start,
-                "line_end": line_end,
-                "file_sha256": str(a.get("file_sha256") or sha_by_path.get(path, "")),
-            }
-            sym = str(a.get("symbol") or "")
-            if sym:
-                norm["symbol"] = sym
-            out.append(norm)
-        return out
+        return pipeline_ops.normalize_counter_evidence_anchors(run_path, anchors)
 
     @staticmethod
     def _attach_variant_search(
@@ -4345,70 +4029,16 @@ class AuditService:
         *,
         max_files: int = VARIANT_SEARCH_MAX_FILES,
     ) -> None:
-        """Run the bounded variant search and record it on the finding (DSR-062).
-
-        Writes ``variants`` plus the honest ``variant_search`` coverage record:
-        snapshot paths beyond the read cap and unreadable files are recorded
-        as truncation with reasons instead of being silently dropped, and every
-        variant carries requires_independent_verification=True (sharing the
-        same sink never counts as independent confirmation).
-
-        Requirements: SWR-008(同sink非确认) / DSR-062(截断如实记录)
-        """
-        search = bounded_variant_search(
-            snapshot_data["files"],
+        return pipeline_ops.attach_variant_search(
             finding,
-            max_variants=VARIANT_SEARCH_MAX_VARIANTS,
+            snapshot_data,
             max_files=max_files,
+            max_variants=VARIANT_SEARCH_MAX_VARIANTS,
         )
-        reasons = [search["reason"]] if search["reason"] else []
-        unsearched = list(search["unsearched_files"])
-        if snapshot_data["unsearched_files"]:
-            unsearched.extend(snapshot_data["unsearched_files"])
-            reasons.append(
-                f"Snapshot read cap {max_files}: read "
-                f"{len(snapshot_data['files'])} of {snapshot_data['total_files']} "
-                "manifest files; the remaining paths were not searched."
-            )
-        if snapshot_data["read_errors"]:
-            reasons.append(
-                f"{len(snapshot_data['read_errors'])} snapshot file(s) skipped "
-                "because they could not be read: "
-                + "; ".join(snapshot_data["read_errors"])
-            )
-        truncated = bool(
-            search["truncated"] or snapshot_data["unsearched_files"] or snapshot_data["read_errors"]
-        )
-        # V2.1 finding schema: `variants` is a closed string array (stable
-        # "path:line" identifiers); the rich match records live inside the
-        # free-form `variant_search` object (`matches`).
-        finding["variants"] = [
-            f"{v.get('path', '')}:{v.get('line', '')}" for v in search["variants"]
-        ]
-        finding["variant_search"] = {
-            "schema_version": "2.1",
-            "matches": search["variants"],
-            "searched_files": search["searched_files"],
-            "total_files": snapshot_data["total_files"],
-            "truncated": truncated,
-            "reason": "; ".join(reasons),
-            "unsearched_files": unsearched,
-        }
 
-    # ------------------------------------------------------------------
-    # DSR-061 wiring: independent second opinion for High/Critical findings.
-    # ------------------------------------------------------------------
     @staticmethod
     def _second_opinion_strategy(run_path: Optional[Path]) -> str:
-        """Second-opinion strategy from the run config (`SWR21-020`): heterogeneous preferred."""
-        cfg: Dict[str, Any] = {}
-        if run_path is not None:
-            try:
-                cfg = json.loads((Path(run_path) / "config.json").read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, ValueError):
-                cfg = {}
-        mode = cfg.get("second_opinion_mode") if isinstance(cfg, dict) else None
-        return mode if mode in SECOND_OPINION_STRATEGY_CONTRACTS else "heterogeneous"
+        return pipeline_ops.second_opinion_strategy(run_path)
 
     @staticmethod
     def _resolve_framework_packs(cfg: Dict[str, Any], target_path: Path) -> List[str]:
@@ -4432,22 +4062,24 @@ class AuditService:
                 resolved.append(str(root))
         return resolved
 
-    def _active_card_ids(self) -> frozenset:
+    def _active_card_ids(self, run_path: Optional[Path] = None) -> frozenset:
         """Closed set of active knowledge-card ids for cards_cited membership checks.
 
-        Cached process-wide: the catalog is read-only skill asset data
-        (SWR21-022), so one load per service instance suffices.
+        Includes enabled `framework_packs` when `run_path` is provided (SDR21-032).
         """
-        if self._active_card_ids_cache is None:
-            try:
-                self._active_card_ids_cache = frozenset(
-                    KnowledgeCatalog(self.knowledge_dir).active_card_ids()
-                )
-            except (OSError, ValueError):
-                # Honest degradation: without the catalog the membership check
-                # cannot run; the validator then enforces format only.
-                self._active_card_ids_cache = frozenset()
-        return self._active_card_ids_cache
+        if run_path is None:
+            if self._active_card_ids_cache is None:
+                try:
+                    self._active_card_ids_cache = frozenset(
+                        KnowledgeCatalog(self.knowledge_dir).active_card_ids()
+                    )
+                except (OSError, ValueError):
+                    self._active_card_ids_cache = frozenset()
+            return self._active_card_ids_cache
+        try:
+            return frozenset(self._knowledge_catalog(run_path).active_card_ids())
+        except (OSError, ValueError):
+            return frozenset()
 
     def _knowledge_catalog(
         self,
@@ -4651,6 +4283,10 @@ class AuditService:
         strategy = spec.get("second_opinion_strategy")
         if strategy in SECOND_OPINION_STRATEGY_CONTRACTS and isinstance(adjudicated.get("second_opinion"), dict):
             adjudicated["second_opinion"]["strategy"] = strategy
+            if strategy == "reverse_challenge":
+                adjudicated["second_opinion"]["perspective"] = "single_model_reverse_challenge"
+                if reason:
+                    adjudicated["second_opinion"]["counter_hypothesis"] = str(reason)
         if strategy == "heterogeneous":
             mode_row = conn.execute(
                 "SELECT mode FROM attempts WHERE attempt_id = ?", (claim["attempt_id"],)
@@ -4861,6 +4497,7 @@ class AuditService:
             f"\"task_id\": \"{claim['task_id']}\", "
             f"\"attempt_id\": \"{claim['attempt_id']}\", "
             f"\"kind\": \"{packet.get('task_kind', 'hunt')}\", "
+            "\"cards_cited\": [\"<lang>-<nn>\" or \"other:<tag>\"], "
             "\"coverage\": [{\"schema_version\": \"2.1\", "
             f"\"snapshot_id\": \"{packet.get('snapshot_id', '')}\", "
             f"\"unit_id\": \"{packet.get('unit_id', '')}\", "
@@ -4898,138 +4535,28 @@ class AuditService:
     def _estimate_range_chars(
         ranges: Any, mf_widths: Dict[str, "tuple[int, int]"], default_per_line: Optional[int] = None
     ) -> int:
-        """Estimated rendered characters for a list of {path, line_start, line_end} ranges.
-
-        `default_per_line` defaults to `_CONTINUATION_DEFAULT_CHARS_PER_LINE`
-        (single source of the fallback width; sf-009 audit Q8-6).
-        """
         if default_per_line is None:
             default_per_line = AuditService._CONTINUATION_DEFAULT_CHARS_PER_LINE
-        est = 0
-        for rr in ranges or []:
-            if not isinstance(rr, dict):
-                continue
-            rpath = str(rr.get("path") or "")
-            rs = int(rr.get("line_start", 1) or 1)
-            re_ = int(rr.get("line_end", rs) or rs)
-            nb, nl = mf_widths.get(rpath, (0, 0))
-            per_line = (max(1, nb // nl) if nb else default_per_line) + 8
-            est += max(1, re_ - rs + 1) * per_line
-        return est
+        return patch_ops.estimate_range_chars(ranges, mf_widths, default_per_line)
 
     @staticmethod
     def _effective_packet_max_chars(cfg: Any) -> int:
-        """Effective per-packet character cap, with explicit precedence (`RUN-LESSONS sf-002`):
+        return patch_ops.effective_packet_max_chars(cfg)
 
-        1. ``packet_max_chars``   — direct operator knob (highest, honest wiring;
-           the historical 16000 hard default was invisible to configured
-           ``packet_continuation_budget_chars``, which only feeds the splitter).
-        2. ``context_window_tokens`` — scale from a declared host context window
-           (existing behavior, kept for compatibility).
-        3. ``16000`` — PacketBuilder hard default.
-        """
-        if isinstance(cfg, dict):
-            pmc = cfg.get("packet_max_chars")
-            if isinstance(pmc, int) and not isinstance(pmc, bool) and pmc >= 16000:
-                return int(pmc)
-            cwt = cfg.get("context_window_tokens")
-            if isinstance(cwt, int) and not isinstance(cwt, bool) and cwt > 0:
-                code_tokens = min(50000, int(cwt * 0.2))
-                return max(16000, (FIXED_PROMPT_TOKEN_ESTIMATE + code_tokens) * 4)
-        return 16000
-
-    PROBE_CACHE_TTL_SECONDS = 3600
-    # RUN-LESSONS M2 (2026-12-13): a baseline-failed probe result must NOT
-    # pin the run at concurrency 1 for the full cache TTL -- one transient
-    # 429 during a real run's probe locked the dispatch tail at concurrency 1
-    # for hours. The conservative ceiling-0 verdict stays (local failure does
-    # not prove concurrency), but its cache entry expires quickly so the
-    # next driver start re-probes once the transient outage passes.
-    PROBE_BASELINE_FAILED_TTL_SECONDS = 600
-
-    STRONG_SIGNAL_CATEGORY_MARKERS = (
-        # Security-declaring an unexamined category in these domains stays a
-        # completeness blocker (sf-009 audit F9 compensating control): a worker
-        # must not be able to declare "auth/crypto/token surface unexamined"
-        # and still reach complete. Ordinary out-of-snapshot scope stays
-        # disclosed as declared_scope_categories.
-        "auth",
-        "permission",
-        "token",
-        "secret",
-        "credential",
-        "password",
-        "crypt",
-        "verif",
-        # 2026-12-23 append-only tuning batch (STRONG-SIGNAL-CO-OCCURRENCE
-        # analysis over 10 real campaigns, 4,529 unexamined declarations:
-        # only 23% were classified strong-signal by the 8-word list above).
-        # All 12 additions clear the >=2-independent-run admission bar
-        # (Tier-1 injection/deserial/overflow/traversal 7-9/10 runs;
-        # Tier-2 race/xxe/privilege/xss/csrf/redos/spoof/symlink 3-4/10).
-        # Substring matching keeps the existing mechanism: false positives
-        # only enlarge the disclosure surface (D3b residual, non-blocking);
-        # Tier-3 (memcpy/extractall/rce) intentionally deferred.
-        "injection",
-        "deserial",
-        "overflow",
-        "traversal",
-        "race",
-        "xxe",
-        "privilege",
-        "xss",
-        "csrf",
-        "redos",
-        "spoof",
-        "symlink",
-    )
+    PROBE_CACHE_TTL_SECONDS = dispatch_ops.PROBE_CACHE_TTL_SECONDS
+    PROBE_BASELINE_FAILED_TTL_SECONDS = dispatch_ops.PROBE_BASELINE_FAILED_TTL_SECONDS
+    STRONG_SIGNAL_CATEGORY_MARKERS = patch_ops.STRONG_SIGNAL_CATEGORY_MARKERS
 
     @classmethod
     def _is_strong_signal_unexamined(cls, text: str) -> bool:
-        t = (text or "").lower()
-        return any(marker in t for marker in cls.STRONG_SIGNAL_CATEGORY_MARKERS)
+        return patch_ops.is_strong_signal_unexamined(text, cls.STRONG_SIGNAL_CATEGORY_MARKERS)
 
     @staticmethod
     def _plan_unit_missing_ranges(
         plan_units: List[Dict[str, Any]],
         ctx_intervals_by_path: Dict[str, List[Tuple[int, int]]],
     ) -> Dict[str, List[Dict[str, Any]]]:
-        """Per ORIGINAL plan unit: subtract recorded ``context_supplied`` intervals
-        from the planned ranges (`A1` single predicate).
-
-        The ONE shared reconciliation used by finalize gap accounting,
-        the hole list, and patch-hole enqueue. Semantics (previously the two
-        call sites disagreed): a unit with planned ranges and NO recorded
-        intervals for a path contributes that path's FULL planned ranges as
-        missing -- "no records" is never interpreted as "nothing to audit".
-        Inventory-only units are excluded (nothing required of them).
-        Returns ``{unit_id: [missing range dicts]}`` for units with holes.
-        """
-        from auditkit.reporting.coverage import subtract_intervals
-
-        out: Dict[str, List[Dict[str, Any]]] = {}
-        for pu in plan_units or []:
-            if not isinstance(pu, dict):
-                continue
-            uid = str(pu.get("unit_id") or "")
-            if not uid or uid.startswith("cont:") or pu.get("batch_kind") == "continuation":
-                continue
-            if pu.get("disposition", "deep_audit") == "inventory_only":
-                continue
-            missing: List[Dict[str, Any]] = []
-            for rng in pu.get("ranges") or []:
-                if not isinstance(rng, dict):
-                    continue
-                rpath = str(rng.get("path") or "")
-                rs, re_ = int(rng.get("line_start") or 0), int(rng.get("line_end") or 0)
-                if rpath and rs >= 1 and re_ >= rs:
-                    missing.extend(
-                        {"path": rpath, "line_start": a, "line_end": b}
-                        for a, b in subtract_intervals([(rs, re_)], ctx_intervals_by_path.get(rpath, []))
-                    )
-            if missing:
-                out[uid] = missing
-        return out
+        return patch_ops.plan_unit_missing_ranges(plan_units, ctx_intervals_by_path)
 
     def _enqueue_patch_hole_tasks(
         self, conn: Any, run_path: Path, run_id: str
@@ -5216,77 +4743,24 @@ class AuditService:
 
     @staticmethod
     def _parse_concurrency(value: Any) -> Any:
-        """Parse `--concurrency`: a positive int (or digit string) or the literal 'auto'."""
-        if isinstance(value, int) and not isinstance(value, bool):
-            if value < 1:
-                raise InvalidInputError(f"--concurrency must be >= 1, got {value}")
-            return value
-        if isinstance(value, str):
-            text = value.strip().lower()
-            if text == "auto":
-                return "auto"
-            try:
-                n = int(text)
-            except ValueError:
-                raise InvalidInputError(
-                    f"--concurrency must be an integer or 'auto', got {value!r}"
-                ) from None
-            if n < 1:
-                raise InvalidInputError(f"--concurrency must be >= 1, got {n}")
-            return n
-        raise InvalidInputError(f"--concurrency must be an integer or 'auto', got {value!r}")
+        return dispatch_ops.parse_concurrency(value)
 
     @classmethod
     def _load_concurrency_probe(cls, run_path: Path, ttl_seconds: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        """Fresh (mtime-based) probe summary from probes/concurrency.json, else None.
-
-        Resume cycles reuse the probed ceiling instead of re-spending probe
-        calls; stale or corrupt caches are ignored and re-probed (`sf-010`).
-        A `baseline_failed` summary expires on a much SHORTER TTL
-        (`PROBE_BASELINE_FAILED_TTL_SECONDS`): the verdict is honest but its
-        evidence (one transient local outage) does not warrant pinning the
-        next driver start at the conservative floor for a full hour
-        (RUN-LESSONS M2).
-        """
-        path = Path(run_path) / "probes" / "concurrency.json"
-        try:
-            obj = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not (isinstance(obj, dict) and obj.get("ceiling") is not None):
-            return None
-        if ttl_seconds is None:
-            ttl_seconds = (
-                cls.PROBE_BASELINE_FAILED_TTL_SECONDS
-                if obj.get("stop_reason") == "baseline_failed"
-                else cls.PROBE_CACHE_TTL_SECONDS
-            )
-        try:
-            age = time.time() - path.stat().st_mtime
-            if age > ttl_seconds:
-                return None
-        except OSError:
-            return None
-        return obj
-
-    @staticmethod
-    def _save_concurrency_probe(run_path: Path, summary: Dict[str, Any]) -> None:
-        (Path(run_path) / "probes").mkdir(parents=True, exist_ok=True)
-        (Path(run_path) / "probes" / "concurrency.json").write_text(
-            json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False)
+        return dispatch_ops.load_concurrency_probe(
+            run_path,
+            ttl_seconds,
+            default_ttl=cls.PROBE_CACHE_TTL_SECONDS,
+            baseline_failed_ttl=cls.PROBE_BASELINE_FAILED_TTL_SECONDS,
         )
 
     @staticmethod
-    def _derive_task_timeout(cfg: Any) -> int:
-        """Derive the per-task time budget from the packet budget (`RUN-LESSONS sf-003`).
+    def _save_concurrency_probe(run_path: Path, summary: Dict[str, Any]) -> None:
+        return dispatch_ops.save_concurrency_probe(run_path, summary)
 
-        The 120s adapter default clamped every real worker dispatch in a
-        real-target run series' first pass -- 18 consecutive identical-wall-clock
-        timeouts tripped the outage breaker on a healthy host. ~300 chars/second
-        of packet throughput plus startup margin, clamped to [600, 3600]s.
-        """
-        packet_max = AuditService._effective_packet_max_chars(cfg)
-        return max(600, min(3600, 120 + packet_max // 300))
+    @staticmethod
+    def _derive_task_timeout(cfg: Any) -> int:
+        return dispatch_ops.derive_task_timeout(AuditService._effective_packet_max_chars(cfg))
 
     def _packet_builder_for_run(self, run_path: Path) -> PacketBuilder:
         """Build a PacketBuilder whose `max_chars` follows the run config precedence."""
@@ -5870,7 +5344,7 @@ class AuditService:
                 with db_lock:
                     with contextlib.closing(self._open_run_db(run_path)) as conn:
                         TaskQueue(conn).fail_attempt(
-                            claim["attempt_id"], "HOST_AUTH_ERROR", e.message, retryable=True
+                            claim["attempt_id"], "HOST_AUTH_ERROR", e.message, retryable=False
                         )
                         cur = conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
                         if cur and cur["state"] == "active":
@@ -5934,7 +5408,7 @@ class AuditService:
             else:
                 result = outcome
                 usage = self.build_usage(
-                    adapter,
+                    None,
                     claim["attempt_id"],
                     dimension=usage_dimension,
                     unit=usage_unit,
@@ -5955,10 +5429,7 @@ class AuditService:
                         hold_lock=not _holds_long_lock,
                     )
             except (ValidationRejected, InvalidInputError, StaleAttemptError) as e:
-                _report_failure_safe(
-                    claim,
-                    HostFailureError(f"worker submission rejected: {e.message}", retryable=True),
-                )
+                _report_failure_safe(claim, e)
                 with ctrl_lock:
                     ctrl.on_failure()
                     counters["failed"] += 1
@@ -6062,183 +5533,35 @@ class AuditService:
         return summary
 
     def _peek_next_task_kind(self, run_id: str, run_dir: str | Path) -> Optional[str]:
-        """Kind of the task the next claim would serve (advisory peek).
-
-        Mirrors the claim query's ordering (priority DESC, task_id ASC) so a
-        family-capped dispatch slot can decide whether claiming is allowed
-        BEFORE taking a lease. Advisory only: a queue change between the peek
-        and the claim is resolved by the caller's post-claim cap guard
-        (release + stopped), never by executing past a cap.
-
-        Requirements: SWR-019(预算约束), SWR-022(共用调度) / DA-06 决策③(维度感知上限)
-        """
-        conn = self._open_run_db(run_dir)
-        try:
-            row = conn.execute(
-                "SELECT kind FROM tasks WHERE run_id = ? AND state IN ('pending', 'failed', 'queued') "
-                "ORDER BY priority DESC, task_id ASC LIMIT 1",
-                (run_id,),
-            ).fetchone()
-            return row["kind"] if row else None
-        finally:
-            conn.close()
+        with contextlib.closing(self._open_run_db(run_dir)) as conn:
+            return dispatch_ops.peek_next_task_kind(conn, run_id)
 
     @staticmethod
     def _provisional_findings_snapshot(conn: Any, run_id: str) -> Dict[str, Any]:
-        """Mid-run finding counts by verdict, BEFORE finalize calibration (RUN-LESSONS 4run L5).
-
-        P0-P3 ratings are computed at finalize (the rating engine needs the
-        full candidate set as its denominator), so mid-run status deliberately
-        exposes verdict counts only and says so — a campaign operator can
-        triage volume without mistaking these for final ratings.
-        """
-        counts: Dict[str, int] = {"confirmed": 0, "needs_validation": 0, "rejected": 0}
-        try:
-            for row in conn.execute(
-                "SELECT verdict, count(*) AS cnt FROM findings WHERE run_id = ? GROUP BY verdict",
-                (run_id,),
-            ):
-                v = str(row["verdict"])
-                if v in counts:
-                    counts[v] = int(row["cnt"])
-        except Exception:  # noqa: BLE001 — advisory projection only
-            pass
-        counts["basis"] = "ledger adjudication rows; P0-P3 ratings are computed at finalize"
-        return counts
+        return dispatch_ops.provisional_findings_snapshot(conn, run_id)
 
     def _dispatch_stop_reason(self, run_id: str, run_dir: str | Path) -> str:
-        """Disambiguate an empty-claim stop honestly using 3-bucket state & gap events.
-
-        ``hunt_throttled_verify_starved`` (RUN-LESSONS 4run L1): the calibrated
-        candidate-density backpressure flag is on while only Hunt work remains
-        queued — dispatch stalls by design until the Verify budget is topped up,
-        and the envelope must say so instead of the causeless
-        ``paused_or_blocked``.
-        """
         with contextlib.closing(self._open_run_db(run_dir)) as conn:
-            row = conn.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-            if row is None or row["state"] != "active":
-                return "paused_or_blocked"
-            queued = conn.execute(
-                "SELECT count(*) AS cnt FROM tasks WHERE run_id = ? AND state IN ('pending', 'failed', 'queued')",
-                (run_id,),
-            ).fetchone()["cnt"]
-            if queued == 0:
-                return "queue_drained"
-            ledger = BudgetLedger(conn)
-            b1 = ledger.get_remaining(run_id, BUCKET_1_HUNT)
-            b2 = ledger.get_remaining(run_id, BUCKET_2_VERIFY)
-            if b1 <= 0 and b2 > 0:
-                return "verification_reserve_exhausted"
-            budget_gap = conn.execute(
-                "SELECT payload_json FROM events WHERE run_id = ? AND event_type = 'analysis_gap_recorded' "
-                "AND payload_json LIKE '%budget_exhausted%'",
-                (run_id,),
-            ).fetchall()
-            if budget_gap or b1 <= 0 or b2 <= 0:
-                return "budget_exhausted"
-            if self._hunt_throttled_starved(ledger, conn, run_id):
-                return "hunt_throttled_verify_starved"
-            return "paused_or_blocked"
+            return dispatch_ops.dispatch_stop_reason(conn, run_id)
 
     @staticmethod
     def _hunt_throttled_starved(ledger: BudgetLedger, conn: sqlite3.Connection, run_id: str) -> bool:
-        """True when the backpressure throttle flag is on and only Hunt work remains queued.
-
-        Strictly ``kind == 'hunt'`` (hunt and ``patch:`` tasks share the kind):
-        a recon-only queue with the flag on is a different stall shape — the
-        flag cannot legitimately be on before calibration has consumed recon,
-        and mislabeling it as Hunt starvation would lie about the blocker
-        (self-review finding, 2026-12-22 skill health check).
-        """
-        if not ledger.is_hunt_throttled(run_id):
-            return False
-        counts = conn.execute(
-            "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? "
-            "AND state IN ('pending', 'failed', 'queued') GROUP BY kind",
-            (run_id,),
-        ).fetchall()
-        kind_counts = {row["kind"]: int(row["cnt"]) for row in counts}
-        pending_verify = int(kind_counts.get("verify", 0))
-        pending_hunt = int(kind_counts.get("hunt", 0))
-        return pending_verify == 0 and pending_hunt > 0
+        return dispatch_ops.hunt_throttled_starved(ledger, conn, run_id)
 
     @staticmethod
     def _max_event_seq(run_dir: str | Path) -> int:
-        """Latest event seq (0 when the ledger has no events yet)."""
-        try:
-            db_path = Path(run_dir) / "events.db"
-            if not db_path.is_file():
-                return 0
-            with contextlib.closing(get_db_connection(db_path)) as conn:
-                row = conn.execute("SELECT coalesce(max(seq), 0) AS s FROM events").fetchone()
-                return int(row["s"]) if row is not None else 0
-        except Exception:  # noqa: BLE001 — histogram is advisory; a read failure must not kill dispatch
-            return 0
+        return dispatch_ops.max_event_seq(run_dir)
 
     @staticmethod
     def _classify_failure_reason(error_code: str, reason: str) -> str:
-        """Deterministic failure-cause classification for the run envelope histogram.
-
-        Mirrors the four cause families a campaign operator needs to tell apart
-        at a glance (RUN-LESSONS 4run L4): account rate limiting, worker schema
-        rejections, timeouts, and everything else the host reported.
-        """
-        code = (error_code or "").strip().lower()
-        text = (reason or "").lower()
-        if "rate limited" in text or "429" in text:
-            return "rate_limited"
-        if "violates" in text or "validation error" in text or "schema.json" in text:
-            return "schema_rejected"
-        if code.startswith("auth") or "hostauth" in code:
-            return "auth"
-        if code == "timeout" or "timed out" in text:
-            return "timeout"
-        return "host_failure"
+        return dispatch_ops.classify_failure_reason(error_code, reason)
 
     def _dispatch_failure_histogram(self, run_dir: str | Path, since_seq: int) -> Dict[str, int]:
-        """Classify this session's attempt_failed events into a reason histogram."""
-        histogram: Dict[str, int] = {}
-        try:
-            with contextlib.closing(get_db_connection(Path(run_dir) / "events.db")) as conn:
-                rows = conn.execute(
-                    "SELECT payload_json FROM events WHERE event_type = 'attempt_failed' AND seq > ? ORDER BY seq",
-                    (int(since_seq),),
-                ).fetchall()
-        except Exception:  # noqa: BLE001 — advisory telemetry only
-            return histogram
-        for row in rows:
-            try:
-                payload = json.loads(row["payload_json"])
-            except (TypeError, ValueError):
-                continue
-            category = self._classify_failure_reason(
-                str(payload.get("error_code") or ""), str(payload.get("reason") or "")
-            )
-            histogram[category] = histogram.get(category, 0) + 1
-        return histogram
+        return dispatch_ops.dispatch_failure_histogram(run_dir, since_seq)
 
     def _blocked_on_snapshot(self, run_dir: str | Path, run_id: str) -> Dict[str, Any]:
-        """Read-only stall disclosure: what remains queued and which bucket is starving."""
         with contextlib.closing(self._open_run_db(run_dir)) as conn:
-            ledger = BudgetLedger(conn)
-            kind_rows = conn.execute(
-                "SELECT kind, count(*) AS cnt FROM tasks WHERE run_id = ? "
-                "AND state IN ('pending', 'failed', 'queued') GROUP BY kind",
-                (run_id,),
-            ).fetchall()
-            kind_counts = {row["kind"]: int(row["cnt"]) for row in kind_rows}
-            pending_total = sum(kind_counts.values())
-            snapshot: Dict[str, Any] = {
-                "pending_tasks": pending_total,
-                "bucket_1_hunt_remaining": ledger.get_remaining(run_id, BUCKET_1_HUNT),
-                "bucket_2_verify_remaining": ledger.get_remaining(run_id, BUCKET_2_VERIFY),
-                "bucket_3_escalate_remaining": ledger.get_remaining(run_id, BUCKET_3_ESCALATE),
-                "hunt_throttled": ledger.is_hunt_throttled(run_id),
-            }
-            if pending_total:
-                snapshot["pending_kinds"] = {k: v for k, v in sorted(kind_counts.items())}
-            return snapshot
+            return dispatch_ops.blocked_on_snapshot(conn, run_id)
 
     def status(self, run_id: str, run_dir: Optional[str | Path] = None) -> Dict[str, Any]:
         """Lock-free read-only projection of run state, coverage denominators, 3 buckets, and unknown capabilities."""
@@ -6267,7 +5590,7 @@ class AuditService:
                 SELECT count(*) AS cnt FROM attempts a
                 JOIN tasks t ON a.task_id = t.task_id
                 WHERE t.run_id = ? AND a.status IN ('claimed', 'running')
-                  AND (a.expires_at IS NULL OR a.expires_at >= ?)
+                  AND (a.expires_at IS NULL OR a.expires_at = 'driver-no-lease' OR a.expires_at >= ?)
                 """,
                 (eff_run_id, utc_now_iso()),
             ).fetchone()["cnt"]
@@ -6420,15 +5743,20 @@ class AuditService:
         specs: list = top_up if isinstance(top_up, list) else [top_up]
         pairs: list = []
         for spec in specs:
-            if isinstance(spec, dict):
-                bucket = str(spec.get("bucket") or "")
-                amount = int(spec.get("amount") or 0)
-            elif isinstance(spec, str) and "=" in spec:
-                b_str, a_str = spec.split("=", 1)
-                bucket = b_str.strip()
-                amount = int(a_str.strip())
-            else:
-                raise InvalidInputError(f"Invalid --top-up specification '{spec}'; expected '<bucket>=<N>'")
+            try:
+                if isinstance(spec, dict):
+                    bucket = str(spec.get("bucket") or "")
+                    amount = int(spec.get("amount") or 0)
+                elif isinstance(spec, str) and "=" in spec:
+                    b_str, a_str = spec.split("=", 1)
+                    bucket = b_str.strip()
+                    amount = int(a_str.strip())
+                else:
+                    raise InvalidInputError(f"Invalid --top-up specification '{spec}'; expected '<bucket>=<N>'")
+            except (ValueError, TypeError) as exc:
+                raise InvalidInputError(
+                    f"Invalid --top-up amount in '{spec}'; expected positive integer"
+                ) from exc
             if amount <= 0:
                 raise InvalidInputError(f"--top-up amount must be positive, got {amount}")
             pairs.append((bucket, amount))
@@ -6529,8 +5857,8 @@ class AuditService:
         run_path = Path(run_dir)
         self._require_events_db(run_path)
 
-        if sum(x is not None for x in (top_up, cede_verify)) + (1 if patch_holes else 0) > 1:
-            raise InvalidInputError("--top-up, --cede-verify and --patch-holes are mutually exclusive")
+        if sum(x is not None for x in (top_up, cede_verify)) + (1 if patch_holes else 0) + (1 if salvage else 0) > 1:
+            raise InvalidInputError("--salvage, --top-up, --cede-verify and --patch-holes are mutually exclusive")
         top_up_pairs = self._parse_top_up(top_up) if top_up is not None else None
         if patch_holes:
             # Dedicated patch-holes short-lock block: enqueues targeted hole
@@ -6606,7 +5934,7 @@ class AuditService:
                     eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)
                     cur_state = conn.execute("SELECT state FROM runs WHERE run_id = ?", (eff_run_id,)).fetchone()["state"]
                 ControlInbox(run_path).deposit(kind, {"run_id": eff_run_id, **inbox_payload})
-                return {
+                receipt_out: Dict[str, Any] = {
                     "run_id": eff_run_id,
                     "state": cur_state,
                     "queued_to_inbox": True,
@@ -6614,6 +5942,9 @@ class AuditService:
                     "bucket": bucket,
                     "amount": amount,
                 }
+                if kind == "top-up":
+                    receipt_out["pairs"] = list(inbox_payload["pairs"])
+                return receipt_out
             try:
                 with contextlib.closing(self._open_run_db(run_path)) as conn:
                     eff_run_id = self._resolve_run_id(conn, run_path, run_id or None)

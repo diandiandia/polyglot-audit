@@ -64,7 +64,7 @@ class TestFailAttemptUsageUnavailable(unittest.TestCase):
         ).fetchone()
         self.assertIsNotNone(row, "usage-unavailable row must exist for a failed attempt")
         self.assertEqual(row["availability"], "unavailable")
-        self.assertEqual(row["dimension"], "total_tokens")
+        self.assertEqual(row["dimension"], "tokens")
         self.assertEqual(row["source"], "program")
         self.assertIn("worker timed out", row["reason"])
 

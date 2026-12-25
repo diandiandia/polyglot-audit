@@ -484,7 +484,7 @@ class EventStore:
                     b_id = str(att.get("bucket_id") or (state["tasks"].get(tid) or {}).get("bucket_id") or "bucket_1_hunt")
                     amt = int(att.get("amount", 1) or 1)
                     state["budget_reserved"][b_id] = max(0, state["budget_reserved"].get(b_id, 0) - amt)
-                    state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + 1
+                    state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + amt
                 if tid in state["tasks"]:
                     state["tasks"][tid]["state"] = "done"
             elif ev_type == "attempt_failed":
@@ -498,7 +498,7 @@ class EventStore:
                     amt = int(att.get("amount", 1) or 1)
                     state["budget_reserved"][b_id] = max(0, state["budget_reserved"].get(b_id, 0) - amt)
                     if p.get("quarantined"):
-                        state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + 1
+                        state["budget_settled"][b_id] = state["budget_settled"].get(b_id, 0) + amt
                 if tid in state["tasks"] and state["tasks"][tid].get("state") != "done":
                     state["tasks"][tid]["state"] = "quarantined" if p.get("quarantined") else (
                         "failed" if p.get("retryable", True) else "quarantined"
@@ -604,8 +604,8 @@ class EventStore:
                 self._apply_projection(run_id, "gate_evaluated", int(gres.get("revision", replayed["revision"])), gres)
             for tid, tstate in replayed["tasks"].items():
                 self.conn.execute(
-                    "UPDATE tasks SET state = ? WHERE run_id = ? AND task_id = ?",
-                    (tstate.get("state", "pending"), run_id, tid),
+                    "UPDATE tasks SET state = ?, generation = COALESCE(?, generation) WHERE run_id = ? AND task_id = ?",
+                    (tstate.get("state", "pending"), tstate.get("generation"), run_id, tid),
                 )
             for aid, astate in replayed.get("attempts", {}).items():
                 self.conn.execute(

@@ -135,8 +135,8 @@ class HuntResultParser:
                     "gap_kind": "skipped_range_exhausted",
                     "range": dict(sr),
                     "retry_count": used_retries,
-                    "reason": f"Skipped range {key} exceeded max 1 auto-retry; blocks complete",
-                    "blocking_complete": True,
+                    "reason": f"Skipped range {key} exceeded max 1 auto-retry; disclosed as residual gap",
+                    "blocking_complete": False,
                 })
 
         for cat_obj in unexamined:
@@ -145,8 +145,8 @@ class HuntResultParser:
             analysis_gaps.append({
                 "gap_kind": "unexamined_category",
                 "category": cat,
-                "reason": f"Category '{cat}' left unexamined{reason_suffix} (no automatic retry); blocks complete",
-                "blocking_complete": True,
+                "reason": f"Category '{cat}' left unexamined{reason_suffix} (no automatic retry); disclosed as residual gap",
+                "blocking_complete": False,
             })
 
         out: Dict[str, Any] = {"schema_version": "2.1", "task_id": eff_task_id}
@@ -203,6 +203,8 @@ class HuntResultParser:
             _as_overflow_record(entry, task_id) for entry in overflow_entries
         ]
 
+        overflow_counts: Dict[str, int] = {}
+        overflow_reasons: Dict[str, str] = {}
         for rec in records:
             if not isinstance(rec, dict):
                 # RUN-LESSONS L-07 / O-01: real models emit records as bare
@@ -260,11 +262,8 @@ class HuntResultParser:
 
             if kind == "candidate":
                 if len(candidates) >= self.max_records:
-                    overflows.append({
-                        "dimension": "candidate",
-                        "estimated_count": len(records) - len(candidates),
-                        "reason": f"Candidate cap {self.max_records} reached for task {task_id}",
-                    })
+                    overflow_counts["candidate"] = overflow_counts.get("candidate", 0) + 1
+                    overflow_reasons["candidate"] = f"Candidate cap {self.max_records} reached for task {task_id}"
                     continue
                 c_id = rec.get("candidate_id") or f"cand-{uuid.uuid4().hex[:8]}"
                 rec["schema_version"] = "2.1"
@@ -274,11 +273,8 @@ class HuntResultParser:
 
             elif kind == "frontier":
                 if len(frontiers) >= self.max_records:
-                    overflows.append({
-                        "dimension": "frontier",
-                        "estimated_count": len(records) - len(frontiers),
-                        "reason": f"Frontier cap {self.max_records} reached for task {task_id}",
-                    })
+                    overflow_counts["frontier"] = overflow_counts.get("frontier", 0) + 1
+                    overflow_reasons["frontier"] = f"Frontier cap {self.max_records} reached for task {task_id}"
                     continue
                 f_id = rec.get("frontier_id") or f"front-{uuid.uuid4().hex[:8]}"
                 rec["schema_version"] = "2.1"
@@ -288,11 +284,8 @@ class HuntResultParser:
 
             elif kind == "sink_probe":
                 if len(sink_probes) >= self.max_records:
-                    overflows.append({
-                        "dimension": "sink_probe",
-                        "estimated_count": len(records) - len(sink_probes),
-                        "reason": f"SinkProbe cap {self.max_records} reached for task {task_id}",
-                    })
+                    overflow_counts["sink_probe"] = overflow_counts.get("sink_probe", 0) + 1
+                    overflow_reasons["sink_probe"] = f"SinkProbe cap {self.max_records} reached for task {task_id}"
                     continue
                 p_id = rec.get("probe_id") or f"probe-{uuid.uuid4().hex[:8]}"
                 rec["schema_version"] = "2.1"
@@ -300,6 +293,12 @@ class HuntResultParser:
                 rec.setdefault("provenance", {"hunt_tasks": [task_id]})
                 sink_probes.append(rec)
 
+        for dim, cnt in overflow_counts.items():
+            overflows.append({
+                "dimension": dim,
+                "estimated_count": cnt,
+                "reason": overflow_reasons[dim],
+            })
         return candidates, frontiers, sink_probes, overflows
 
 

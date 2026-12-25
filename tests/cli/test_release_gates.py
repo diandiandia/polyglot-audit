@@ -36,7 +36,7 @@ FULL_PASS_EVIDENCE = {
     },
     "GATE-02": {"status": "pass", "summary": "并发/崩溃/迟到提交/快照竞态夹具全部通过；文件系统适用范围已记录"},
     "GATE-03": {"status": "pass", "summary": "仅发布软预算/任务预算模式，未声称硬预算"},
-    "GATE-04": {"status": "pass", "summary": "150 类逐语言评审完成，留出语料已测量"},
+    "GATE-04": {"status": "pass", "summary": "160 类逐语言评审完成，留出语料已测量"},
     "GATE-05": {"status": "pass", "summary": "性能/成本/覆盖已在规定机器测量，缺失数据已公布"},
     "GATE-06": {"status": "pass", "summary": "导出字段与失败关闭行为已用合成反例测试"},
     "GATE-07": {"status": "pass", "summary": "Python 下限/Schema 子集/CLI+MCP 接口版本已确定"},

@@ -9,6 +9,7 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.3 and SWR21-006:
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -71,7 +72,7 @@ def detect_filesystem_type(
         parts = line.split()
         if len(parts) < 3:
             continue
-        mount_point = parts[1].replace("\\040", " ")
+        mount_point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[1])
         fs_type = parts[2].lower()
         norm_mount = os.path.normpath(mount_point)
         if resolved == norm_mount or (

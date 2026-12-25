@@ -96,9 +96,6 @@ def check_hygiene_exclusion(relpath: str) -> Tuple[bool, str, str]:
         if seg in HYGIENE_DIR_RULES:
             rule, reason = HYGIENE_DIR_RULES[seg]
             return True, rule, reason
-    if parts and parts[0] in HYGIENE_DIR_RULES:
-        rule, reason = HYGIENE_DIR_RULES[parts[0]]
-        return True, rule, reason
     ext = os.path.splitext(relpath)[1].lower()
     if ext in ARCHIVE_EXTENSIONS:
         return True, "hygiene_archive", f"Excluded archive extension ({ext})"
@@ -493,7 +490,7 @@ class SnapshotCollector:
 
         if total_bytes == 0:
             line_count, encoding = 0, "utf-8"
-        elif utf8_failed and has_nul:
+        elif has_nul:
             line_count, encoding = 0, "binary"
         elif utf8_failed:
             encoding = "latin1"
@@ -549,18 +546,19 @@ class SnapshotCollector:
         except ValueError:
             return False
 
-    def _scan_source_tree(self) -> Dict[str, Tuple[int, float]]:
-        entries: Dict[str, Tuple[int, float]] = {}
+    def _scan_source_tree(self) -> Dict[str, Tuple[int, int]]:
+        entries: Dict[str, Tuple[int, int]] = {}
+        pruned_dirs = {".git", ".hg", ".svn"}
         for root, dirs, files in os.walk(self.target_dir):
-            # Prune non-overridable VCS directories during traversal when safe, but keep entries for excluded log
+            dirs[:] = sorted(d for d in dirs if d not in pruned_dirs)
             for fname in files:
                 full_path = Path(root) / fname
                 try:
                     rel_path = full_path.relative_to(self.target_dir).as_posix()
                     canonical = validate_canonical_relpath(rel_path)
                     st = full_path.lstat()
-                    entries[canonical] = (st.st_size, st.st_mtime)
-                except (OSError, PathEscapeError):
+                    entries[canonical] = (st.st_size, st.st_mtime_ns)
+                except OSError:
                     continue
         return entries
 
@@ -782,9 +780,12 @@ class Collector:
     def _lock_and_verify_readonly(manifest: SnapshotManifest, snap_root: Path) -> bool:
         for mf in manifest.files:
             fpath = snap_root / mf["path"]
-            st_mode = fpath.stat().st_mode
-            os.chmod(fpath, st_mode & ~0o222)
-            verified_mode = fpath.stat().st_mode
+            try:
+                st_mode = fpath.stat().st_mode
+                os.chmod(fpath, st_mode & ~0o222)
+                verified_mode = fpath.stat().st_mode
+            except OSError:
+                return False
             if verified_mode & 0o222:
                 return False
         return True

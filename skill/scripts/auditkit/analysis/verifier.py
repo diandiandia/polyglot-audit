@@ -41,6 +41,7 @@ from auditkit.contracts.semantic_validator import (
     SemanticValidator,
     calculate_severity,
     calculate_validation_priority,
+    downgrade_to_e1,
 )
 from auditkit.inventory.languages import detect_language
 
@@ -560,6 +561,8 @@ class Verifier:
                 )
                 rating_dict.pop("calculated_urgency", None)
                 rating_dict.pop("final_urgency", None)
+                rating_dict.pop("factor_reasons", None)
+                rating_dict.pop("adjustment", None)
             rating_dict["validation_priority"] = calculate_validation_priority(impact, exploitability)
             closed_blockers, detail_blockers = _map_to_closed_blockers(blockers)
             eff_plan = validation_plan
@@ -796,35 +799,20 @@ class Verifier:
                 "anchor": second_opinion_anchor or {},
             },
         }
-        # Record the PRE-demotion level before overwriting (the E3 ratchet:
-        # demotion history must show E3 -> E1, never E1 -> E1).
-        prev_level = str(finding.get("evidence_level") or ("E2" if first_verdict == "confirmed" else "E1"))
-        finding["verdict"] = "needs_validation"
-        finding["evidence_level"] = "E1"
-        # Preserve both on-disk prove/<id>.json and the disputed prove_record for
-        # audit history alongside the E3 -> E1 ratchet (SD §4.7 / test_verifier_gates).
-        finding["blockers"] = ["insufficient_evidence"]
-        finding["validation_plan"] = (
+        # Single monotonic downgrade sink (`downgrade_to_e1`): preserve both
+        # on-disk prove/<id>.json and the disputed prove_record for audit
+        # history alongside the E3 -> E1 ratchet (SD §4.7 / test_verifier_gates).
+        downgraded = downgrade_to_e1(
+            finding,
+            reason=f"second opinion conflict demotion: {first_verdict} vs {second_opinion_verdict}",
+            attempt_id=str((finding.get("provenance") or {}).get("verify_attempt_id") or "second-opinion"),
+            preserve_prove_record=True,
+        )
+        downgraded["validation_plan"] = (
             f"Resolve conflict ({first_verdict} vs {second_opinion_verdict}: "
             f"{second_opinion_reason}) via dynamic execution or manual inspection"
         )
-        finding.setdefault("evidence_history", []).append({
-            "from_level": prev_level,
-            "to_level": "E1",
-            "attempt_id": str((finding.get("provenance") or {}).get("verify_attempt_id") or "second-opinion"),
-            "reason": f"second opinion conflict demotion: {first_verdict} vs {second_opinion_verdict}",
-            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        })
-        if "rating" in finding:
-            impact = finding["rating"]["impact"]
-            exploitability = finding["rating"]["exploitability"]
-            # SR-011 / DSR-028: a pending finding carries the validation
-            # priority only — the pre-demotion repair urgency is removed, not
-            # kept as a stale claim.
-            finding["rating"].pop("calculated_urgency", None)
-            finding["rating"].pop("final_urgency", None)
-            finding["rating"]["validation_priority"] = calculate_validation_priority(impact, exploitability)
-        return finding
+        return downgraded
 
     def adjudicate(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
         """Unified V2.1 adjudication entry point (`SD §4.7`, `SWR21-020`).
@@ -845,7 +833,12 @@ class Verifier:
             verify_att = str(bundle.get("verify_attempt_id") or ext.get("verify_attempt_id") or "").strip()
             if not verify_att:
                 raise InvalidInputError("External adjudication requires non-empty verify_attempt_id")
-            hunt_att = set((finding.get("provenance") or {}).get("hunt_attempt_ids") or [])
+            prov = finding.get("provenance") or {}
+            hunt_att = set(prov.get("hunt_attempt_ids") or [])
+            if prov.get("hunt_attempt_id"):
+                hunt_att.add(str(prov["hunt_attempt_id"]))
+            if bundle.get("hunt_attempt_id"):
+                hunt_att.add(str(bundle["hunt_attempt_id"]))
             if verify_att in hunt_att:
                 raise InvalidInputError("Adjudication verify_attempt_id must differ from hunt_attempt_id")
             prev_level = str(finding.get("evidence_level") or "E1")
@@ -853,6 +846,9 @@ class Verifier:
             finding["evidence_level"] = "E2" if verdict == "confirmed" else "E1"
             finding.setdefault("provenance", {})["verify_attempt_id"] = verify_att
             if verdict == "confirmed":
+                for opt_k in ("title", "source", "sink", "steps", "remediation", "languages", "guards", "attacker", "preconditions"):
+                    if opt_k in ext and ext[opt_k] is not None:
+                        finding[opt_k] = copy.deepcopy(ext[opt_k])
                 finding = RatingEngine.apply(
                     finding,
                     impact=ext.get("impact"),
@@ -861,7 +857,15 @@ class Verifier:
                     exploitability_why=ext.get("exploitability_why"),
                 )
             elif verdict == "rejected":
-                ce = ext.get("counter_evidence") or {"rationale": ext.get("reason") or "Externally rejected", "anchors": ext.get("anchors") or []}
+                ce = ext.get("counter_evidence") or {
+                    "rationale": ext.get("reason") or "Externally rejected",
+                    "anchors": ext.get("anchors") or [],
+                }
+                ce_anchors = ce.get("anchors") if isinstance(ce, dict) else None
+                if not isinstance(ce_anchors, list) or not ce_anchors:
+                    raise InvalidInputError(
+                        "External rejection requires at least one counter_evidence anchor"
+                    )
                 finding["counter_evidence"] = ce
             finding.setdefault("evidence_history", []).append({
                 "from_level": prev_level,
@@ -870,6 +874,7 @@ class Verifier:
                 "reason": str(ext.get("reason") or ext.get("external_facts") or "external adjudication"),
                 "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             })
+            self.validator.validate_finding(finding)
             return {"finding": finding, "gaps": []}
 
         candidate = bundle.get("candidate")

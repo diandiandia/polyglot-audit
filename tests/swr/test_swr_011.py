@@ -429,13 +429,14 @@ class TestSWR011(unittest.TestCase):
             blockers=["runtime deployment unknown"],
             validation_plan="probe the deployment",
         )
+        # Pending ratings omit factor_reasons per finding.schema.json $defs/rating
+        # (needs_validation carries observed numbers + validation_priority only; SWR21-030).
+        self.assertNotIn("factor_reasons", rated["rating"])
         self.assertEqual(
-            rated["rating"]["factor_reasons"],
-            {
-                "impact_why": "limited file overwrite on the studied path",
-                "exploitability_why": "authenticated session required",
-            },
+            rated["rating"]["validation_priority"],
+            calculate_validation_priority(3, 2),
         )
+        self.validator.validate_finding(rated)
 
 
     # -- no canned justification anywhere in the verifier (O-09) --------------

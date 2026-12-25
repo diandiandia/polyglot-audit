@@ -250,6 +250,8 @@ class ReportGenerator:
         else:
             anomalies_list = list(anomalies)
 
+        untrusted_texts = list((self_review_inputs or {}).get("untrusted_derived_texts") or [])
+        fidelity_stats_in = (self_review_inputs or {}).get("by_fidelity")
         sk_review_doc, portable_b2 = sr.metrics(
             run_id=self.run_id,
             generation_id=gen_marker,
@@ -258,6 +260,8 @@ class ReportGenerator:
             cost_metrics=cost_met,
             findings=findings_list,
             events=events_list,
+            untrusted_derived_texts=untrusted_texts or None,
+            fidelity_stats=fidelity_stats_in,
             protocol_overhead_inputs=(self_review_inputs or {}).get("protocol_overhead_inputs"),
             empty_receipt_bytes=(self_review_inputs or {}).get("empty_receipt_bytes"),
         )
@@ -284,6 +288,17 @@ class ReportGenerator:
         # the gates -- a G3/G4 rejection leaves nothing on disk.
         if extra_payloads:
             payloads.extend(tuple(p) for p in extra_payloads)
+            from auditkit.contracts.schema_validator import SchemaValidator, load_schema
+
+            for _p_kind, p_rel, _, p_content in payloads:
+                if p_rel == "candidates/chain-export.json":
+                    doc = json.loads(p_content.decode("utf-8"))
+                    violations = SchemaValidator(load_schema("dossier_export")).validate(doc)
+                    if violations:
+                        raise StorageError(
+                            f"staged layer-A payload {p_rel} violates dossier_export schema: "
+                            f"{'; '.join(str(v) for v in violations[:3])}"
+                        )
 
         # Evaluate G3-G4 BEFORE atomic replace when gate_context supplied
         b2_clean, b2_errs = self._masker.check_layer_b2_clean(portable_b2, require_export_locked=True)
@@ -388,6 +403,8 @@ class ReportGenerator:
         else:
             anomalies_list = list(anomalies)
 
+        untrusted_texts = list((self_review_inputs or {}).get("untrusted_derived_texts") or [])
+        fidelity_stats_in = (self_review_inputs or {}).get("by_fidelity")
         sk_review_doc, portable_b2 = sr.metrics(
             run_id=self.run_id,
             generation_id=gen_marker,
@@ -396,6 +413,8 @@ class ReportGenerator:
             cost_metrics=cost_met,
             findings=findings_list,
             events=events_list,
+            untrusted_derived_texts=untrusted_texts or None,
+            fidelity_stats=fidelity_stats_in,
             protocol_overhead_inputs=(self_review_inputs or {}).get("protocol_overhead_inputs"),
             empty_receipt_bytes=(self_review_inputs or {}).get("empty_receipt_bytes"),
         )
@@ -427,7 +446,7 @@ class ReportGenerator:
             # auto-published dossier was previously never schema-checked.
             from auditkit.contracts.schema_validator import SchemaValidator, load_schema
 
-            for p_kind, p_rel, _, p_content in payloads:
+            for _p_kind, p_rel, _, p_content in payloads:
                 if p_rel == "candidates/chain-export.json":
                     doc = json.loads(p_content.decode("utf-8"))
                     violations = SchemaValidator(load_schema("dossier_export")).validate(doc)
@@ -787,6 +806,10 @@ class ReportGenerator:
             try:
                 os.replace(tmp_path, final_path)
             except OSError:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 continue
         self._fsync_dir(gen_dir.parent)
 
@@ -1033,7 +1056,11 @@ class ReportGenerator:
                 title = f.get("title", "")
                 sink = f.get("sink", {})
                 loc = f"`{sink.get('path', '?')}:{sink.get('line', '?')}`"
-                lines.append(f"| {fid} | **{urg}** | {sev} | `{issue}` | {title} | {loc} |")
+                def _md_cell(val: Any) -> str:
+                    return str(val).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+                lines.append(
+                    f"| {_md_cell(fid)} | **{_md_cell(urg)}** | {_md_cell(sev)} | `{_md_cell(issue)}` | {_md_cell(title)} | {_md_cell(loc)} |"
+                )
 
         lines.append(t("detailed_findings"))
         lines.append("")
@@ -1625,6 +1652,25 @@ class ReportGenerator:
             lines.append(f"- **{t('token_status')} (basis)**: {cost_metrics.get('token_basis_reason')}")
         if cost_metrics.get("unavailable_reason"):
             lines.append(f"- **{t('unavailable_reason')}**: {cost_metrics.get('unavailable_reason')}")
+        if cost_metrics.get("total_tokens") is not None:
+            tok_avail = str(cost_metrics.get("token_availability") or "computed")
+            lines.append(f"- **Total Tokens**: {cost_metrics.get('total_tokens')} ({tok_avail})")
+        if cost_metrics.get("tokens_per_kloc") is not None:
+            kloc_suffix = " (subtotal)" if cost_metrics.get("token_availability") == "subtotal" else ""
+            lines.append(f"- **Tokens/kLOC**: {cost_metrics.get('tokens_per_kloc')}{kloc_suffix}")
+        loss = cost_metrics.get("retry_quarantine_loss")
+        if isinstance(loss, dict) and loss:
+            lines.append("")
+            lines.append(f"## {t('retry_quarantine_loss')}")
+            lines.append("")
+            for lk, llbl in (
+                ("executed_tasks", "m_loss_executed_tasks"),
+                ("retried_tasks", "m_loss_retried_tasks"),
+                ("redo_tasks", "m_loss_redo_tasks"),
+                ("quarantined_tasks", "m_loss_quarantined_tasks"),
+            ):
+                if lk in loss:
+                    lines.append(f"- **{t(llbl)}**: {loss[lk]}")
 
         # DSR-067: cache hits and protocol overhead are surfaced explicitly;
         # missing host data is marked unavailable with its reason, never zero.
@@ -1794,6 +1840,8 @@ class ReportGenerator:
         findings_summary = base_summary if isinstance(base_summary, dict) and base_summary else verdict_counts
 
         # --- injection_alerts: fixed rule ids + counts only ------------------
+        # Never backfill ordinary anomaly categories into injection_alerts when
+        # zero injection alerts were detected (SD §1.4 / SWD §4.9 honesty).
         base_alerts = base.get("injection_alerts")
         if isinstance(base_alerts, list) and base_alerts:
             injection_alerts = [
@@ -1802,12 +1850,7 @@ class ReportGenerator:
                 if isinstance(a, dict)
             ]
         else:
-            alert_counts: Dict[str, int] = {}
-            for a in anomalies or []:
-                if isinstance(a, dict):
-                    rule = str(a.get("category") or "error")[:64]
-                    alert_counts[rule] = alert_counts.get(rule, 0) + 1
-            injection_alerts = [{"rule_id": rule, "count": count} for rule, count in sorted(alert_counts.items())]
+            injection_alerts = []
 
         # --- generation metadata (bound from publishing context, not parsing) -
         base_generation = base.get("report_generation_id")
@@ -1855,11 +1898,14 @@ class ReportGenerator:
         """
         base_cov = base.get("coverage") if isinstance(base.get("coverage"), dict) else {}
         totals = coverage_summary.get("dimension_covered_lines") or {}
+        dim_unknown = coverage_summary.get("dimension_unknown") or {}
         inv_lines = totals.get("inventoried")
         ctx_lines = totals.get("context_supplied")
         ratio: Any = None
         if (
-            isinstance(inv_lines, (int, float))
+            not dim_unknown.get("context_supplied")
+            and not dim_unknown.get("inventoried")
+            and isinstance(inv_lines, (int, float))
             and not isinstance(inv_lines, bool)
             and isinstance(ctx_lines, (int, float))
             and not isinstance(ctx_lines, bool)
@@ -1868,8 +1914,13 @@ class ReportGenerator:
             ratio = round(float(ctx_lines) / float(inv_lines), 4)
         base_ratio = base_cov.get("context_coverage_ratio")
         cards = base_cov.get("cards_cited_distinct")
+        # Preserve an explicit null from base (upstream honesty: missing != 0.0).
+        if "context_coverage_ratio" in base_cov:
+            effective_ratio = base_ratio
+        else:
+            effective_ratio = ratio
         return {
-            "context_coverage_ratio": base_ratio if base_ratio is not None else ratio,
+            "context_coverage_ratio": effective_ratio,
             "cards_cited_distinct": cards if isinstance(cards, int) and not isinstance(cards, bool) else None,
         }
 

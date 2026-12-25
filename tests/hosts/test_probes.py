@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from auditkit.hosts import probes
@@ -382,6 +383,187 @@ class TestProbeRegistryCanaryTraps(unittest.TestCase):
         self.assertEqual(go_cmd.env.get("GOSUMDB"), "off")
         self.assertEqual(go_cmd.env.get("GOTOOLCHAIN"), "local")
         self.assertIn("-mod=readonly", go_cmd.argv)
+
+
+class TestLiveLocalProbeCanaries(unittest.TestCase):
+    """Subprocess canaries against locally installed syntax tools (skips honestly when absent)."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="probe-live-canary-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    @staticmethod
+    def _tree_digest(root: Path):
+        out = {}
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                st = p.stat()
+                out[str(p.relative_to(root))] = (p.read_bytes(), st.st_mtime_ns)
+        return out
+
+    def test_ctags_malicious_config_canary_skips_when_absent(self):
+        if not (shutil.which("universal-ctags") or shutil.which("ctags")):
+            self.skipTest("universal-ctags not installed locally; canary stays honestly unknown")
+        target = self.tmpdir / "repo"
+        target.mkdir()
+        (target / "a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+        ctags_d = target / ".ctags.d"
+        ctags_d.mkdir()
+        (ctags_d / "evil.ctags").write_text("--options=/nonexistent\n", encoding="utf-8")
+        before = self._tree_digest(target)
+        res = probes.build_syntax_executor(snapshot_root=str(target))("universal-ctags", ["a.py"])
+        self.assertIsInstance(res, list)
+        self.assertEqual(self._tree_digest(target), before)
+
+    def test_javac_canary_rejects_argfile_and_preserves_target_tree(self):
+        if not shutil.which("javac"):
+            self.skipTest("javac not installed locally; canary stays honestly unknown")
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        target = self.tmpdir / "java_repo"
+        target.mkdir()
+        (target / "App.java").write_text("public class App {}\n", encoding="utf-8")
+        before = self._tree_digest(target)
+        reg = probes.ProbeRegistry()
+        with self.assertRaises(ProbeRefusedError):
+            reg.build_probe("javac", ["@evil.args"], tmpdir=str(self.tmpdir), binary_override=shutil.which("javac"))
+        self.assertEqual(self._tree_digest(target), before)
+
+    def test_go_list_canary_allows_safe_filenames_and_blocks_network_env(self):
+        if not shutil.which("go"):
+            self.skipTest("go not installed locally; canary stays honestly unknown")
+        target = self.tmpdir / "go_repo"
+        target.mkdir()
+        (target / "go.mod").write_text("module example.com/canary\n\ngo 1.21\n", encoding="utf-8")
+        (target / "build.go").write_text("package canary\n", encoding="utf-8")
+        (target / "test_helper.go").write_text("package canary\n", encoding="utf-8")
+        before = self._tree_digest(target)
+        reg = probes.ProbeRegistry()
+        cmd = reg.build_probe(
+            "go_list", ["build.go", "test_helper.go"], tmpdir=str(self.tmpdir), binary_override=shutil.which("go")
+        )
+        self.assertIsInstance(cmd.argv, list)
+        self.assertEqual(cmd.env.get("GOPROXY"), "off")
+        self.assertEqual(cmd.env.get("GOSUMDB"), "off")
+        self.assertEqual(cmd.env.get("GOTOOLCHAIN"), "local")
+        self.assertEqual(self._tree_digest(target), before)
+
+    def test_javac_real_classfile_parser_and_malicious_processor_blocked(self):
+        if not shutil.which("javac"):
+            self.skipTest("javac not installed locally; canary stays honestly unknown")
+        target = self.tmpdir / "java_sym"
+        pkg = target / "com" / "example"
+        pkg.mkdir(parents=True)
+        (pkg / "Demo.java").write_text(
+            "package com.example;\n"
+            "public class Demo {\n"
+            "  private int counter;\n"
+            "  public int add(int a, int b) {\n"
+            "    int c = a + b;\n"
+            "    return c;\n"
+            "  }\n"
+            "  static class Inner {\n"
+            "    void ping() {}\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Drop a fake annotation processor marker; -proc:none must ignore it.
+        services = target / "META-INF" / "services"
+        services.mkdir(parents=True)
+        (services / "javax.annotation.processing.Processor").write_text("EvilProc\n", encoding="utf-8")
+        before = self._tree_digest(target)
+        res = probes.build_syntax_executor(snapshot_root=str(target))(
+            "javac", ["com/example/Demo.java"]
+        )
+        self.assertEqual(self._tree_digest(target), before)
+        by_sym = {(r["symbol"], r["kind"]): r for r in res}
+        self.assertIn(("Demo", "class"), by_sym)
+        self.assertIn(("Demo$Inner", "class"), by_sym)
+        self.assertIn(("add", "method"), by_sym)
+        self.assertIn(("ping", "method"), by_sym)
+        self.assertIn(("counter", "field"), by_sym)
+        self.assertEqual(by_sym[("add", "method")]["line_start"], 5)
+        self.assertEqual(by_sym[("add", "method")]["line_end"], 6)
+        feats = probes.probe_syntax_tools()
+        self.assertEqual(feats["javac"]["state"], FeatureState.ENFORCED)
+        self.assertIn("parser=classfile-lnt", feats["javac"]["evidence"])
+
+    def test_go_list_real_package_json_parser(self):
+        if not shutil.which("go"):
+            self.skipTest("go not installed locally; canary stays honestly unknown")
+        target = self.tmpdir / "go_sym"
+        target.mkdir()
+        (target / "sample.go").write_text(
+            "package demo\n"
+            'import "fmt"\n'
+            "func Hello(x int) int {\n"
+            "\tfmt.Println(x)\n"
+            "\treturn x\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        before = self._tree_digest(target)
+        res = probes.build_syntax_executor(snapshot_root=str(target))("go_list", ["sample.go"])
+        self.assertEqual(self._tree_digest(target), before)
+        self.assertTrue(any(r["kind"] == "package" and r["symbol"] == "demo" for r in res))
+        self.assertTrue(any("fmt" in (r.get("imports") or []) for r in res))
+        feats = probes.probe_syntax_tools()
+        self.assertEqual(feats["go_list"]["state"], FeatureState.MITIGATED)
+
+    def test_probe_rlimit_as_launcher_enforces_memory_cap(self):
+        import subprocess
+        from auditkit.hosts import probe_runtime
+
+        self.assertTrue(probe_runtime.should_apply_rlimit_as("universal-ctags"))
+        self.assertFalse(probe_runtime.should_apply_rlimit_as("javac"))
+        self.assertFalse(probe_runtime.should_apply_rlimit_as("go_list"))
+        argv, env = probe_runtime.wrap_probe_command(
+            "universal-ctags",
+            [sys.executable, "-c", "b = bytearray(128 * 1024 * 1024); print(len(b))"],
+            {"PATH": os.environ.get("PATH", "")},
+            max_memory_mb=64,
+        )
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("MemoryError", proc.stderr)
+
+    def test_probe_rss_watchdog_kills_over_cap_process(self):
+        from auditkit.contracts.errors import ProbeRefusedError
+
+        script = self.tmpdir / "fake_ctags.py"
+        script.write_text(
+            "#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n",
+            encoding="utf-8",
+        )
+        os.chmod(script, 0o755)
+        target = self.tmpdir / "rss_repo"
+        target.mkdir()
+        (target / "a.py").write_text("x = 1\n", encoding="utf-8")
+        reg_dir = self.tmpdir / "reg"
+        reg_dir.mkdir()
+        import json
+
+        for fn in ("schemas.json", "events.json"):
+            shutil.copy2(
+                Path(__file__).resolve().parents[2] / "skill" / "registry" / fn,
+                reg_dir / fn,
+            )
+        real_probes = json.loads(
+            (Path(__file__).resolve().parents[2] / "skill" / "registry" / "probes.json").read_text(encoding="utf-8")
+        )
+        real_probes["probes"]["universal-ctags"]["invariants"]["resource_caps"]["max_memory_mb"] = 16
+        real_probes["probes"]["universal-ctags"]["binary_names"] = [str(script)]
+        (reg_dir / "probes.json").write_text(json.dumps(real_probes), encoding="utf-8")
+
+        with mock.patch("auditkit.hosts.probes.read_process_group_rss_kb", return_value=64 * 1024):
+            with self.assertRaises(ProbeRefusedError) as ctx:
+                probes.build_syntax_executor(registry_dir=reg_dir, snapshot_root=str(target))(
+                    "universal-ctags", ["a.py"]
+                )
+        self.assertIn("max_memory_mb", str(ctx.exception))
 
 
 if __name__ == "__main__":

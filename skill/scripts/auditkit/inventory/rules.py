@@ -165,9 +165,6 @@ DEFAULT_EXCLUDED_EXTENSIONS = {
     ".docx",
     ".xls",
     ".xlsx",
-    # Lockfiles & minified
-    ".min.js",
-    ".min.css",
 }
 
 
@@ -232,7 +229,8 @@ class ExclusionRules:
             return True, "hygiene_archive", f"Excluded archive extension: {ext}"
         if ext_lower in DEFAULT_EXCLUDED_EXTENSIONS:
             return True, "hygiene_binary", f"Excluded binary/media extension: {ext}"
-        if basename.endswith(".min.js") or basename.endswith(".min.css"):
+        low_base = basename.lower()
+        if low_base.endswith(".min.js") or low_base.endswith(".min.css"):
             return True, "hygiene_minified", "Excluded minified bundle"
 
         # 2. User exclude rule
@@ -278,6 +276,10 @@ def classify_exclusion_reason(reason: str) -> str:
         return "binary"
     if "minified bundle" in reason_lower:
         return "generated"
+    if "user exclude" in reason_lower or "user include" in reason_lower:
+        # Check user rules before "test" so patterns like exclude=["**/contest/**"]
+        # or ["test_data/**"] are classified as user_rule, not test.
+        return "user_rule"
     if "test" in reason_lower:
         return "test"
     if "inside excluded directory" in reason_lower:
@@ -285,10 +287,6 @@ def classify_exclusion_reason(reason: str) -> str:
         if dir_name in GENERATED_DIRS:
             return "generated"
         return "directory_rule"
-    if "user exclude" in reason_lower or "user include" in reason_lower:
-        # Covers both "Matched user exclude pattern" and the positive-scope
-        # reason "Outside user include scope": both are user-scope decisions.
-        return "user_rule"
     if "symlink" in reason_lower:
         return "symlink"
     return "other"

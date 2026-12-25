@@ -109,9 +109,15 @@ def load_probe_registry(registry_dir: Optional[Path] = None) -> Dict[str, Any]:
                     f"Probe '{probe_name}' missing mandatory invariant '{req_inv}'"
                 )
         caps = invs.get("resource_caps")
-        if not isinstance(caps, dict) or not caps.get("timeout_seconds") or not caps.get("max_memory_mb"):
+        if (
+            not isinstance(caps, dict)
+            or not all(
+                isinstance(caps.get(k), int) and not isinstance(caps.get(k), bool) and caps[k] > 0
+                for k in ("timeout_seconds", "max_memory_mb", "max_output_bytes")
+            )
+        ):
             raise RegistryUnregisteredError(
-                f"Probe '{probe_name}' missing timeout_seconds/max_memory_mb in resource_caps"
+                f"Probe '{probe_name}' must declare positive integer timeout_seconds/max_memory_mb/max_output_bytes in resource_caps"
             )
         if not isinstance(cfg.get("argv_profile"), list) or not isinstance(cfg.get("argv_deny"), list):
             raise RegistryUnregisteredError(f"Probe '{probe_name}' must declare argv_profile and argv_deny lists")

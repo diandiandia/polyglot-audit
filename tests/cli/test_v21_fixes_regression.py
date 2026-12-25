@@ -289,10 +289,13 @@ class TestV21FixesRegression(unittest.TestCase):
         # bucket_2 above est_hunt_packets * 4.4 so this case keeps testing the
         # original fan-out-knob contract).
         run_dir2 = self.tmp / "run_fanout_ok"
+        cfg2 = _make_config(target, run_dir2, bucket_1_hunt=64, bucket_2_verify=400)
+        cfg2["budgets"]["bucket_3_escalate"] = 20
+        cfg2["packet_max_chars"] = 24000
         prep2 = self.app.prepare(
             str(target),
             str(run_dir2),
-            _make_config(target, run_dir2, bucket_1_hunt=64, bucket_2_verify=400),
+            cfg2,
         )
         self.assertEqual(prep2["warnings"], [])
 

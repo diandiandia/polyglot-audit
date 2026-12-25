@@ -235,8 +235,15 @@ class Doctor:
         # measured, never asserted (honesty red line: unknown stays unknown).
         binary = report.get("binary")
         if binary and probe_level in (PROBE_LEVEL_HEADLESS, PROBE_LEVEL_AGGRESSIVE):
-            features["user_settings_auth_dependency"] = probe_user_settings_auth_dependency(binary, binary_name)
-            features["headless_default_permission_mode"] = probe_headless_default_permission(binary, binary_name)
+            from auditkit.hosts.probes import resolve_probe_timeout
+
+            probe_timeout = resolve_probe_timeout(binary_name)
+            features["user_settings_auth_dependency"] = probe_user_settings_auth_dependency(
+                binary, binary_name, timeout=probe_timeout
+            )
+            features["headless_default_permission_mode"] = probe_headless_default_permission(
+                binary, binary_name, timeout=probe_timeout
+            )
 
         if report["binary"] is None:
             return Capability(

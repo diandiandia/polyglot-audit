@@ -7,6 +7,7 @@ reservation/settlement, `ProveRunner` invocation, and `E2 -> E3` ledger events.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -98,10 +99,11 @@ def execute_s4_prove_if_enabled(
                 "prove_id": pid,
             })
             continue
+        safe_fid = re.sub(r"[^A-Za-z0-9._-]+", "_", str(fid)).strip("._") or "finding"
         art_mgr.publish_artifact(
             run_id,
             "prove",
-            f"findings/adjudicated-s4-{fid}.json",
+            f"findings/adjudicated-s4-{safe_fid}.json",
             json.dumps([upgraded_finding], sort_keys=True, ensure_ascii=False).encode("utf-8"),
         )
         fp_raw = upgraded_finding.get("fingerprint") or finding.get("fingerprint")

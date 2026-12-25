@@ -163,7 +163,7 @@ class StrongSignalTriage:
                     "range": dict(sr),
                     "retry_count": used,
                     "reason": f"S2 skipped range {key} exceeded max 1 auto-retry",
-                    "blocking_complete": True,
+                    "blocking_complete": False,
                 })
 
         # SDR21-027: accept both worker shapes (`"cat"` and `{"category", "reason"}`),
@@ -183,7 +183,7 @@ class StrongSignalTriage:
                 "gap_kind": "unexamined_category",
                 "category": cat,
                 "reason": f"S2 category '{cat}' left unexamined (no automatic retry){suffix}",
-                "blocking_complete": True,
+                "blocking_complete": False,
             })
 
         out: Dict[str, Any] = {"schema_version": "2.1", "stage": "S2"}

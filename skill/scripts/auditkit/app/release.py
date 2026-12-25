@@ -1,24 +1,24 @@
-"""Release gate evaluator for GATE-01..GATE-07 (DSR-051 / SWR-026).
+"""Release gate evaluator for GATE-01..GATE-07 (SWR21-025 / SDR21-043).
 
 Aggregates evidence produced by unified testing (capability matrix, test
 results, evidence files) into per-gate GateResult verdicts, using the same
 GateResult contract as the runtime G0..G4 gates (contracts.gates, read-only
 import).
 
-Design source: docs/design/SOFTWARE_DESIGN_REVIEW.md §3 "尚未关闭的验证门禁".
-Behavioral rules (DSR-051):
+Design source: docs/design/SYSTEM_DESIGN_V2_1.md §4.3 二 & docs/RELEASE-CHECKLIST.md.
+Behavioral rules (SWR21-025 / SDR21-043):
 - Every GATE-01..07 yields pass / fail / not_applicable + reason
-  (not_applicable always carries an explicit reason, DSR-022).
+  (not_applicable always carries an explicit reason).
 - Any required capability whose state is "unknown" is treated as NOT supported:
   the gate fails and the release conclusion is blocked. Unverified capabilities
-  are never silently promoted to supported (design principle 8).
+  are never silently promoted to supported.
 - GATE-03 evidence carrying ``status: "downgrade_documented"`` (a MEASURED
-  usage-telemetry unavailability with the honest degradation archived, SD
-  §5.2 明确降级分支) is NOT a pass: no such GateResult status exists, so the
-  most conservative existing verdict (fail) is emitted and the reason names
-  the release-note requirement (``release_note_required``). Closing the gate
-  via the required release note is a design-review decision — the evaluator
-  never relaxes the semantics to let a documented downgrade through.
+  usage-telemetry unavailability with the honest degradation archived) is NOT a
+  pass: no such GateResult status exists, so the most conservative existing
+  verdict (fail) is emitted and the reason names the release-note requirement
+  (``release_note_required``). Closing the gate via the required release note
+  is a design-review decision — the evaluator never relaxes the semantics to
+  let a documented downgrade through.
 - The aggregate verdict ("release_allowed") is False whenever any gate is not
   pass (fail, unknown-evidence fail, or not_applicable); the blocking reasons
   are reported explicitly. Fail-closed: an unverified or explicitly deferred
@@ -27,11 +27,10 @@ Behavioral rules (DSR-051):
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/SOFTWARE_DESIGN_REVIEW.md §3, docs/design/archive/SOFTWARE_DESIGN.md §8
-# SWR-026  G0~G4 与 GATE-01~07 证据汇总与发布检查；未知能力不标支持
-#   绑定实现: DSR-051
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
+# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md §2 (SWR21-025)
+# 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.1a / SYSTEM_DESIGN_V2_1.md §4.3 二
+# SWR21-025  GATE-01~07 证据汇总与发布检查；未知能力不标支持
+# 状态以统一测试结论为准；未实测能力保持 unknown。
 #
 
 from __future__ import annotations
@@ -308,6 +307,10 @@ class ReleaseGateEvaluator:
                 "兼容测试证据缺失或 unknown；未测版本不公布为支持",
             ))
             return GateResult(gate_id, "fail", result.checks, 0, "兼容测试证据缺失")
+        if compat_status == "not_applicable":
+            reason = str(compat.get("summary") or "兼容测试标记为 not_applicable")
+            result.checks.append(GateCheck("GATE-07-b", "Compatibility test suite", "not_applicable", reason))
+            return GateResult(gate_id, "not_applicable", result.checks, 0, reason)
         result.checks.append(GateCheck("GATE-07-b", "Compatibility test suite", "pass",
                                       str(compat.get("summary") or "兼容测试通过")))
         return result
@@ -350,7 +353,10 @@ class ReleaseGateEvaluator:
                 continue
             reason = res.reason or ""
             detail = "; ".join(c.message for c in res.checks if c.status != "pass")
-            combined = " — ".join(part for part in (reason, detail) if part) or res.status
+            if detail and detail == reason:
+                combined = reason
+            else:
+                combined = " — ".join(part for part in (reason, detail) if part) or res.status
             blocking.append(f"{res.gate_id}: {res.status} — {combined}")
 
         blocked_capabilities: List[str] = []

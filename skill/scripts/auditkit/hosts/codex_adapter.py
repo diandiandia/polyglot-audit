@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,7 +29,6 @@ from auditkit.hosts.retry import (
     CATEGORY_FORMAT,
     CATEGORY_RATE_LIMIT,
     CATEGORY_TIMEOUT,
-    _usage_from_block,
     backoff_delay_for_failure,
     build_usage_envelope,
     classify_exit_failure,
@@ -96,10 +96,26 @@ def _extract_codex_json(text: str) -> Tuple[Dict[str, Any], Optional[Dict[str, A
         if last_message_text is not None:
             clean = last_message_text.strip()
 
-    if "```json" in clean:
-        clean = clean.split("```json", 1)[1].split("```", 1)[0].strip()
-    elif "```" in clean:
-        clean = clean.split("```", 1)[1].split("```", 1)[0].strip()
+    # Try direct JSON parse first so triple backticks inside valid JSON strings are never split/corrupted.
+    try:
+        parsed_direct = json.loads(clean)
+        if isinstance(parsed_direct, dict):
+            return parsed_direct, envelope_usage
+    except json.JSONDecodeError:
+        pass
+    if clean.startswith("```json"):
+        inner = clean[len("```json") :]
+        fence_end = inner.rfind("```")
+        if fence_end != -1:
+            clean = inner[:fence_end].strip()
+    elif clean.startswith("```"):
+        inner = clean[len("```") :]
+        nl = inner.find("\n")
+        if nl != -1 and not inner[:nl].strip().startswith("{"):
+            inner = inner[nl + 1 :]
+        fence_end = inner.rfind("```")
+        if fence_end != -1:
+            clean = inner[:fence_end].strip()
 
     try:
         parsed = json.loads(clean)
@@ -135,7 +151,7 @@ class CodexDriverAdapter:
         rate_backoff_max: float = 120.0,
         *,
         sandbox_mode: str = "read-only",
-        use_json_events: bool = False,
+        use_json_events: bool = True,
         model: Optional[str] = None,
         config_overrides: Optional[List[str]] = None,
         output_schema: Optional[Dict[str, Any]] = None,
@@ -160,6 +176,7 @@ class CodexDriverAdapter:
         # outage -- same rationale as the Claude adapter.
         self.max_consecutive_timeouts = max(4, max_consecutive_failures * 2)
         self.consecutive_timeouts = 0
+        self._breaker_lock = threading.Lock()
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self.backoff_max = backoff_max
@@ -222,10 +239,21 @@ class CodexDriverAdapter:
         output_schema: Optional[Dict[str, Any]] = None,
         resume_id: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        if self.consecutive_failures >= self.max_consecutive_failures:
-            raise CircuitOpenError(
-                f"Circuit breaker tripped: {self.consecutive_failures} consecutive Codex host failures"
-            )
+        breaker_lock = getattr(self, "_breaker_lock", None)
+        if breaker_lock is None:
+            breaker_lock = threading.Lock()
+            self._breaker_lock = breaker_lock
+        with breaker_lock:
+            if self.consecutive_failures >= self.max_consecutive_failures:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_failures} consecutive Codex host failures"
+                )
+            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
+                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                    "(or set packet_max_chars/context_window_tokens so packets fit)"
+                )
 
         attempt = 0
         # RUN-LESSONS M1 (2026-12-13, two-run evidence): the derived per-task
@@ -249,12 +277,20 @@ class CodexDriverAdapter:
                 # (SDR-013 / 2026-12-12 review B2; parity with Claude):
                 # a timeout retried once and succeeded is zero; retried once
                 # and failed again is ONE.
-                self.consecutive_failures = 0
-                self.consecutive_timeouts = 0
+                with breaker_lock:
+                    self.consecutive_failures = 0
+                    self.consecutive_timeouts = 0
                 return result
             except (TerminationUncertainError, HostAuthError, CircuitOpenError) as exc:
                 if not isinstance(exc, CircuitOpenError):
-                    self.consecutive_failures += 1
+                    with breaker_lock:
+                        self.consecutive_failures += 1
+                        tripped = self.consecutive_failures >= self.max_consecutive_failures
+                        cf = self.consecutive_failures
+                    if tripped and isinstance(exc, HostFailureError):
+                        raise CircuitOpenError(
+                            f"Circuit breaker tripped: {cf} consecutive Codex host failures"
+                        )
                 raise
             except HostFailureError as exc:
                 terminal = (
@@ -264,15 +300,23 @@ class CodexDriverAdapter:
                 )
                 if terminal:
                     if getattr(exc, "category", None) == CATEGORY_TIMEOUT:
-                        self.consecutive_timeouts += 1
-                        if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                        with breaker_lock:
+                            self.consecutive_timeouts += 1
+                            ct = self.consecutive_timeouts
+                        if ct >= self.max_consecutive_timeouts:
                             raise CircuitOpenError(
-                                f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Codex task timeouts; "
+                                f"Circuit breaker tripped: {ct} consecutive Codex task timeouts; "
                                 "the host is alive but tasks exceed the time budget -- raise --task-timeout "
                                 "(or set packet_max_chars/context_window_tokens so packets fit)"
                             )
                     else:
-                        self.consecutive_failures += 1
+                        with breaker_lock:
+                            self.consecutive_failures += 1
+                            cf = self.consecutive_failures
+                        if cf >= self.max_consecutive_failures:
+                            raise CircuitOpenError(
+                                f"Circuit breaker tripped: {cf} consecutive Codex host failures"
+                            )
                     raise
                 # Timeouts are retried at most once (sf-003, parity with Claude).
                 attempt += 1
@@ -367,20 +411,17 @@ class CodexDriverAdapter:
                     pass
 
             parsed, env_usage_block = _extract_codex_json(raw_output)
-            raw_envelope = _extract_codex_stdout_envelope(raw_output)
             usage = None
-            # env_usage_block non-None implies a usage-bearing event existed,
-            # so _extract_codex_stdout_envelope found the same envelope: the
-            # bare-usage / bare-envelope fallbacks were unreachable (Q8-5).
-            if raw_envelope is not None and env_usage_block is not None:
-                eff_envelope = dict(raw_envelope)
-                eff_envelope["usage"] = env_usage_block
-                usage = build_usage_envelope(eff_envelope, attempt_id, source=type(self).__name__)
-            elif stdout_envelope is not None:
+            # Never trust the worker-writable `-o` file (`last_message.json`) for
+            # usage telemetry: only accept usage from the host CLI stdout stream.
+            if not used_output_file and env_usage_block is not None:
+                raw_envelope = _extract_codex_stdout_envelope(stdout)
+                if raw_envelope is not None:
+                    eff_envelope = dict(raw_envelope)
+                    eff_envelope["usage"] = env_usage_block
+                    usage = build_usage_envelope(eff_envelope, attempt_id, source=type(self).__name__)
+            if usage is None and stdout_envelope is not None:
                 usage = build_usage_envelope(stdout_envelope, attempt_id, source=type(self).__name__)
-            elif not used_output_file:
-                # Never trust inner worker result file (`-o`) for usage telemetry.
-                usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage
 
         except subprocess.TimeoutExpired:

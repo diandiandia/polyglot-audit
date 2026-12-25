@@ -95,8 +95,8 @@
     "packet_max_chars": {
       "type": "integer",
       "minimum": 16000,
-      "maximum": 200000,
-      "description": "Direct per-packet character cap; overrides the context_window_tokens-derived value and the 16000 hard default"
+      "maximum": 216000,
+      "description": "Direct per-packet character cap; overrides the context_window_tokens-derived value and the 16000 hard default (216000 covers 50k code + 4k protocol tokens)"
     },
     "verify_max_files": {
       "type": "integer",

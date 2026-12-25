@@ -95,10 +95,11 @@ class TestE2AttemptGate(unittest.TestCase):
     def test_adjudicate_soft_caps_and_external_promotion(self):
         verifier = Verifier()
         many_hops_cand = dict(_candidate())
-        many_hops_cand["steps"] = [
-            {"path": "app.py", "line": i + 1, "role": "hop", "note": f"h{i}"}
-            for i in range(10)
-        ]
+        many_hops_cand["steps"] = (
+            [{"path": "app.py", "line": 1, "role": "source", "note": "s"}]
+            + [{"path": "app.py", "line": i + 2, "role": "hop", "note": f"h{i}"} for i in range(8)]
+            + [{"path": "db.py", "line": 40, "role": "sink", "note": "k"}]
+        )
         res = verifier.adjudicate({
             "candidate": many_hops_cand,
             "verdict": "confirmed",
@@ -115,6 +116,10 @@ class TestE2AttemptGate(unittest.TestCase):
             "finding": res["finding"],
             "external_adjudication": {
                 "verdict": "confirmed",
+                "source": many_hops_cand["source"],
+                "sink": many_hops_cand["sink"],
+                "steps": many_hops_cand["steps"],
+                "remediation": {"summary": "Use parameterized query"},
                 "impact": 4,
                 "exploitability": 4,
                 "impact_why": "Confirmed via external trace",

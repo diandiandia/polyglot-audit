@@ -175,25 +175,40 @@ class HypothesisConnector:
                 unscheduled_frontiers = frontiers[f_index:]
                 break
 
-            f_boundary = f.get("boundary", "").lower()
-            f_source = f.get("source", {})
+            f_boundary = str(f.get("boundary") or "").lower()
+            f_source = f.get("source") if isinstance(f.get("source"), dict) else {}
             f_id = f.get("frontier_id", "")
             frontier_matched = False
 
             for p in probes:
                 if len(connections) >= max_connections:
                     stopped_by_cap = "connections"
-                    unscheduled_frontiers = frontiers[f_index:]
+                    unscheduled_frontiers = frontiers[f_index + 1:]
                     break
                 if budget is not None and evaluations >= budget:
                     stopped_by_cap = "budget"
-                    unscheduled_frontiers = frontiers[f_index:]
+                    unscheduled_frontiers = frontiers[f_index + 1:]
                     break
 
                 evaluations += 1
-                p_boundary = p.get("boundary", "").lower()
-                p_sink = p.get("sink", {})
+                p_boundary = str(p.get("boundary") or "").lower()
+                p_sink = p.get("sink") if isinstance(p.get("sink"), dict) else {}
                 p_id = p.get("probe_id", "")
+
+                # Name affinity FIRST (RUN-LESSONS O-06): only check parameter
+                # arity compatibility between pairs that actually share boundary
+                # or symbol affinity, so unrelated functions are not flagged incompatible.
+                f_sym = str(f_source.get("symbol") or "").lower()
+                p_sym = str(p_sink.get("symbol") or "").lower()
+                b_affinity = _name_affinity(f_boundary, p_boundary)
+                s_affinity = _name_affinity(f_sym, p_sym)
+                edge_warranted = (
+                    b_affinity == "exact"
+                    or s_affinity == "exact"
+                    or (b_affinity == "component" and s_affinity == "component")
+                )
+                if not edge_warranted:
+                    continue
 
                 # Same-name parameter-signature compatibility: a declared
                 # arity mismatch prevents pairing entirely (DSR-026).
@@ -215,28 +230,13 @@ class HypothesisConnector:
                     })
                     continue
 
-                # Name affinity (RUN-LESSONS O-06): component-aware, not raw
-                # substring. One exact factor or two independent component
-                # factors warrant a hypothesis edge; a single loose component
-                # match pairs nothing (it stays in unresolved with a reason).
-                f_sym = f_source.get("symbol", "").lower()
-                p_sym = p_sink.get("symbol", "").lower()
-                b_affinity = _name_affinity(f_boundary, p_boundary)
-                s_affinity = _name_affinity(f_sym, p_sym)
-                edge_warranted = (
-                    b_affinity == "exact"
-                    or s_affinity == "exact"
-                    or (b_affinity == "component" and s_affinity == "component")
-                )
-
                 matching_factors: List[str] = []
-                if edge_warranted:
-                    if b_affinity:
-                        label = "Boundary match" if b_affinity == "exact" else "Boundary component match"
-                        matching_factors.append(f"{label}: '{f_boundary}' ~ '{p_boundary}'")
-                    if s_affinity:
-                        label = "Symbol affinity" if s_affinity == "exact" else "Symbol component affinity"
-                        matching_factors.append(f"{label}: '{f_sym}' ~ '{p_sym}'")
+                if b_affinity:
+                    label = "Boundary match" if b_affinity == "exact" else "Boundary component match"
+                    matching_factors.append(f"{label}: '{f_boundary}' ~ '{p_boundary}'")
+                if s_affinity:
+                    label = "Symbol affinity" if s_affinity == "exact" else "Symbol component affinity"
+                    matching_factors.append(f"{label}: '{f_sym}' ~ '{p_sym}'")
 
                 if matching_factors:
                     frontier_matched = True

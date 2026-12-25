@@ -513,6 +513,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.subcommand == "submit":
             if args.status == "failed":
+                if args.result_file != "-":
+                    raise InvalidInputError("--status failed cannot be combined with a result_file")
                 res = app.report_attempt_failure(
                     "",
                     args.attempt,
@@ -522,6 +524,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     dry_run=args.dry_run,
                 )
             else:
+                if args.reason is not None or args.no_retry:
+                    raise InvalidInputError("--reason and --no-retry are only valid with --status failed")
                 result_arg = "-" if args.result_file == "-" else args.result_file
                 res = app.submit(
                     "",

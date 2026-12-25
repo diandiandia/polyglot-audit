@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_RUN_ID_RE = re.compile(r"\b(run|ev)-([0-9a-zA-Z]{3,})\b")
+_RUN_ID_RE = re.compile(r"\b(run|ev)-([0-9a-zA-Z_-]{3,})\b")
 _PSEUDONYM_LEN = 12
 
 

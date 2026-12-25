@@ -491,9 +491,10 @@ class SelfReviewCollector:
             # portable consumers get the basis in the reason, never a bare
             # total that pretends full telemetry coverage.
             basis = cost.get("token_basis_reason")
+            tok_status = "subtotal" if cost.get("token_availability") == "subtotal" else "computed"
             slos["token_total"] = {
                 "value": total_tokens,
-                "status": "computed",
+                "status": tok_status,
                 "reason": (str(basis)[:64] if basis else None),
             }
 

@@ -454,6 +454,27 @@ SEGMENT_CHAR_BUDGETS = {
     "derived": 1400,            # ~350 tokens
 }
 
+_METHOD_MD_CACHE: Optional[str] = None
+_METHOD_CORE_SUMMARY = (
+    "## Core Methodology\n"
+    "Paradigm: Source -> Path -> Guard -> Sink (verify guards in-context; no universal immunity).\n"
+    "Evidence: E1=incomplete static (needs_validation), E2=independent static proof (confirmed, "
+    "verify_attempt_id != hunt_attempt_id), E3=S4 OS-sandboxed prove only.\n"
+    "Disqualify: style smells, hardcoded constants, defended paths."
+)
+
+
+def _load_method_markdown() -> str:
+    """Load `skill/knowledge/method.md` once (empty string if unavailable)."""
+    global _METHOD_MD_CACHE
+    if _METHOD_MD_CACHE is None:
+        mpath = Path(__file__).resolve().parents[3] / "knowledge" / "method.md"
+        try:
+            _METHOD_MD_CACHE = mpath.read_text(encoding="utf-8").strip() if mpath.is_file() else ""
+        except OSError:
+            _METHOD_MD_CACHE = ""
+    return _METHOD_MD_CACHE
+
 
 class PacketBuilder:
     """Builds 7-segment bounded prompt packets with `<untrusted_code>` / `<untrusted_derived>` delimiters."""
@@ -477,16 +498,27 @@ class PacketBuilder:
     def _render_derived_sections(self, derived_context: Optional[Dict[str, Any]]) -> Tuple[List[str], int]:
         if not derived_context or not isinstance(derived_context, dict):
             return [], 0
+        budget = SEGMENT_CHAR_BUDGETS.get("derived", 1400)
         blocks: List[str] = []
+        used = 0
+        omitted = 0
         for k in sorted(derived_context.keys()):
             val = derived_context[k]
             if val in (None, "", [], {}):
                 continue
-            # Every derived-context field wraps in <untrusted_derived>: the
-            # safe default for ALL model-derived free text (schema-annotated
-            # paths and ad-hoc hints alike), so no branch is needed.
-            blocks.append(wrap_untrusted_derived(k, val))
-        return blocks, 0
+            wrapped = wrap_untrusted_derived(k, val)
+            if used + len(wrapped) > budget and blocks:
+                omitted += 1
+                continue
+            if len(wrapped) > budget and not blocks:
+                # Preserve untrusted delimiter integrity while capping body content.
+                blocks.append(wrap_untrusted_derived(k, str(val)[: max(64, budget - 160)] + " [truncated: derived budget]"))
+                omitted += 1
+                used = budget
+                continue
+            blocks.append(wrapped)
+            used += len(wrapped)
+        return blocks, omitted
 
     def build_packet(
         self,
@@ -547,15 +579,32 @@ class PacketBuilder:
                 "omission recorded in omitted_counts — no silent cut]"
             )
 
-        # Segment 1..5: Fixed header + output contract + degraded notes + guards + language indices
+        # Stable cacheable prefix FIRST (role, output contract, methodology,
+        # language indices, guards) so prompt-prefix caching hits across tasks;
+        # volatile task identity (unit_id/snapshot/language) follows (D3-A).
         sections: List[str] = [
-            f"# {kind.capitalize()} Task: {unit_id}",
-            f"Snapshot: {snapshot_id} | Language: {lang}",
             f"Role: {role}",
             f"Output Contract: {ROLE_OUTPUT_CONTRACTS[role]}",
         ]
-        for note in notes:
-            sections.append(f"[degraded] {note}")
+        if self.max_chars >= 24000:
+            method_md = _load_method_markdown()
+            sections.append(method_md if method_md else _METHOD_CORE_SUMMARY)
+        else:
+            sections.append(_METHOD_CORE_SUMMARY)
+
+        if language_index:
+            index_lines, index_notes = _render_index_lines(language_index)
+            for note in index_notes:
+                sections.append(f"[degraded] language_index: {note}")
+            if index_lines:
+                sections.append("## Primary Language Index\n" + _bounded("language_index", "\n".join(index_lines)))
+
+        if base_language_index:
+            base_lines, base_notes = _render_index_lines(base_language_index)
+            for note in base_notes:
+                sections.append(f"[degraded] base_language_index: {note}")
+            if base_lines:
+                sections.append("## Applicable Base Language Index\n" + _bounded("base_language_index", "\n".join(base_lines)))
 
         guard_lines, guard_notes = _render_index_lines(guard_summary)
         for note in guard_notes:
@@ -567,19 +616,13 @@ class PacketBuilder:
             else:
                 sections.append("## Environment Guards\n" + guard_text)
 
-        if language_index:
-            index_lines, index_notes = _render_index_lines(language_index)
-            for note in index_notes:
-                sections.append(f"[degraded] language_index: {note}")
-            if index_lines:
-                sections.append("## Primary Language Index (Top 10)\n" + _bounded("language_index", "\n".join(index_lines)))
-
-        if base_language_index:
-            base_lines, base_notes = _render_index_lines(base_language_index)
-            for note in base_notes:
-                sections.append(f"[degraded] base_language_index: {note}")
-            if base_lines:
-                sections.append("## Applicable Base Language Index\n" + _bounded("base_language_index", "\n".join(base_lines)))
+        # Volatile task metadata AFTER the stable prefix.
+        sections.extend([
+            f"# {kind.capitalize()} Task: {unit_id}",
+            f"Snapshot: {snapshot_id} | Language: {lang}",
+        ])
+        for note in notes:
+            sections.append(f"[degraded] {note}")
 
         if lang == "unknown":
             sections.append(
@@ -648,10 +691,12 @@ class PacketBuilder:
                     # Build flat bounded continuation slices for the remainder of this range
                     offset = len(chunk1_text)
                     chunk_idx = 2
+                    truncated_by_cap = False
                     while offset < total_raw_len:
                         if len(continuations) >= self.max_continuations:
                             omitted_counts["chars"] += total_raw_len - offset
                             omitted_counts["ranges"] += 1
+                            truncated_by_cap = True
                             break
                         nxt = min(total_raw_len, offset + avail)
                         cont_entry = {
@@ -675,7 +720,7 @@ class PacketBuilder:
                         "dimension": "packet_capacity",
                         "estimated_count": max(1, len(leftover_entries)),
                         "omitted_counts": dict(omitted_counts),
-                        "disposition": "queued_followup",
+                        "disposition": "uncovered_tail" if truncated_by_cap else "queued_followup",
                         "reason": f"Single range exceeded packet character budget of {self.max_chars}; split into chunk 1 + parallel continuations",
                         "leftover_ranges": leftover_entries,
                         "continuations": list(continuations),
@@ -686,8 +731,14 @@ class PacketBuilder:
                 omitted_counts["ranges"] += max(0, total_entries - len(code_blocks) - noted_entries)
                 for te in tail_entries:
                     p = str(te.get("path") or "")
-                    if p in contents:
-                        omitted_counts["chars"] += len(_as_text(contents[p]))
+                    if te.get("char_start") is not None and te.get("char_end") is not None:
+                        omitted_counts["chars"] += max(0, int(te["char_end"]) - int(te["char_start"]))
+                    elif p in contents:
+                        file_lines = _as_text(contents[p]).splitlines()
+                        ls = max(1, int(te.get("line_start") or 1))
+                        le = min(len(file_lines), int(te.get("line_end") or len(file_lines)))
+                        if le >= ls:
+                            omitted_counts["chars"] += len("\n".join(file_lines[ls - 1 : le]))
                 _, dropped_by_cap = split_ranges_by_manifest_width(
                     tail_entries,
                     manifest_files=manifest_files,
@@ -813,22 +864,23 @@ class PacketBuilder:
             if cand.get("steps"):
                 derived.setdefault("input.candidate.steps[].note", [s.get("note", "") for s in cand["steps"] if isinstance(s, dict)])
             derived.setdefault("finding", {k: cand[k] for k in ("candidate_id", "issue", "issue_id", "source", "sink", "open_questions") if k in cand})
+        trusted_so_directive = ""
         if ctx.get("second_opinion"):
             strategy = str(ctx.get("second_opinion_strategy") or "heterogeneous")
+            trusted_so_directive = (
+                str(ctx.get("second_opinion_contract") or "")
+                or (
+                    "Reverse-challenge mode: assume global protection holds or path is unreachable; "
+                    "confirm ONLY with ironclad bypass evidence."
+                    if strategy == "reverse_challenge"
+                    else "Independently re-evaluate target finding; return corroborating or conflicting verdict."
+                )
+            )
             derived.setdefault(
-                "second_opinion_directive",
+                "second_opinion_target",
                 {
                     "mode": "second_opinion",
                     "strategy": strategy,
-                    "instruction": (
-                        str(ctx.get("second_opinion_contract") or "")
-                        or (
-                            "Reverse-challenge mode: assume global protection holds or path is unreachable; "
-                            "confirm ONLY with ironclad bypass evidence."
-                            if strategy == "reverse_challenge"
-                            else "Independently re-evaluate target finding; return corroborating or conflicting verdict."
-                        )
-                    ),
                     "target_finding_id": finding_in.get("finding_id") if isinstance(finding_in, dict) else "",
                 },
             )
@@ -844,9 +896,16 @@ class PacketBuilder:
             derived_context=derived,
             manifest_files=ctx.get("manifest_files"),
         )
-        if ctx.get("second_opinion") and ctx.get("second_opinion_contract"):
-            pkt["second_opinion_strategy"] = str(ctx.get("second_opinion_strategy") or "heterogeneous")
-            pkt["output_contract"] = str(ctx["second_opinion_contract"])
+        if ctx.get("second_opinion") and trusted_so_directive:
+            strategy = str(ctx.get("second_opinion_strategy") or "heterogeneous")
+            pkt["second_opinion_strategy"] = strategy
+            if ctx.get("second_opinion_contract"):
+                pkt["output_contract"] = str(ctx["second_opinion_contract"])
+            pkt["prompt_text"] = (
+                f"## Trusted Review Directive ({strategy})\n{trusted_so_directive}\n\n"
+                + (pkt.get("prompt_text") or "")
+            )
+            pkt["packet_digest"] = hashlib.sha256(pkt["prompt_text"].encode("utf-8")).hexdigest()
         if overflow is not None:
             pkt["overflow"] = overflow
         return pkt

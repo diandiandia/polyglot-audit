@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -27,7 +28,6 @@ from auditkit.contracts.schema_validator import strip_x_keys
 from auditkit.hosts.errors import TerminationUncertainError
 from auditkit.hosts.proc_utils import kill_process_group
 from auditkit.hosts.retry import (
-    _usage_from_block,
     CATEGORY_AUTH_ERROR,
     CATEGORY_FORMAT,
     CATEGORY_RATE_LIMIT,
@@ -44,10 +44,27 @@ from auditkit.hosts.retry import (
 def _extract_transport_json(text: str) -> Dict[str, Any]:
     """Transport-only wrapper stripping (markdown fences & surrounding prose), never mutating JSON semantics."""
     clean = (text or "").strip()
-    if "```json" in clean:
-        clean = clean.split("```json", 1)[1].split("```", 1)[0].strip()
-    elif "```" in clean:
-        clean = clean.split("```", 1)[1].split("```", 1)[0].strip()
+    # Try direct JSON parse first so triple backticks inside valid JSON strings are never split/corrupted.
+    try:
+        parsed = json.loads(clean)
+        if not isinstance(parsed, dict):
+            raise json.JSONDecodeError("Expected JSON object", clean, 0)
+        return parsed
+    except json.JSONDecodeError:
+        pass
+    if clean.startswith("```json"):
+        inner = clean[len("```json") :]
+        fence_end = inner.rfind("```")
+        if fence_end != -1:
+            clean = inner[:fence_end].strip()
+    elif clean.startswith("```"):
+        inner = clean[len("```") :]
+        nl = inner.find("\n")
+        if nl != -1 and not inner[:nl].strip().startswith("{"):
+            inner = inner[nl + 1 :]
+        fence_end = inner.rfind("```")
+        if fence_end != -1:
+            clean = inner[:fence_end].strip()
     try:
         parsed = json.loads(clean)
         if not isinstance(parsed, dict):
@@ -119,6 +136,7 @@ class ClaudeDriverAdapter:
         # healthy host whose packets merely exceeded the 120s default clamp.
         self.max_consecutive_timeouts = max(4, max_consecutive_failures * 2)
         self.consecutive_timeouts = 0
+        self._breaker_lock = threading.Lock()
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self.backoff_max = backoff_max
@@ -188,10 +206,21 @@ class ClaudeDriverAdapter:
         resume_id: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
         """Run worker with circuit breaker, dual-stream error classification, and bounded retries."""
-        if self.consecutive_failures >= self.max_consecutive_failures:
-            raise CircuitOpenError(
-                f"Circuit breaker tripped: {self.consecutive_failures} consecutive Claude host failures"
-            )
+        breaker_lock = getattr(self, "_breaker_lock", None)
+        if breaker_lock is None:
+            breaker_lock = threading.Lock()
+            self._breaker_lock = breaker_lock
+        with breaker_lock:
+            if self.consecutive_failures >= self.max_consecutive_failures:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_failures} consecutive Claude host failures"
+                )
+            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                raise CircuitOpenError(
+                    f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Claude task timeouts; "
+                    "the host is alive but tasks exceed the time budget -- raise --task-timeout "
+                    "(or set packet_max_chars/context_window_tokens so packets fit)"
+                )
 
         attempt = 0
         # RUN-LESSONS M1 (2026-12-13, two-run evidence): the derived per-task
@@ -216,12 +245,20 @@ class ClaudeDriverAdapter:
                 # and succeeded is zero; a timeout retried once and failed
                 # again is ONE. Per-attempt counting made every retry
                 # double-charge the breaker.
-                self.consecutive_failures = 0
-                self.consecutive_timeouts = 0
+                with breaker_lock:
+                    self.consecutive_failures = 0
+                    self.consecutive_timeouts = 0
                 return result
             except (TerminationUncertainError, HostAuthError, CircuitOpenError) as exc:
                 if not isinstance(exc, CircuitOpenError):
-                    self.consecutive_failures += 1
+                    with breaker_lock:
+                        self.consecutive_failures += 1
+                        tripped = self.consecutive_failures >= self.max_consecutive_failures
+                        cf = self.consecutive_failures
+                    if tripped and isinstance(exc, HostFailureError):
+                        raise CircuitOpenError(
+                            f"Circuit breaker tripped: {cf} consecutive Claude host failures"
+                        )
                 raise
             except HostFailureError as exc:
                 terminal = (
@@ -231,15 +268,23 @@ class ClaudeDriverAdapter:
                 )
                 if terminal:
                     if getattr(exc, "category", None) == CATEGORY_TIMEOUT:
-                        self.consecutive_timeouts += 1
-                        if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                        with breaker_lock:
+                            self.consecutive_timeouts += 1
+                            ct = self.consecutive_timeouts
+                        if ct >= self.max_consecutive_timeouts:
                             raise CircuitOpenError(
-                                f"Circuit breaker tripped: {self.consecutive_timeouts} consecutive Claude task timeouts; "
+                                f"Circuit breaker tripped: {ct} consecutive Claude task timeouts; "
                                 "the host is alive but tasks exceed the time budget -- raise --task-timeout "
                                 "(or set packet_max_chars/context_window_tokens so packets fit)"
                             )
                     else:
-                        self.consecutive_failures += 1
+                        with breaker_lock:
+                            self.consecutive_failures += 1
+                            cf = self.consecutive_failures
+                        if cf >= self.max_consecutive_failures:
+                            raise CircuitOpenError(
+                                f"Circuit breaker tripped: {cf} consecutive Claude host failures"
+                            )
                     raise
                 # A timeout is retried at most once: the same oversized packet
                 # against the same clamp rarely succeeds on repeat, and each
@@ -312,7 +357,6 @@ class ClaudeDriverAdapter:
 
             envelope_usage_block = None
             work_text = stdout.strip()
-            envelope_usage_block = None
             is_wrapped_envelope = False
             try:
                 envelope = json.loads(work_text)
@@ -344,9 +388,10 @@ class ClaudeDriverAdapter:
                 # dropped every verified field in driver mode.
                 usage = build_usage_envelope(envelope, attempt_id, source=type(self).__name__)
             elif not is_wrapped_envelope:
-                # Only treat top-level stdout usage as host telemetry when stdout
-                # itself was NOT a wrapped CLI envelope; never trust inner worker JSON.
-                usage = _usage_from_block(parsed, attempt_id, source=type(self).__name__)
+                # Bare JSON stdout (not wrapped in a CLI `{"result": "<str>"}`
+                # envelope): allow top-level host telemetry extraction while
+                # keeping wrapped inner worker payloads unable to spoof usage.
+                usage = build_usage_envelope(parsed, attempt_id, source=type(self).__name__)
             return parsed, usage
 
         except subprocess.TimeoutExpired:

@@ -122,6 +122,15 @@ class GuideService:
 
         lang = language or "python"
         index_items = self.catalog.get_language_index(lang)
+        method_text = ""
+        method_path = getattr(self.catalog, "knowledge_dir", None)
+        if method_path is not None:
+            mfile = Path(method_path) / "method.md"
+            if mfile.is_file():
+                try:
+                    method_text = mfile.read_text(encoding="utf-8")
+                except OSError:
+                    method_text = ""
 
         # Look for matching cards
         matched_cards = []
@@ -132,7 +141,7 @@ class GuideService:
                 if card:
                     matched_cards.append(card)
 
-        return {
+        out = {
             "mode": "guide",
             "status": "ok",
             "query": query,
@@ -141,3 +150,6 @@ class GuideService:
             "relevant_cards": matched_cards,
             "catalog_index": index_items[:5],
         }
+        if method_text:
+            out["methodology"] = method_text
+        return out

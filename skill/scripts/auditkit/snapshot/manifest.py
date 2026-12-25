@@ -133,7 +133,7 @@ class SnapshotManifest:
             for fname in walk_files:
                 fpath = Path(walk_root) / fname
                 rel = fpath.relative_to(root).as_posix()
-                if rel == "manifest.json":
+                if rel == "manifest.json" and not fpath.is_symlink():
                     continue
                 if rel not in manifest_paths:
                     drifted.append(rel)
@@ -188,8 +188,9 @@ class SnapshotManifest:
         clean_gaps: List[Dict[str, Any]] = []
         for g in self.gaps:
             kind = str(g.get("kind") or g.get("reason") or "snapshot_gap")
-            msg = str(g.get("message") or g.get("detail") or g.get("reason") or kind)
-            gap_obj: Dict[str, Any] = {"kind": kind, "reason": kind, "message": msg}
+            reason = str(g.get("reason") or kind)
+            msg = str(g.get("message") or g.get("detail") or reason or kind)
+            gap_obj: Dict[str, Any] = {"kind": kind, "reason": reason, "message": msg}
             if g.get("detail"):
                 gap_obj["detail"] = str(g["detail"])
             if g.get("path"):
@@ -233,9 +234,14 @@ class SnapshotManifest:
                 + "; ".join(str(v) for v in violations[:3]),
                 violations=violations,
             )
-        with open(output_path, "w", encoding="utf-8") as f:
+        out_path = Path(output_path)
+        tmp_path = out_path.with_name(f".{out_path.name}.tmp-{os.getpid()}")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, out_path)
 
     @classmethod
     def load_json(cls, input_path: str) -> SnapshotManifest:

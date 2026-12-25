@@ -34,16 +34,41 @@ class TestEscalateBucketSeed(unittest.TestCase):
     """M3: prepare derives bucket_3 from the fan-out estimate and warns at the floor."""
 
     def test_seed_formula_reads_fanout_estimate(self):
-        from auditkit.app.service import AuditService
-        import math
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
 
-        def seed(units, est_packets):
-            return max(4, math.ceil(0.2 * max(1, units)), math.ceil(0.1 * est_packets))
+        from tests.e2e.test_pipeline_closure import FIXTURES_APP, SKILL_DIR
+        from auditkit.app.service import AuditAppService
 
-        # Units floor alone would give 4; the fan-out term lifts it.
-        self.assertGreater(seed(17, 270), 4)
-        self.assertEqual(seed(2, 10), 4, "small plans stay at the floor")
-        self.assertEqual(seed(157, 20), 32, "units term still dominates when larger")
+        tmp = Path(tempfile.mkdtemp(prefix="m3-real-seed-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        target = tmp / "target"
+        shutil.copytree(FIXTURES_APP, target)
+        svc = AuditAppService(SKILL_DIR)
+        run_dir = tmp / "run"
+        config = {
+            "schema_version": "2.1",
+            "target": str(target),
+            "run_dir": str(run_dir),
+            "report_language": "en",
+            "coverage_strategy": "exhaustive",
+            "scope": {"include": ["*"], "exclude": []},
+            "budgets": {"bucket_1_hunt": 12, "bucket_2_verify": 12},
+            "safety_acceptance": {
+                "allow_unverified_execution": False,
+                "allow_unverified_network": False,
+                "allow_unverified_write": False,
+                "user_approved": True,
+            },
+        }
+        with mock.patch.object(AuditAppService, "_estimate_range_chars", return_value=200000):
+            prep = svc.prepare(target, run_dir, config)
+        self.assertGreater(prep["est_hunt_packets"], 1)
+        b3_limit = prep["buckets"]["bucket_3_escalate"]["limit"]
+        self.assertGreaterEqual(b3_limit, 4)
+        self.assertGreaterEqual(prep["est_escalate_demand"], 4)
 
     def test_prepare_warns_when_escalate_seed_is_at_floor(self):
         import shutil

@@ -706,6 +706,10 @@
     },
     "second_opinion": {
       "type": "object",
+      "required": [
+        "schema_version",
+        "resolution"
+      ],
       "additionalProperties": false,
       "properties": {
         "schema_version": {

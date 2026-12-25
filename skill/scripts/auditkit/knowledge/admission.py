@@ -637,6 +637,12 @@ class CardAdmissionChecker:
         # 1) whitelist mirror (export-side parity)
         if not isinstance(payload, dict):
             raise KnowledgeInputError("controlled import rejected: payload must be an object")
+        for req_key in ("export_kind", "export_locked"):
+            if req_key not in payload:
+                raise KnowledgeInputError(
+                    f"controlled import rejected: missing required root key '{req_key}'",
+                    details={"key": req_key},
+                )
         for key, value in payload.items():
             if key not in self.PORTABLE_REVIEW_ALLOWED_ROOT_KEYS:
                 raise KnowledgeInputError(
@@ -686,6 +692,11 @@ class CardAdmissionChecker:
                     if not isinstance(mv, dict) or "value" not in mv:
                         raise KnowledgeInputError(
                             f"controlled import rejected: metrics['{mk}'] must be {{value: number|null}}"
+                        )
+                    mval = mv["value"]
+                    if mval is not None and (not isinstance(mval, (int, float)) or isinstance(mval, bool)):
+                        raise KnowledgeInputError(
+                            f"controlled import rejected: metrics['{mk}']['value'] must be number|null"
                         )
             elif key == "findings_summary":
                 if not isinstance(value, dict):

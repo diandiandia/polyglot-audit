@@ -16,6 +16,7 @@ Aligned with SOFTWARE_DESIGN_V2_1.md §4.2, §4.7 and SWR21-004:
 from __future__ import annotations
 
 import copy
+import datetime
 import hashlib
 import os
 import re
@@ -152,6 +153,7 @@ def downgrade_to_e1(
     reason: str,
     *,
     attempt_id: str = "system-downgrade",
+    preserve_prove_record: bool = False,
 ) -> Dict[str, Any]:
     """Single monotonic downgrade sink returning an `E2`/`E3` finding solely to `E1`."""
     out = copy.deepcopy(finding)
@@ -165,10 +167,12 @@ def downgrade_to_e1(
                 "to_level": "E1",
                 "attempt_id": attempt_id,
                 "reason": reason or "Missing factor rationale; downgraded to E1",
+                "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
         )
         out["evidence_history"] = history
-    out.pop("prove_record", None)
+    if not preserve_prove_record:
+        out.pop("prove_record", None)
     if out.get("verdict") == "confirmed":
         out["verdict"] = "needs_validation"
         blockers = list(out.get("blockers") or [])
@@ -181,6 +185,8 @@ def downgrade_to_e1(
             rating = dict(out["rating"])
             rating.pop("calculated_urgency", None)
             rating.pop("final_urgency", None)
+            rating.pop("factor_reasons", None)
+            rating.pop("adjustment", None)
             if isinstance(rating.get("impact"), int) and isinstance(rating.get("exploitability"), int):
                 rating["validation_priority"] = calculate_validation_priority(
                     rating["impact"], rating["exploitability"]
@@ -274,8 +280,8 @@ def _check_anchor(
                     rule_id="anchor_sha256",
                 )
             )
-        line_count = mf.get("line_count", 0)
-        if line_count > 0 and line_end > line_count:
+        line_count = mf.get("line_count")
+        if isinstance(line_count, int) and not isinstance(line_count, bool) and line_count >= 0 and line_end > line_count:
             violations.append(
                 Violation(
                     path=f"{path_prefix}.line_end",
@@ -344,14 +350,15 @@ def _check_rating(rating: Any, is_confirmed: bool, violations: List[Violation], 
 
     expected_sev = calculate_severity(impact, exploitability)
     calc_sev = rating.get("calculated_severity")
-    if calc_sev != expected_sev:
-        violations.append(
-            Violation(
-                path=f"{path_prefix}.calculated_severity",
-                message=f"expected '{expected_sev}', got '{calc_sev}'",
-                rule_id="rating_matrix",
+    if is_confirmed or "calculated_severity" in rating:
+        if calc_sev != expected_sev:
+            violations.append(
+                Violation(
+                    path=f"{path_prefix}.calculated_severity",
+                    message=f"expected '{expected_sev}', got '{calc_sev}'",
+                    rule_id="rating_matrix",
+                )
             )
-        )
 
     expected_urg = calculate_urgency(expected_sev, exploitability)
     final_sev = rating.get("final_severity")
@@ -367,6 +374,22 @@ def _check_rating(rating: Any, is_confirmed: bool, violations: List[Violation], 
                     rule_id="rating_pending_urgency_forbidden",
                 )
             )
+        if "factor_reasons" in rating:
+            violations.append(
+                Violation(
+                    path=f"{path_prefix}.factor_reasons",
+                    message="needs_validation rating must not carry unverified factor_reasons",
+                    rule_id="rating_pending_reasons_forbidden",
+                )
+            )
+        if "adjustment" in rating:
+            violations.append(
+                Violation(
+                    path=f"{path_prefix}.adjustment",
+                    message="needs_validation rating must not carry severity adjustment",
+                    rule_id="rating_pending_adjustment_forbidden",
+                )
+            )
         val_prio = rating.get("validation_priority")
         expected_vp = calculate_validation_priority(impact, exploitability)
         if val_prio != expected_vp:
@@ -377,6 +400,15 @@ def _check_rating(rating: Any, is_confirmed: bool, violations: List[Violation], 
                     rule_id="rating_validation_priority",
                 )
             )
+        if "final_severity" in rating and final_sev != expected_sev:
+            violations.append(
+                Violation(
+                    path=f"{path_prefix}.final_severity",
+                    message=f"must match calculated_severity '{expected_sev}' on pending rating",
+                    rule_id="rating_unadjusted_sev",
+                )
+            )
+        return
     else:
         calc_urg = rating.get("calculated_urgency")
         if calc_urg != expected_urg:
@@ -495,9 +527,11 @@ def _check_finding(finding: Any, ctx: Dict[str, Any], violations: List[Violation
                 )
             )
 
-    # Check monotonic evidence_history if supplied
+    # Check monotonic evidence_history continuity and terminal level if supplied
     history = finding.get("evidence_history")
     if isinstance(history, list):
+        prev_to: Optional[str] = None
+        last_to: Optional[str] = None
         for idx, tr in enumerate(history):
             if not isinstance(tr, dict):
                 violations.append(
@@ -517,6 +551,24 @@ def _check_finding(finding: Any, ctx: Dict[str, Any], violations: List[Violation
                         rule_id="evidence_monotonic_transition",
                     )
                 )
+            if prev_to is not None and pair[0] != prev_to:
+                violations.append(
+                    Violation(
+                        path=f"finding.evidence_history[{idx}].from_level",
+                        message=f"evidence_history discontinuity: previous to_level '{prev_to}' != '{pair[0]}'",
+                        rule_id="evidence_history_discontinuous",
+                    )
+                )
+            prev_to = pair[1] if isinstance(pair[1], str) else None
+            last_to = prev_to
+        if history and last_to is not None and evidence_level in ("E1", "E2", "E3") and last_to != evidence_level:
+            violations.append(
+                Violation(
+                    path="finding.evidence_history",
+                    message=f"evidence_history terminal level '{last_to}' does not match evidence_level '{evidence_level}'",
+                    rule_id="evidence_history_mismatch",
+                )
+            )
 
     # Provenance & E1->E2 independent attempt + acyclicity
     provenance = finding.get("provenance")
@@ -582,6 +634,50 @@ def _check_finding(finding: Any, ctx: Dict[str, Any], violations: List[Violation
                             rule_id="e3_sandbox_check",
                         )
                     )
+            if finding_id and prove_rec.get("finding_id") and prove_rec.get("finding_id") != finding_id:
+                violations.append(
+                    Violation(
+                        path="finding.prove_record.finding_id",
+                        message=f"prove_record.finding_id '{prove_rec.get('finding_id')}' does not match finding_id '{finding_id}'",
+                        rule_id="e3_finding_id_mismatch",
+                    )
+                )
+            prove_att = str(prove_rec.get("attempt_id") or "").strip()
+            if not prove_att:
+                violations.append(
+                    Violation(
+                        path="finding.prove_record.attempt_id",
+                        message="E3 requires non-empty prove_record.attempt_id",
+                        rule_id="e3_attempt_missing",
+                    )
+                )
+            elif prove_att in hunt_attempts or (verify_attempt and prove_att == verify_attempt):
+                violations.append(
+                    Violation(
+                        path="finding.prove_record.attempt_id",
+                        message=f"E3 prove_record.attempt_id '{prove_att}' must be independent of hunt/verify attempts",
+                        rule_id="e3_attempt_not_independent",
+                    )
+                )
+            os_probe = prove_rec.get("os_probe")
+            if os_probe is not None:
+                if not isinstance(os_probe, dict) or os_probe.get("mode") not in ("measured", "executor_attested"):
+                    violations.append(
+                        Violation(
+                            path="finding.prove_record.os_probe.mode",
+                            message="prove_record.os_probe.mode must be 'measured' or 'executor_attested'",
+                            rule_id="e3_os_probe_invalid",
+                        )
+                    )
+            out_sha = prove_rec.get("output_sha256")
+            if out_sha is not None and (not isinstance(out_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", out_sha)):
+                violations.append(
+                    Violation(
+                        path="finding.prove_record.output_sha256",
+                        message="prove_record.output_sha256 must be a 64-char lowercase hex SHA-256",
+                        rule_id="e3_output_sha256_invalid",
+                    )
+                )
             art_path = prove_rec.get("artifact_path", "")
             if not art_path:
                 violations.append(
@@ -631,9 +727,19 @@ def _check_finding(finding: Any, ctx: Dict[str, Any], violations: List[Violation
                 )
             )
 
-    # Deterministic 4-tuple fingerprint validation
+    # Deterministic 4-tuple fingerprint validation (required on full finding;
+    # optional on worker_result.records[] verify_decision where service derives it).
     fp = finding.get("fingerprint")
-    if isinstance(fp, dict):
+    if not isinstance(fp, dict):
+        if ctx.get("require_fingerprint", True):
+            violations.append(
+                Violation(
+                    path="finding.fingerprint",
+                    message="finding requires a fingerprint object with algo='sha256' and 4-tuple fields",
+                    rule_id="fingerprint_missing",
+                )
+            )
+    else:
         issue_id = str(fp.get("issue_id", ""))
         sink_path = str(fp.get("normalized_sink_path", ""))
         sink_sym = str(fp.get("normalized_sink_symbol", ""))
@@ -859,6 +965,7 @@ def _check_worker_result(result: Any, ctx: Dict[str, Any], violations: List[Viol
         for rec_idx, rec in enumerate(result.get("records") or []):
             if isinstance(rec, dict) and "verdict" in rec and "finding_id" in rec:
                 sub_ctx = dict(ctx)
+                sub_ctx["require_fingerprint"] = False
                 if result.get("attempt_id") and not rec.get("provenance", {}).get("verify_attempt_id"):
                     rec_copy = copy.deepcopy(rec)
                     rec_copy.setdefault("provenance", {})["verify_attempt_id"] = result["attempt_id"]

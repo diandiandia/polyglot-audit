@@ -635,6 +635,14 @@
         "max_cpu_seconds": {
           "type": "integer",
           "minimum": 1
+        },
+        "wrapper": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional OS sandbox wrapper argv prefix (e.g. bwrap) verified by ProveRunner.measure_os_sandbox"
         }
       }
     },

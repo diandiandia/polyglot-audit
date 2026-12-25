@@ -170,7 +170,9 @@
       "evidence": [
         "tests/snapshot/test_snapshot.py",
         "tests/snapshot/test_v21_snapshot_inventory.py",
-        "tests/security/test_skill_isolation.py"
+        "tests/security/test_skill_isolation.py",
+        "tests/security/test_audit_fixes_regression.py",
+        "tests/e2e/test_component_detection.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -288,7 +290,8 @@
       "evidence": [
         "tests/ledger/test_v21_ledger_locks_budgets.py",
         "tests/ledger/test_atomicity.py",
-        "tests/e2e/test_concurrent_dispatch.py"
+        "tests/e2e/test_concurrent_dispatch.py",
+        "tests/security/test_audit_fixes_regression.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -353,7 +356,9 @@
       "clause": "corrupt→salvaging 两向收敛（可恢复→incomplete(salvaged_from_corrupt)/事件页损坏停留 corrupt）；salvage 前置逐工件 SHA-256 核验；salvaged 永禁 complete",
       "evidence": [
         "tests/ledger/test_v21_ledger_locks_budgets.py",
-        "tests/cli/test_v21_service_features.py"
+        "tests/cli/test_v21_service_features.py",
+        "tests/e2e/test_dossier_layout.py",
+        "tests/e2e/test_integration_wiring.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -385,7 +390,8 @@
       "clause": "doctor 只读不建不写 run-dir；四维矩阵严分 enforced/mitigated/unknown 且探针失败不误标 enforced；隔离维度非 enforced 时启动前强制确认",
       "evidence": [
         "tests/hosts/test_doctor_probes.py",
-        "tests/hosts/test_hosts.py"
+        "tests/hosts/test_hosts.py",
+        "tests/tools/test_probe_host_timeouts.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -402,8 +408,8 @@
       "evidence": [
         "tests/hosts/test_probes.py"
       ],
-      "status": "EVIDENCED",
-      "gap_reason": ""
+      "status": "PARTIAL",
+      "gap_reason": "本地环境缺少 universal-ctags（.ctags.d 真进程金丝雀 skip 保持 unknown）；javac .class LineNumberTable 解析器与 go_list 包/导入 JSON 解析器已实测通过（go_list 无函数级行边界，诚实保持 mitigated）；max_memory_mb 已通过独立单线程 RLIMIT_AS + Linux VmRSS 看门狗强制执行"
     },
     {
       "str": "STR21-024",
@@ -785,7 +791,9 @@
       "clause": "五层覆盖纯函数精确复算：区间并集去重（40 行重叠不虚增）/双分母/组件分列/observed_read 缺失 unknown",
       "evidence": [
         "tests/reporting/test_reporting.py",
-        "tests/snapshot/test_inventory_reconcile.py"
+        "tests/snapshot/test_inventory_reconcile.py",
+        "tests/cli/test_coverage_eof_normalization.py",
+        "tests/cli/test_verify_unit_range_clamp.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -801,7 +809,8 @@
       ],
       "clause": "B1 已知秘密样本零明文泄漏且合法路径符号保留；B2 auth/token/sql/upload 白名单保留、驼峰/复合私有名与路径/URL/Email 拦截、外传默认锁闭",
       "evidence": [
-        "tests/reporting/test_reporting.py"
+        "tests/reporting/test_reporting.py",
+        "tests/reporting/test_secret_mask_idempotency.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -835,7 +844,8 @@
       "clause": "黄金报告固定版式逐字回归；双语输出键/枚举恒英文；逐路径明细分流 coverage.csv；发现超限外移附属文档",
       "evidence": [
         "tests/reporting/test_reporting.py",
-        "tests/e2e/test_pipeline_closure.py"
+        "tests/e2e/test_pipeline_closure.py",
+        "tests/e2e/test_dossier_layout.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -870,7 +880,8 @@
       "evidence": [
         "tools/run_all_tests.py",
         "tests/contracts/test_contracts.py",
-        "tests/contracts/test_v21_registry_and_dag.py"
+        "tests/contracts/test_v21_registry_and_dag.py",
+        "tests/security/test_v21_remediation_regressions.py"
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
@@ -904,10 +915,11 @@
       "evidence": [
         "tests/security/test_security.py",
         "tests/security/test_skill_isolation.py",
-        "tests/hosts/test_probes.py"
+        "tests/hosts/test_probes.py",
+        "tests/security/test_v21_remediation_regressions.py"
       ],
-      "status": "EVIDENCED",
-      "gap_reason": ""
+      "status": "PARTIAL",
+      "gap_reason": "L3 探测金丝雀依赖本地 universal-ctags（缺失则 skip 保持 unknown）；其余对抗诱捕已由 test_security/test_skill_isolation/test_v21_remediation_regressions 覆盖"
     },
     {
       "str": "STR21-055",
@@ -924,7 +936,9 @@
       "evidence": [
         "tests/holdout/test_holdout_eval.py",
         "tests/model_eval/test_model_eval.py",
-        "tests/model_eval/test_verdict_shape_samples.py"
+        "tests/model_eval/test_verdict_shape_samples.py",
+        "tests/performance/test_scale_100k.py",
+        "tests/analysis/test_real_shape_regressions.py"
       ],
       "status": "PARTIAL",
       "gap_reason": "留出评测与 S→XL 规模基线需隔离真实语料/大型目标，外部条件未满足前保持 unknown（tests/performance/test_scale_100k.py 同为条件门控）"
@@ -947,7 +961,7 @@
         "tests/hosts/fake_hosts.py"
       ],
       "status": "PARTIAL",
-      "gap_reason": "真实宿主实测需凭据（tests/hosts 常规跑 --ignore）；fake 宿主已覆盖协议面，真实矩阵待凭据（诚实 unknown）"
+      "gap_reason": "真实宿主（Claude/Codex 0.167.0）及 Python 3.10-3.13 矩阵实测需凭据与多版本环境（tests/hosts 常规跑 --ignore）；fake 宿主已覆盖协议面，真实矩阵保持诚实 unknown"
     },
     {
       "str": "STR21-057",
@@ -2111,7 +2125,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "classify_overflow_payload 溢出分类：程序侧写时 disposition 可信、worker 提交剥离 disposition 后按 reason 保守回判（无形态默认 uncovered_tail）；G1-2 仅强信号 unexamined_blockers 与 uncovered_tail/skipped/unmet 阻断，declared_scope_categories 非阻断披露进检查消息",
+      "clause": "classify_overflow_payload 溢出分类：程序侧写时 disposition 可信、worker 提交剥离 disposition 后按 reason 保守回判（无形态默认 uncovered_tail）；G1-2 仅 unmet 为唯一可行动阻断，强信号 unexamined_blockers 与 uncovered_tail/skipped 均作为非阻断披露残差呈现，declared_scope_categories 非阻断披露进检查消息（RUN-LESSONS D3b）",
       "evidence": [
         "tests/swr/test_swr_026.py",
         "tests/e2e/test_pipeline_closure.py",
@@ -2145,7 +2159,7 @@
       "layers": [
         "L1"
       ],
-      "clause": "超时独立计数熔断：consecutive_timeouts 与普通失败分设（阈值 = max(4, 2×连续失败阈值)），超时任务先按原超时值至多重试 1 次再计次、不与普通失败混计；熔断错误消息点名 --task-timeout/packet_max_chars；升压重试时限 min(3600, 3×attempt_timeout)（RUN-LESSONS M1，真实大包目标慢任务兜底，测试断言调用时限序列 600→1800 与钳顶 3600）",
+      "clause": "超时独立计数熔断：consecutive_timeouts 与普通失败分设（阈值 = max(4, 2×连续失败阈值)），超时任务先按升压重试时限 min(3600, 3×attempt_timeout) 至多重试 1 次再计次、不与普通失败混计；熔断错误消息点名 --task-timeout/packet_max_chars（RUN-LESSONS M1）",
       "evidence": [
         "tests/hosts/test_adapters.py",
         "tests/e2e/test_run_lessons_m_batch.py",
@@ -2512,6 +2526,21 @@
       ],
       "status": "EVIDENCED",
       "gap_reason": ""
+    },
+    {
+      "str": "STR21-154",
+      "source_swr": [
+        "SWR21-021"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "clause": "S4 bwrap/netns 实测隔离正向通过（os_probe.mode==\"measured\" 且四项 OS 沙箱约束实测为真）",
+      "evidence": [
+        "tests/analysis/test_prover.py"
+      ],
+      "status": "PARTIAL",
+      "gap_reason": "依赖宿主机支持 user/net namespace 的 bwrap 环境，无 namespace 容器下 skip 保持诚实 unknown（不计为正向 E3 通过）"
     }
   ]
 }

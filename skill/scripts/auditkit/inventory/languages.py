@@ -205,7 +205,7 @@ def detect_jvm_build_evidence_files(paths) -> List[str]:
 class LanguageResolver:
     """Resolves conditional platform matrices per S0 manifest and build evidence (SWR21-009)."""
 
-    JVM_BUILD_FILES = frozenset({"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"})
+    JVM_BUILD_FILES = frozenset(JVM_BUILD_FILE_MARKERS)
     C_INTERFACE_RE = C_INTERFACE_RE  # single source: module-level constant above
 
 
@@ -223,21 +223,15 @@ class LanguageResolver:
             if not f.get("is_binary") and f.get("language", "unknown") != "unknown"
         }
 
-        has_jvm_evidence = False
+        has_jvm_evidence = bool(
+            detect_jvm_build_evidence_files([str(f.get("path") or "") for f in files])
+        ) or ("java" in langs_present)
         # SDR21-023: C is attached to C++ only on a real C-interface/raw-memory
         # signal in C++ sources or shared `.h` headers; the mere presence of
         # `.c`/`.h` files is not evidence of a C++→C boundary.
         has_c_interface_signals = False
         for f in files:
             p = str(f.get("path") or "")
-            base = os.path.basename(p)
-            if base in self.JVM_BUILD_FILES or str(f.get("language", "")).lower() == "java":
-                has_jvm_evidence = True
-            elif base in ANDROID_PLATFORM_MARKERS or p.endswith(JVM_BUILD_SUFFIX_MARKERS) or p.startswith(JVM_BUILD_PATH_PREFIX_MARKERS):
-                # Full single-source vocabulary (SDR21-023): .sbt builds, .mvn/
-                # wrapper trees and the Android platform marker are JVM build
-                # evidence exactly like the pom/gradle filenames above.
-                has_jvm_evidence = True
             scan_for_c = f.get("language") == "cpp" or p.endswith(".h")
             if "cpp" in langs_present and snapshot_root and not f.get("is_binary") and scan_for_c:
                 try:

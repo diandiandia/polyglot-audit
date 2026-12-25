@@ -56,6 +56,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from auditkit.contracts.errors import ProbeRefusedError, RegistryUnregisteredError
 from auditkit.contracts.registry import REQUIRED_PROBE_INVARIANTS, load_probe_registry
 from auditkit.hosts.capabilities import FeatureState
+from auditkit.hosts.probe_runtime import (
+    parse_go_list_packages,
+    parse_javac_classes,
+    read_process_group_rss_kb,
+    wrap_probe_command,
+)
+from auditkit.hosts.proc_utils import kill_process_group
 
 PROBE_LEVEL_CONSERVATIVE = "conservative"
 PROBE_LEVEL_HEADLESS = "headless"
@@ -948,10 +955,21 @@ class ProbeRegistry:
                     f"Rejected unsafe file argument '{s}' (option/argfile injection blocked)",
                     details={"tool": tool, "arg": s},
                 )
+            # Only match subcommand tokens when the file argument has no path separator or extension
+            # (so real source filenames like `test_helper.go`, `build.go`, `run.go` are never blocked).
+            base = os.path.basename(s)
+            is_option_like = s.startswith("-") or s.startswith("@")
+            is_bare_subcmd = ("/" not in s and "\\" not in s and "." not in base)
             for denied in deny_prefixes:
-                if s == denied or s.startswith(denied):
+                if denied.startswith("-") or denied.startswith("@"):
+                    if is_option_like and (s == denied or s.startswith(denied)):
+                        raise ProbeRefusedError(
+                            f"Rejected denied token '{s}' for probe '{tool}'",
+                            details={"tool": tool, "arg": s},
+                        )
+                elif is_bare_subcmd and s == denied:
                     raise ProbeRefusedError(
-                        f"Rejected denied token '{s}' for probe '{tool}'",
+                        f"Rejected denied subcommand token '{s}' for probe '{tool}'",
                         details={"tool": tool, "arg": s},
                     )
             clean_files.append(s)
@@ -1091,11 +1109,30 @@ def probe_syntax_tools(registry_dir: Optional[Path] = None, timeout: int = 5) ->
             # run.json capability matrix (syntax_frontends) via `evidence`.
             evidence = f"{out.splitlines()[0][:160]}; languages={langs}"
             if found_ver >= min_ver:
-                results[tool] = make_feature(
-                    FeatureState.ENFORCED,
-                    method=f"{found} {ver_flag} (>= {min_ver_str})",
-                    evidence=evidence,
-                )
+                if tool == "universal-ctags":
+                    results[tool] = make_feature(
+                        FeatureState.ENFORCED,
+                        method=f"{found} {ver_flag} (>= {min_ver_str})",
+                        evidence=evidence,
+                    )
+                elif tool == "javac":
+                    results[tool] = make_feature(
+                        FeatureState.ENFORCED,
+                        method=f"{found} {ver_flag} (>= {min_ver_str})",
+                        evidence=f"{evidence}; parser=classfile-lnt",
+                    )
+                else:
+                    # go list emits package/import metadata only (no per-function line
+                    # boundaries); keep mitigated so slicing retains heuristic boundaries.
+                    results[tool] = make_feature(
+                        FeatureState.MITIGATED,
+                        method=f"{found} {ver_flag} (>= {min_ver_str})",
+                        evidence=f"{evidence}; parser=go-list-package-json",
+                        reason=(
+                            f"'{tool}' emits package/import metadata only (no per-function line boundaries); "
+                            "degrades to heuristic_regex for slicing"
+                        ),
+                    )
             else:
                 results[tool] = make_feature(
                     FeatureState.MITIGATED,
@@ -1112,13 +1149,25 @@ def probe_syntax_tools(registry_dir: Optional[Path] = None, timeout: int = 5) ->
     return results
 
 
-def _parse_probe_symbols(tool: str, stdout: str) -> List[Dict[str, Any]]:
-    """Parse probe stdout into symbol records for the inventory call graph.
+def _parse_probe_symbols(
+    tool: str,
+    stdout: str,
+    *,
+    workspace: Optional[str | Path] = None,
+    input_files: Sequence[str] = (),
+) -> List[Dict[str, Any]]:
+    """Parse probe output into symbol records for the inventory call graph.
 
-    universal-ctags JSON lines: {"name","path","line","end","kind",...};
-    javac / go_list profiles do not emit a per-symbol line format, so they
-    raise (the inventory layer degrades honestly to heuristic_regex).
+    - ``universal-ctags``: JSON lines ``{"name","path","line","end","kind",...}``
+    - ``javac``: JVMS ``.class`` outputs with ``LineNumberTable`` under ``workspace``
+    - ``go_list``: concatenated JSON package/import objects from ``go list -e -json``
     """
+    if tool == "javac":
+        if workspace is None:
+            raise ProbeRefusedError("Probe 'javac' requires workspace path to parse generated .class files")
+        return parse_javac_classes(workspace, input_files)
+    if tool == "go_list":
+        return parse_go_list_packages(stdout, input_files)
     if tool != "universal-ctags":
         raise ProbeRefusedError(
             f"No symbol parser registered for probe '{tool}'; refusing to pretend tool_assisted fidelity"
@@ -1168,33 +1217,49 @@ def build_syntax_executor(
     ``app`` -- inventory itself never imports hosts (SD §3.3 DAG).
     """
     reg = ProbeRegistry(registry_dir=registry_dir)
+    owns_workspace = tmpdir is None
     workspace = tmpdir or tempfile.mkdtemp(prefix="polyglot-syntax-probe-")
 
     def _execute(tool: str, files: List[str]) -> List[Dict[str, Any]]:
+        if owns_workspace and not os.path.isdir(workspace):
+            os.makedirs(workspace, exist_ok=True)
+        call_workspace = tempfile.mkdtemp(prefix=f"{tool}-", dir=workspace)
         # Manifest paths are snapshot-relative; the probe subprocess runs with
-        # cwd=workspace and could not read them unresolved (caught by the
+        # cwd=call_workspace and could not read them unresolved (caught by the
         # STR21-011 fake-binary e2e: even real ctags would fail identically).
         resolved_files = [
             str(Path(snapshot_root) / f) if snapshot_root and not os.path.isabs(f) else f
             for f in files
         ]
-        cmd = reg.build_probe(tool, resolved_files, tmpdir=workspace)
+        cmd = reg.build_probe(tool, resolved_files, tmpdir=call_workspace)
         caps = (cmd.invariants or {}).get("resource_caps") or {}
         timeout_s = int(caps.get("timeout_seconds") or 30)
         max_out = int(caps.get("max_output_bytes") or (16 * 1024 * 1024))
+        max_mem_mb = int(caps.get("max_memory_mb") or 0)
+        max_rss_kb = max_mem_mb * 1024 if max_mem_mb > 0 else 0
+        launch_argv, launch_env = wrap_probe_command(
+            tool,
+            cmd.argv,
+            cmd.env,
+            max_memory_mb=max_mem_mb if max_mem_mb > 0 else None,
+        )
         try:
             proc = subprocess.Popen(
-                cmd.argv,
-                env=cmd.env,
+                launch_argv,
+                env=launch_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
-                cwd=workspace,
+                cwd=call_workspace,
+                start_new_session=True,
             )
         except OSError as exc:
+            shutil.rmtree(call_workspace, ignore_errors=True)
+            if owns_workspace:
+                shutil.rmtree(workspace, ignore_errors=True)
             raise ProbeRefusedError(f"Probe '{tool}' failed to launch: {exc}") from exc
 
-        # Stream stdout/stderr with hard cap so a runaway probe cannot OOM before max_output_bytes triggers.
+        # Stream stdout/stderr with hard caps (output bytes, wall timeout, and Linux VmRSS watchdog).
         out_chunks: List[bytes] = []
         err_chunks: List[bytes] = []
         out_len = 0
@@ -1209,10 +1274,18 @@ def build_syntax_executor(
             while sel.get_map():
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    proc.kill()
-                    proc.wait(timeout=2)
+                    kill_process_group(proc)
                     raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s")
-                for key, _ in sel.select(timeout=rem):
+                if max_rss_kb > 0:
+                    rss_kb = read_process_group_rss_kb(proc.pid)
+                    if rss_kb is not None and rss_kb > max_rss_kb:
+                        kill_process_group(proc)
+                        raise ProbeRefusedError(
+                            f"Probe '{tool}' exceeded resource cap max_memory_mb {max_mem_mb} MiB "
+                            f"(rss={rss_kb // 1024} MiB)"
+                        )
+                poll_timeout = min(rem, 0.05) if max_rss_kb > 0 else rem
+                for key, _ in sel.select(timeout=poll_timeout):
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
                         sel.unregister(key.fileobj)
@@ -1220,8 +1293,7 @@ def build_syntax_executor(
                     if key.data == "stdout":
                         out_len += len(chunk)
                         if out_len > max_out:
-                            proc.kill()
-                            proc.wait(timeout=2)
+                            kill_process_group(proc)
                             raise ProbeRefusedError(f"Probe '{tool}' output exceeded max_output_bytes cap")
                         out_chunks.append(chunk)
                     else:
@@ -1229,9 +1301,20 @@ def build_syntax_executor(
                             err_chunks.append(chunk[: err_cap - err_len])
                             err_len += len(chunk)
             proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+            stdout_bytes = b"".join(out_chunks)
+            stderr_bytes = b"".join(err_chunks)
+            if proc.returncode != 0:
+                raise ProbeRefusedError(
+                    f"Probe '{tool}' exited {proc.returncode}: {stderr_bytes[:200]!r}"
+                )
+            return _parse_probe_symbols(
+                tool,
+                stdout_bytes.decode("utf-8", errors="replace"),
+                workspace=call_workspace,
+                input_files=resolved_files,
+            )
         except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            proc.wait(timeout=2)
+            kill_process_group(proc)
             raise ProbeRefusedError(f"Probe '{tool}' exceeded resource cap timeout {timeout_s}s") from exc
         finally:
             sel.close()
@@ -1239,13 +1322,8 @@ def build_syntax_executor(
                 proc.stdout.close()
             if proc.stderr is not None:
                 proc.stderr.close()
-
-        stdout_bytes = b"".join(out_chunks)
-        stderr_bytes = b"".join(err_chunks)
-        if proc.returncode != 0:
-            raise ProbeRefusedError(
-                f"Probe '{tool}' exited {proc.returncode}: {stderr_bytes[:200]!r}"
-            )
-        return _parse_probe_symbols(tool, stdout_bytes.decode("utf-8", errors="replace"))
+            shutil.rmtree(call_workspace, ignore_errors=True)
+            if owns_workspace:
+                shutil.rmtree(workspace, ignore_errors=True)
 
     return _execute

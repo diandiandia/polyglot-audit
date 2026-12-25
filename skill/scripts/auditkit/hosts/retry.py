@@ -103,13 +103,16 @@ def classify_exit_failure(stderr: str, return_code: int, stdout: str = "") -> Tu
     stderr_l = (stderr or "").lower()
     stdout_l = (stdout or "").lower()
     both = f"{stderr_l}\n{stdout_l}"
-    if any(p in both for p in _RATE_LIMIT_PATTERNS):
+    # Scope rate-limit and timeout detection to the diagnostic channel (stderr)
+    # unless stderr is empty, so report body words in stdout do not false-trigger.
+    diag = stderr_l if stderr_l.strip() else stdout_l
+    if any(p in diag for p in _RATE_LIMIT_PATTERNS):
         return CATEGORY_RATE_LIMIT, True
     if any(p in both for p in _AUTH_PATTERNS):
         return CATEGORY_AUTH_ERROR, False
     if any(p in stderr_l for p in _AUTH_PATTERNS_STDERR_ONLY):
         return CATEGORY_AUTH_ERROR, False
-    if any(p in both for p in _TIMEOUT_PATTERNS):
+    if any(p in diag for p in _TIMEOUT_PATTERNS):
         return CATEGORY_TIMEOUT, True
     if return_code in (429,):
         return CATEGORY_RATE_LIMIT, True
@@ -340,8 +343,10 @@ def build_usage_envelope(
         usage["reason"] = str(block.get("reason") or "host declared its usage block unavailable")
         return usage
 
-    in_tok = _as_number(block.get("input_tokens") or block.get("prompt_tokens"))
-    out_tok = _as_number(block.get("output_tokens") or block.get("completion_tokens"))
+    raw_in = block.get("input_tokens") if block.get("input_tokens") is not None else block.get("prompt_tokens")
+    raw_out = block.get("output_tokens") if block.get("output_tokens") is not None else block.get("completion_tokens")
+    in_tok = _as_number(raw_in)
+    out_tok = _as_number(raw_out)
     parts_sum, declared_total = _token_numerics(block)
     if declared_total is None and not parts_sum:
         usage["availability"] = "unavailable"
@@ -409,7 +414,3 @@ def _enrich_verified_host_fields(usage: Dict[str, Any], block: Dict[str, Any], p
             value = subagents.get(src_key)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
                 usage[out_key] = int(value)
-
-
-def _usage_from_block(parsed: Any, attempt_id: Optional[str], source: str) -> Optional[Dict[str, Any]]:
-    return build_usage_envelope(parsed, attempt_id, source)

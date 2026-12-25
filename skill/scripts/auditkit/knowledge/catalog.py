@@ -238,6 +238,7 @@ class KnowledgeCatalog:
         only on C-interface/memory signals): True expands the C base index; any
         other value leaves it unloaded with an explicit disclosure note.
         """
+        lang = str(lang or "").strip().lower()
         primary_items = self.get_language_index(lang, include_deprecated=include_deprecated)
         primary_lines = [
             f"- {item['id']}: {item['title']} (Sink: {item.get('sink_clue', 'N/A')})"
@@ -249,13 +250,17 @@ class KnowledgeCatalog:
             for pack in self._active_extension_packs(enabled_extensions):
                 ext_idx = pack["root"] / "languages" / lang / "index.json"
                 if ext_idx.is_file():
-                    with open(ext_idx, "r", encoding="utf-8") as f:
-                        for item in json.load(f):
-                            if include_deprecated or self.is_card_active(item):
-                                primary_lines.append(
-                                    f"- [EXT:{pack['framework']}] {item['id']}: "
-                                    f"{item['title']} (Sink: {item.get('sink_clue', 'N/A')})"
-                                )
+                    try:
+                        with open(ext_idx, "r", encoding="utf-8") as f:
+                            ext_items = json.load(f)
+                    except (OSError, ValueError):
+                        continue
+                    for item in ext_items if isinstance(ext_items, list) else []:
+                        if include_deprecated or self.is_card_active(item):
+                            primary_lines.append(
+                                f"- [EXT:{pack['framework']}] {item['id']}: "
+                                f"{item['title']} (Sink: {item.get('sink_clue', 'N/A')})"
+                            )
 
         base_lines: List[str] = []
         if lang in ("kotlin", "scala") and is_jvm is None:

@@ -207,6 +207,8 @@ class SWR010Base(unittest.TestCase):
         init_database(db_path)
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
+        from auditkit.ledger.event_store import EventStore
+        EventStore(conn).create_run("run-swr010", "snap-swr010")
         self.artifacts = ArtifactManager(self.run_dir, conn)
         self.generator = ReportGenerator(
             "run-swr010", "snap-swr010", "complete", self.artifacts, report_language="en"

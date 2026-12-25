@@ -37,8 +37,12 @@ ALLOWED_PACKAGE_DEPS: Dict[str, Set[str]] = {
 ALLOWED_ENTRYPOINT_PKGS: Set[str] = {"app", "contracts"}
 
 
-def _extract_imports(py_file: Path) -> List[Tuple[str, int]]:
-    """Return list of imported module strings paired with 1-based line numbers."""
+def _extract_imports(
+    py_file: Path,
+    *,
+    owner_pkg: Optional[str] = None,
+) -> List[Tuple[str, int]]:
+    """Return list of imported module strings (incl. relative & static dynamic imports) with 1-based lines."""
     tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
     imports: List[Tuple[str, int]] = []
     for node in ast.walk(tree):
@@ -47,7 +51,35 @@ def _extract_imports(py_file: Path) -> List[Tuple[str, int]]:
                 imports.append((alias.name, node.lineno))
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            imports.append((mod, node.lineno))
+            if node.level > 0 and owner_pkg is not None:
+                # Resolve relative imports within auditkit/<owner_pkg>/...
+                parts = list(py_file.parts)
+                try:
+                    ak_idx = len(parts) - 1 - parts[::-1].index("auditkit")
+                    pkg_parts = parts[ak_idx : -1]  # e.g. ["auditkit", "inventory", ...]
+                except ValueError:
+                    pkg_parts = ["auditkit", owner_pkg]
+                up = node.level - 1
+                base_parts = pkg_parts[: max(0, len(pkg_parts) - up)]
+                if mod:
+                    mod = ".".join(base_parts + mod.split("."))
+                elif base_parts:
+                    mod = ".".join(base_parts)
+                imports.append((mod, node.lineno))
+                for alias in node.names:
+                    if alias.name != "*" and mod:
+                        imports.append((f"{mod}.{alias.name}", node.lineno))
+            else:
+                imports.append((mod, node.lineno))
+        elif isinstance(node, ast.Call):
+            # Catch static literal __import__("sqlite3") / importlib.import_module("sqlite3")
+            func_name = None
+            if isinstance(node.func, ast.Name) and node.func.id == "__import__":
+                func_name = "__import__"
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+                func_name = "import_module"
+            if func_name and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                imports.append((node.args[0].value, node.lineno))
     return imports
 
 
@@ -84,7 +116,7 @@ def check_architecture_dag(
             continue
 
         allowed_targets = ALLOWED_PACKAGE_DEPS[owner_pkg]
-        for mod_name, lineno in _extract_imports(py_file):
+        for mod_name, lineno in _extract_imports(py_file, owner_pkg=owner_pkg):
             if (mod_name == "sqlite3" or mod_name.startswith("sqlite3.")) and owner_pkg != "ledger":
                 violations.append(
                     Violation(

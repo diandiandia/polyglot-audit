@@ -226,6 +226,7 @@ class TaskQueue:
 
         if not in_tx:
             self.conn.execute("BEGIN IMMEDIATE;")
+        created_claim_path: Optional[Path] = None
         try:
             trow = self.conn.execute(
                 "SELECT task_id, run_id, kind, bucket_id, state, generation, spec_json FROM tasks WHERE task_id = ?",
@@ -272,7 +273,7 @@ class TaskQueue:
                     cont_pricing = float(
                         self.budget.get_continuation_pricing(run_id).get("continuation_multiplier", 1.0)
                     )
-            except Exception:
+            except (ValueError, TypeError, sqlite3.Error):
                 cont_pricing = 1.0
             reserve_amount = max(1, int(round(cont_pricing)))
             self.budget.reserve(run_id, bucket_id, att_id, reserve_amount, in_tx=True)
@@ -328,6 +329,7 @@ class TaskQueue:
                         "bucket": bucket_id,
                     }
                     fd = os.open(claim_abs, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    created_claim_path = claim_abs
                     try:
                         os.write(fd, (json.dumps(claim_payload, indent=2) + "\n").encode("utf-8"))
                         os.fsync(fd)
@@ -368,6 +370,11 @@ class TaskQueue:
                 offer["claim_path"] = claim_file_rel
             return offer
         except Exception:
+            if created_claim_path is not None:
+                try:
+                    created_claim_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             if not in_tx:
                 try:
                     self.conn.execute("ROLLBACK;")
@@ -620,16 +627,57 @@ class TaskQueue:
         if isinstance(raw_input, Path):
             raw_input = raw_input.read_text(encoding="utf-8")
 
-        # 1. Resolve attempt/task metadata cleanly to locate validation log path before parse
+        # 1. Resolve attempt/task metadata cleanly BEFORE parsing so stale,
+        # superseded, expired, or unauthenticated callers cannot overwrite
+        # validation.json or reset an active attempt's rejection counter.
         att_meta = self.conn.execute(
             """
-            SELECT a.task_id, a.mode, t.run_id
+            SELECT a.task_id, a.mode, a.status AS att_status, a.generation AS att_gen,
+                   a.expires_at, t.run_id, t.generation AS task_gen
             FROM attempts a
             JOIN tasks t ON t.task_id = a.task_id
             WHERE a.attempt_id = ?
             """,
             (attempt_id,),
         ).fetchone()
+
+        def _verify_in_session_auth(
+            meta_row: Any,
+            t_id: str,
+            db_mode: str,
+        ) -> None:
+            if mode is not None and str(mode) != db_mode:
+                raise StaleAttemptError(
+                    f"Submit mode '{mode}' does not match attempt mode '{db_mode}' for '{attempt_id}'"
+                )
+            if db_mode != "in_session":
+                return
+            exp_str = str(meta_row["expires_at"])
+            if exp_str and exp_str != "driver-no-lease":
+                exp_dt = datetime.datetime.fromisoformat(exp_str)
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+                if datetime.datetime.now(datetime.timezone.utc) > exp_dt:
+                    raise StaleAttemptError(f"Attempt '{attempt_id}' lease expired at {exp_str}")
+            claim_row = self.conn.execute(
+                "SELECT token_sha256 FROM claims WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if claim_row is None:
+                raise StaleAttemptError(
+                    f"Missing claims row for in_session attempt '{attempt_id}' (fail-closed)"
+                )
+            tok = self._resolve_claim_token(
+                t_id,
+                attempt_id,
+                claim_token=claim_token,
+                claim_json_path=claim_json_path,
+                run_dir=run_dir,
+            )
+            if not tok or not hmac.compare_digest(sha256_text(tok), str(claim_row["token_sha256"])):
+                raise StaleAttemptError(
+                    f"Missing or invalid claim_token for in_session attempt '{attempt_id}'"
+                )
 
         resolved_val_path: Optional[Path] = None
         if validation_path is not None:
@@ -641,6 +689,18 @@ class TaskQueue:
         try:
             parsed = strip_transport_envelope(raw_input)
         except (ValueError, json.JSONDecodeError) as exc:
+            if att_meta is None:
+                raise StaleAttemptError(f"Attempt '{attempt_id}' not found") from exc
+            check_version_compatibility(self.conn, run_id=str(att_meta["run_id"]))
+            if str(att_meta["att_status"]) in ("superseded", "expired", "failed", "submitted"):
+                raise StaleAttemptError(
+                    f"Attempt '{attempt_id}' is no longer active (status={att_meta['att_status']})"
+                ) from exc
+            if int(att_meta["att_gen"]) != int(att_meta["task_gen"]):
+                raise StaleAttemptError(
+                    f"Attempt '{attempt_id}' generation {att_meta['att_gen']} superseded by task generation {att_meta['task_gen']}"
+                ) from exc
+            _verify_in_session_auth(att_meta, str(att_meta["task_id"]), str(att_meta["mode"] or "driver"))
             viols = [Violation(path="$", message=f"Malformed JSON payload: {exc}", rule_id="json_parse")]
             rejection = ValidationRejected(
                 f"Worker result transport decode failed: {exc}",
@@ -650,7 +710,7 @@ class TaskQueue:
             self._record_rejection(
                 rejection,
                 attempt_id=attempt_id,
-                task_id=str(att_meta["task_id"]) if att_meta else "unknown",
+                task_id=str(att_meta["task_id"]),
                 raw_payload={"raw_text": str(raw_input)[:20000]},
                 validation_path=resolved_val_path,
                 dry_run=dry_run,
@@ -680,9 +740,15 @@ class TaskQueue:
 
             task_id = str(row["task_id"])
             run_id = str(row["run_id"])
-            att_mode = str(mode or row["att_mode"] or "driver")
+            # Always trust the DB-recorded mode; never let a caller pass mode="driver"
+            # to bypass in_session lease expiration or claim_token verification.
+            att_mode = str(row["att_mode"] or "driver")
             att_status = str(row["att_status"])
             check_version_compatibility(self.conn, run_id=run_id)
+            if mode is not None and str(mode) != att_mode:
+                raise StaleAttemptError(
+                    f"Submit mode '{mode}' does not match attempt mode '{att_mode}' for '{attempt_id}'"
+                )
 
             if att_status in ("superseded", "expired", "failed"):
                 raise StaleAttemptError(f"Attempt '{attempt_id}' is no longer active (status={att_status})")
@@ -722,31 +788,8 @@ class TaskQueue:
                     details=conflict_context,
                 )
 
-            # In-session lease & token verification
-            if att_mode == "in_session":
-                exp_str = str(row["expires_at"])
-                if exp_str and exp_str != "driver-no-lease":
-                    exp_dt = datetime.datetime.fromisoformat(exp_str)
-                    if exp_dt.tzinfo is None:
-                        exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
-                    if datetime.datetime.now(datetime.timezone.utc) > exp_dt:
-                        raise StaleAttemptError(f"Attempt '{attempt_id}' lease expired at {exp_str}")
-                claim_row = self.conn.execute(
-                    "SELECT token_sha256 FROM claims WHERE attempt_id = ?",
-                    (attempt_id,),
-                ).fetchone()
-                if claim_row is not None:
-                    tok = self._resolve_claim_token(
-                        task_id,
-                        attempt_id,
-                        claim_token=claim_token,
-                        claim_json_path=claim_json_path,
-                        run_dir=run_dir,
-                    )
-                    if not tok or not hmac.compare_digest(sha256_text(tok), str(claim_row["token_sha256"])):
-                        raise StaleAttemptError(
-                            f"Missing or invalid claim_token for in_session attempt '{attempt_id}'"
-                        )
+            # In-session lease & token verification (fail-closed when claims row missing)
+            _verify_in_session_auth(row, task_id, att_mode)
 
             # Schema & semantic checks INSIDE rollback safety envelope
             violations = validate(parsed, self._worker_result_schema)
@@ -1018,7 +1061,7 @@ class TaskQueue:
                     attempt_id, run_id, dimension, availability, value,
                     input_tokens, output_tokens, unit, source, reason,
                     schema_version, recorded_at
-                ) VALUES (?, ?, 'total_tokens', 'unavailable', NULL, NULL, NULL,
+                ) VALUES (?, ?, 'tokens', 'unavailable', NULL, NULL, NULL,
                           'tokens', 'program', ?, '2.1', ?)
                 """,
                 (
@@ -1037,7 +1080,7 @@ class TaskQueue:
                     "error_code": error_code,
                     "reason": reason,
                     "retryable": retryable,
-                    "quarantined": new_task_state == "quarantined",
+                    "quarantined": bool(quarantine),
                 },
                 in_tx=True,
             )
@@ -1113,7 +1156,7 @@ class TaskQueue:
             SELECT a.attempt_id, a.task_id, a.expires_at, a.mode
             FROM attempts a
             JOIN tasks t ON t.task_id = a.task_id
-            WHERE t.run_id = ? AND a.status = 'claimed' AND a.mode = 'in_session'
+            WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND a.mode = 'in_session'
             """,
             (run_id,),
         ).fetchall()
@@ -1122,7 +1165,10 @@ class TaskQueue:
             exp_str = str(r["expires_at"])
             if not exp_str or exp_str == "driver-no-lease":
                 continue
-            exp_dt = datetime.datetime.fromisoformat(exp_str)
+            try:
+                exp_dt = datetime.datetime.fromisoformat(exp_str)
+            except ValueError:
+                continue
             if exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
             if now > exp_dt:
@@ -1145,7 +1191,7 @@ class TaskQueue:
             SELECT a.attempt_id
             FROM attempts a
             JOIN tasks t ON t.task_id = a.task_id
-            WHERE t.run_id = ? AND a.status = 'claimed' AND a.mode = 'driver'
+            WHERE t.run_id = ? AND a.status IN ('claimed', 'running') AND a.mode = 'driver'
             """,
             (run_id,),
         ).fetchall()

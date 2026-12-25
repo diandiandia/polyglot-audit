@@ -101,7 +101,7 @@ class TestToolAssistedEndToEnd(unittest.TestCase):
         self.assertEqual(entry["tool"], "universal-ctags")
         self.assertEqual(entry["tool_version"], "Universal Ctags 5.9.0")
         symbols = entry["symbols"]
-        self.assertTrue(any(s["symbol"] == "compute" for s in symbols), symbols)
+        self.assertTrue(any(s["name"] == "compute" for s in symbols), symbols)
         self.assertTrue(all(s["line_start"] >= 1 for s in symbols))
 
     def test_fidelity_matrix_records_tool_version(self):

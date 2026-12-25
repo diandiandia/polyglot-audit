@@ -213,8 +213,11 @@ def _committed_generation(rdir: Path) -> Optional[int]:
             ).fetchone()
         finally:
             conn.close()
-    except Exception:
-        return None
+    except Exception as exc:
+        raise InvalidInputError(
+            f"consolidate --merge-runs cannot read committed generation from {db}: {exc}",
+            details={"run_dir": str(rdir), "db": str(db)},
+        ) from exc
     if row is None or row[0] is None:
         return None
     try:
@@ -316,7 +319,8 @@ def _validate_output_dir(output_dir: Path, run_dirs: Sequence[Path]) -> None:
         ) from exc
     for rdir in run_dirs:
         protected: List[Tuple[str, Path]] = [("snapshot", rdir / "snapshot")]
-        meta = _safe_load_json(rdir / "config.json") or _safe_load_json(rdir / "run.json") or {}
+        # Use canonical config.json only (run.json carries no target field).
+        meta = _safe_load_json(rdir / "config.json") or {}
         target = meta.get("target") if isinstance(meta, dict) else None
         if isinstance(target, str) and target.strip():
             protected.append(("target", Path(target)))
@@ -352,13 +356,14 @@ def consolidate_runs(
     invalid_partitions: List[Dict[str, Any]] = []
     partition_base: Dict[str, Path] = {}
     for rdir in paths:
+        rkey = str(rdir.resolve())
         label = rdir.name or str(rdir)
         problems: List[str] = []
         if _safe_load_json(rdir / "run.json") is None:
             problems.append("run.json missing/unreadable")
         gen = _committed_generation(rdir)
         base = _partition_payload_base(rdir, gen)
-        partition_base[label] = base
+        partition_base[rkey] = base
         findings_probe = _safe_load_json(_resolve_partition_file(base, "report/findings.json"))
         if findings_probe is None:
             problems.append("report/findings.json missing/unreadable")
@@ -398,10 +403,11 @@ def consolidate_runs(
     partition_languages: List[str] = []
 
     for rdir in paths:
+        rkey = str(rdir.resolve())
         label = rdir.name or str(rdir)
         run_meta = _safe_load_json(rdir / "run.json")
         run_id = str((run_meta or {}).get("run_id") or label)
-        base = partition_base.get(label, rdir)
+        base = partition_base.get(rkey, rdir)
         portable = _safe_load_json(_resolve_partition_file(base, "skill-review/portable.json"))
         sk_metrics = (portable or {}).get("metrics") if isinstance(portable, dict) else {}
         cov = (portable or {}).get("coverage") if isinstance(portable, dict) else {}

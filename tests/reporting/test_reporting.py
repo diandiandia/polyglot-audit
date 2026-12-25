@@ -733,6 +733,8 @@ class TestV21ReportingContracts(ReportingTestBase):
             "analysis_gaps_count": 0,
             "report_findings_count": 1,
             "db_findings_count": 1,
+            "total_verify_tasks": 1,
+            "verified_done": 1,
             "revision": 1,
             "db_revision": 1,
             "db_generation_id": "gen-00000001",

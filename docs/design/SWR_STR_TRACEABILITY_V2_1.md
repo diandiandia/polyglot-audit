@@ -2,10 +2,10 @@
 
 > **文档元信息**
 > - **系统版本**：`v2.1`（上游基线：[SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md](SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md)；同级绑定基线：[REQUIREMENTS_TRACEABILITY_V2_1.md](REQUIREMENTS_TRACEABILITY_V2_1.md)）。
-> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-029`）与**软件测试需求**（`STR21-001`～`STR21-153`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
+> - **文档地位**：软件开发需求（`SWR21-001`～`SWR21-029`）与**软件测试需求**（`STR21-001`～`STR21-154`，本文档 §2 首次编号定义）之间的**唯一绑定基线**。回答并机械保证一个问题：**每个软件需求都对应至少一条软件测试需求，且每条测试需求都绑定真实存在于仓库中的测试资产**。
 > - **机读同源**：矩阵内容以 [swr_str_traceability_v2_1.json](swr_str_traceability_v2_1.json) 为唯一权威数据源（"一处定义、同源派生"）；CI 校验：`tests/contracts/test_swr_str_traceability.py`（含本文 §2/§3/§4 与 JSON 的一致性比对）。
 > - **效力与裁决**：本文不含独立机制权力；`STR` 条目是其溯源 `SWR` 条目验收列（"最低验收与必败反例"）的测试化拆解，与 `SWR` 冲突时以 `SWR` 为准，与上游设计冲突时以 `SYSTEM_DESIGN_V2_1.md` 为准。
-> - **前序链条**：`SDR21-xxx`（系统需求，58 条）→ `SWR21-xxx`（软件需求，29 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，153 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
+> - **前序链条**：`SDR21-xxx`（系统需求，58 条）→ `SWR21-xxx`（软件需求，29 条，见 REQUIREMENTS_TRACEABILITY_V2_1.md）→ `STR21-xxx`（软件测试需求，154 条，本文）→ `tests/`、`tools/` 真实测试资产（CI 存在性强制）。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. 软件测试需求清单（`STR21-001`～`STR21-153`）
+## 2. 软件测试需求清单（`STR21-001`～`STR21-154`）
 
 > 完整条款、证据路径、状态与缺口说明以 JSON 为权威；下表为分组总览。
 
@@ -37,21 +37,21 @@
 | 契约 | `STR21-006` | SWR21-004 | L1 | 统一错误类全集 + 退出码 1–5 | test_contracts, test_missing_run_dir | EVIDENCED |
 | 门禁 | `STR21-007` | SWR21-005 | L1 | G0–G4 正反夹具 | test_contracts, test_service_finalize | EVIDENCED |
 | 门禁 | `STR21-008` | SWR21-005 | L1 | 导入 DAG 静态守卫 | test_knowledge, test_v21_registry_and_dag | EVIDENCED |
-| 快照 | `STR21-009` | SWR21-006 | L1, L3 | 三根/穿越/逃逸/NFS/零回写 | test_skill_isolation, test_snapshot, test_v21_snapshot_inventory | EVIDENCED |
+| 快照 | `STR21-009` | SWR21-006 | L1, L3 | 三根/穿越/逃逸/NFS/零回写 | test_audit_fixes_regression, test_component_detection, test_skill_isolation, test_snapshot, test_v21_snapshot_inventory | EVIDENCED |
 | 快照 | `STR21-010` | SWR21-007 | L1, L2 | 漂移全谱/根哈希复核/行区间口径 | test_drift_and_gaps, test_snapshot, test_v21_snapshot_inventory | EVIDENCED |
 | 索引 | `STR21-011` | SWR21-008 | L1 | 三档保真/诚实降级/档篡改拒绝 | test_probes, test_syntax_probe_e2e, test_v21_snapshot_inventory | EVIDENCED |
 | 索引 | `STR21-012` | SWR21-009 | L1 | 平台条件化映射/other:<tag> | test_platform_conditioning, test_v21_snapshot_inventory | EVIDENCED |
 | 索引 | `STR21-013` | SWR21-009 | L1 | exhaustive/tiered/合包/切块并集/Verify 优先 | test_cross_language_merge, test_signals_slicer_boundaries, test_v21_ledger_locks_budgets, test_v21_snapshot_inventory | EVIDENCED |
 | 账本 | `STR21-014` | SWR21-010 | L1 | PRAGMA/表键/损毁/版本门 | test_ledger | EVIDENCED |
 | 账本 | `STR21-015` | SWR21-010 | L1 | 重放投影一致/非法迁移拦截 | test_event_replay, test_ledger, test_v21_ledger_locks_budgets | EVIDENCED |
-| 账本 | `STR21-016` | SWR21-011 | L2 | 三级锁排他/收件箱/陈锁回收 | test_atomicity, test_concurrent_dispatch, test_v21_ledger_locks_budgets | EVIDENCED |
+| 账本 | `STR21-016` | SWR21-011 | L2 | 三级锁排他/收件箱/陈锁回收 | test_atomicity, test_audit_fixes_regression, test_concurrent_dispatch, test_v21_ledger_locks_budgets | EVIDENCED |
 | 账本 | `STR21-017` | SWR21-012 | L1 | 幂等/冲突/STALE/validation.json/dry-run | test_cli, test_ledger | EVIDENCED |
 | 账本 | `STR21-018` | SWR21-012 | L2 | submit 单事务原子性 | test_crash_injection, test_ledger | EVIDENCED |
 | 预算 | `STR21-019` | SWR21-013 | L1 | 三桶/背压/top-up/互斥 | test_atomicity, test_reserve_integrity, test_v21_ledger_locks_budgets | EVIDENCED |
-| 预算 | `STR21-020` | SWR21-013 | L1 | salvage 两向/工件核验/禁 complete | test_v21_ledger_locks_budgets, test_v21_service_features | EVIDENCED |
+| 预算 | `STR21-020` | SWR21-013 | L1 | salvage 两向/工件核验/禁 complete | test_dossier_layout, test_integration_wiring, test_v21_ledger_locks_budgets, test_v21_service_features | EVIDENCED |
 | 预算 | `STR21-021` | SWR21-013 | L2 | artifacts 原子发布/损坏检测 | test_crash_injection, test_ledger | EVIDENCED |
-| 宿主 | `STR21-022` | SWR21-014 | L1 | doctor 只读/三态严分/启动确认 | test_doctor_probes, test_hosts | EVIDENCED |
-| 宿主 | `STR21-023` | SWR21-014 | L3 | 四项探测诱导金丝雀 | test_probes | EVIDENCED |
+| 宿主 | `STR21-022` | SWR21-014 | L1 | doctor 只读/三态严分/启动确认 | test_doctor_probes, test_hosts, test_probe_host_timeouts | EVIDENCED |
+| 宿主 | `STR21-023` | SWR21-014 | L3 | 四项探测诱导金丝雀 | test_probes | PARTIAL |
 | 宿主 | `STR21-024` | SWR21-014 | L1, L2 | 2026-11 双反例仿真检出 | test_2026_11_canaries | EVIDENCED |
 | 宿主 | `STR21-025` | SWR21-015 | L1 | 传输剥离/双流分类/退避钳制 | test_adapters, test_dual_engine | EVIDENCED |
 | 宿主 | `STR21-026` | SWR21-015 | L2 | 熔断 paused/进程组强杀/缺字段拒收 | test_adapters, test_exit_failure_classifier, test_run_driver | EVIDENCED |
@@ -75,15 +75,15 @@
 | 流水线 | `STR21-044` | SWR21-021 | L1, L3 | S4 四条件缺一拒执行/E3 唯一生产者 | test_prover, test_v21_service_features | EVIDENCED |
 | 知识 | `STR21-045` | SWR21-022 | L1 | 信号三查/卡片六检/apis.json | test_knowledge | EVIDENCED |
 | 知识 | `STR21-046` | SWR21-022 | L3 | 防污染/受控导入/泄漏归零 | test_check_payload_leak_zero, test_controlled_import | EVIDENCED |
-| 报告 | `STR21-047` | SWR21-023 | L1 | 覆盖纯函数/双分母/去重 | test_inventory_reconcile, test_reporting | EVIDENCED |
-| 报告 | `STR21-048` | SWR21-023 | L1, L3 | B1 遮蔽/B2 白名单/外传锁 | test_reporting | EVIDENCED |
+| 报告 | `STR21-047` | SWR21-023 | L1 | 覆盖纯函数/双分母/去重 | test_coverage_eof_normalization, test_inventory_reconcile, test_reporting, test_verify_unit_range_clamp | EVIDENCED |
+| 报告 | `STR21-048` | SWR21-023 | L1, L3 | B1 遮蔽/B2 白名单/外传锁 | test_reporting, test_secret_mask_idempotency | EVIDENCED |
 | 报告 | `STR21-049` | SWR21-024 | L1 | §5.3 两阶段因果序/泄漏中止/单事务提交点（发布中途故障读者只解析完整旧代或新代）；合并分区按账本已提交代次钉定读取（暂存代次不泄漏、不逐文件回退混代）；发现总表多轮分页重建后每条发现保留完整正文或附件指针（2026-12-12 外审 P0×2） | test_atomic_generation_publish, test_consolidate_generation_pinning, test_pipeline_closure, test_reporting | EVIDENCED |
-| 报告 | `STR21-050` | SWR21-024 | L1 | 黄金版式/双语键英文/分流外移 | test_pipeline_closure, test_reporting | EVIDENCED |
+| 报告 | `STR21-050` | SWR21-024 | L1 | 黄金版式/双语键英文/分流外移 | test_dossier_layout, test_pipeline_closure, test_reporting | EVIDENCED |
 | 报告 | `STR21-051` | SWR21-024 | L1 | S6 指标/null 纪律/两缺失指标 | test_cost_metrics, test_reporting, test_s6_slo_gap_metrics, test_self_review | EVIDENCED |
-| 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag | EVIDENCED |
+| 五层 | `STR21-052` | SWR21-025 | L1 | L1 套件统一运行 | run_all_tests, test_contracts, test_v21_registry_and_dag, test_v21_remediation_regressions | EVIDENCED |
 | 五层 | `STR21-053` | SWR21-025 | L2 | L2 故障注入 | test_concurrent_dispatch, test_crash_injection, test_fault_injection | EVIDENCED |
-| 五层 | `STR21-054` | SWR21-025 | L3 | L3 对抗诱捕 | test_probes, test_security, test_skill_isolation | EVIDENCED |
-| 五层 | `STR21-055` | SWR21-022, SWR21-023, SWR21-024, SWR21-025 | L4 | 160 格/留出/规模基线 | test_holdout_eval, test_model_eval, test_verdict_shape_samples | PARTIAL |
+| 五层 | `STR21-054` | SWR21-025 | L3 | L3 对抗诱捕 | test_probes, test_security, test_skill_isolation, test_v21_remediation_regressions | PARTIAL |
+| 五层 | `STR21-055` | SWR21-022, SWR21-023, SWR21-024, SWR21-025 | L4 | 160 格/留出/规模基线 | test_holdout_eval, test_model_eval, test_real_shape_regressions, test_scale_100k, test_verdict_shape_samples | PARTIAL |
 | 五层 | `STR21-056` | SWR21-014, SWR21-015, SWR21-017, SWR21-025 | L5 | 双宿主真实矩阵 | fake_hosts, test_adapters, test_real_hosts | PARTIAL |
 | 五层 | `STR21-057` | SWR21-025 | L1 | 发布准入 unknown fail-closed | test_generate_release_evidence, test_release_gates | EVIDENCED |
 | 门禁 | `STR21-058` | SWR21-005 | L1 | G2-2 高危缺第二意见即失败/两策略均满足 | test_contracts | EVIDENCED |
@@ -160,7 +160,7 @@
 | 故障恢复 | `STR21-126` | SWR21-012, SWR21-013 | L1, L2 | driver 孤儿回收三路径（run 重启/resume/pause --reclaim），in_session 租约不受影响 | test_crash_injection | EVIDENCED |
 | 故障恢复 | `STR21-127` | SWR21-013 | L1 | salvage 中断滞留 salvaging 后幂等重入重放并保持 salvaged_from_corrupt | test_event_replay | EVIDENCED |
 | 并发探测 | `STR21-128` | SWR21-026 | L1 | `--concurrency auto` 阶梯探测限流/延迟信号分类、AIMD 初值与上限接线、缓存免重探（baseline_failed 判停结果短 TTL 600s 过期重探，RUN-LESSONS M2）、探测不污染熔断、隔离实例探测、本地失败不证明并发（每档检查 ok，高档本地失败保留最后成功档并披露 local_failure 判停） | test_concurrency_probe, test_probe_isolation, test_run_lessons_m_batch, test_run_lessons_mechanisms | EVIDENCED |
-| 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 与 uncovered_tail 为披露残差（D3b）、唯一可行动阻断=unmet、普通披露进检查消息 | test_d2_d3_batch, test_pipeline_closure, test_swr_026 | EVIDENCED |
+| 例外分类学 | `STR21-129` | SWR21-027 | L1 | 溢出 disposition 程序侧可信/worker 剥离保守回判；强信号 unexamined 与 uncovered_tail 为非阻断披露残差（D3b）、唯一可行动阻断=unmet、普通披露进检查消息 | test_d2_d3_batch, test_pipeline_closure, test_swr_026 | EVIDENCED |
 | 例外分类学 | `STR21-153` | SWR21-027 | L1 | F9 强信号词表追加-only 调优批（十案共现分析）：8 词→20 词（Tier-1 injection/deserial/overflow/traversal + Tier-2 race/xxe/privilege/xss/csrf/redos/spoof/symlink），钉住追加-only 纪律与子串披露语义，Tier-3 暂缓 | test_strong_signal_wordlist, test_triage | EVIDENCED |
 | 补洞机制 | `STR21-130` | SWR21-028 | L1, L2 | `resume --patch-holes` 缺口对账/幂等/非法态拒绝/互斥；`run` 从 incomplete 激活须有 pending 任务并驱动补洞；长锁经 control/ 收件箱投递并消费（`CONTROL_KINDS` 白名单含 patch-holes）；finalize 与补洞共用单一缺口谓词，零记录不得解释为无可审；每单元限额先去重后核算且只计在途任务；幂等键按规范化缺段内容派生（同请求零新增、同单元不同缺段新任务） | test_gap_reconciliation_parity, test_patch_holes | EVIDENCED |
 | 宿主 | `STR21-131` | SWR21-015 | L1 | 超时独立计数熔断（max(4, 2×失败阈值)）不与普通失败混计、超时至多重试 1 次（升压重试 min(3600, 3×attempt_timeout)，RUN-LESSONS M1）、熔断消息点名 `--task-timeout`/`packet_max_chars` | test_adapters, test_run_lessons_m_batch, test_schema_and_clause_guards | EVIDENCED |
@@ -183,6 +183,7 @@
 | 接入 | `STR21-148` | SWR21-017 | L1 | prepare 原子性（RUN-LESSONS 4run L6）：`.prepare_in_progress` 标记在任何重活前写入、`run.json` 达 `ready` 后删除；中断尸体自动丢弃重试（run.json 缺失/坏/非 ready，含故障注入中途死亡→墓碑→次轮自愈），ready 尸体保守拒绝点名人工处置，无标记非空目录照原拒绝 | test_prepare_atomicity | EVIDENCED |
 | 接入 | `STR21-150` | SWR21-017 | L1 | status 信封 provisional_findings（RUN-LESSONS 4run L5）：verdict 计数 + basis 明示 P0-P3 finalize 才计算，无严重度投影泄漏；连接关闭前读取避免静默零值 | test_campaign_retro_fixes | EVIDENCED |
 
+| 流水线 | `STR21-154` | SWR21-021 | L3 | S4 bwrap/netns 实测隔离正向通过（os_probe.mode=="measured"） | test_prover | PARTIAL |
 ---
 
 ## 3. 正向绑定矩阵（SWR21 → STR21，29 条全覆盖）
@@ -209,7 +210,7 @@
 | `SWR21-018` | `STR21-035`～`STR21-037`, `STR21-066`, `STR21-084`, `STR21-085`, `STR21-106`, `STR21-111`, `STR21-117`, `STR21-122`, `STR21-133`, `STR21-136` |
 | `SWR21-019` | `STR21-038`, `STR21-039`, `STR21-086`, `STR21-141` |
 | `SWR21-020` | `STR21-040`～`STR21-043`, `STR21-059`, `STR21-068`, `STR21-082`, `STR21-083`, `STR21-098`, `STR21-120` |
-| `SWR21-021` | `STR21-044`, `STR21-081`, `STR21-087`, `STR21-118` |
+| `SWR21-021` | `STR21-044`, `STR21-081`, `STR21-087`, `STR21-118`, `STR21-154` |
 | `SWR21-022` | `STR21-045`, `STR21-046`, `STR21-055`, `STR21-088`, `STR21-152` |
 | `SWR21-023` | `STR21-047`, `STR21-048`, `STR21-055`, `STR21-099` |
 | `SWR21-024` | `STR21-049`～`STR21-051`, `STR21-055`, `STR21-072`, `STR21-089`, `STR21-100`, `STR21-101`, `STR21-107`, `STR21-108`, `STR21-125`, `STR21-134`, `STR21-137`, `STR21-139`, `STR21-140`, `STR21-143` |
@@ -230,7 +231,7 @@
 3. **命题 C（证据实在性）**：每条 `STR` 引用的每个证据路径都在仓库中真实存在（`is_file` 断言），且位于 `tests/` 或 `tools/` 之下——**测试需求永远指向可运行的测试，不指向叙述**。
 4. **命题 D（文档与 JSON 同源）**：§2 每行的溯源 SWR、层、状态与证据文件名，§3 正向矩阵，以及下方计数句，均与 JSON 一致。
 
-当前状态（JSON `status` 字段实测口径）：**153/153 条 STR 编号连续且唯一；29/29 条 SWR 全覆盖**；`EVIDENCED` 151 条、`PARTIAL` 2 条、`GAP` 0 条。`STR21-058`～`STR21-069` 为设计评审修复批新增；`STR21-070`～`STR21-090` 为残余缺口清理批新增；`STR21-091`～`STR21-101` 为全链路审查与回归修复批新增；`STR21-102`～`STR21-108` 为真实多语言大仓试点暴露的通用机制修复批新增：path-aware `**` 匹配、`submit` `kind` 一致性强制、默认桶 1 预算含 `recon` 续查余量、`next` 自动回收过期租约与 `stop_reason` 区分、`recon` 候选共享入队 Verify、顶层 `cards_cited` 与 Verify/Second-Opinion 自述契约、`SECURITY-ISSUES.md` 与自动填充 `lessons.md`（无空冒号 + `AUTO-xx` 诊断），以及 `consolidate_runs`/`report --merge-runs` 跨分区合并输出。`STR21-109`～`STR21-110` 为 2026-12-05 真实宿主审计实跑与外部审查裁决暴露的修复批新增：scope 点前缀匹配回归（`lstrip("./")` 字符集剥离把 `.env` 剥成 `env`）与租约释放事件缺失（幽灵 claimed 重放）。`STR21-113`～`STR21-116` 为体系复核修复批补齐：全包标准库零依赖（`≥ 3.10`）、`short` 锁并发退避、`driver` 不写 `claim.json` 与 `salvage_run` 重建预算/尝试投影。`STR21-117`～`STR21-120` 为 V2.1 全体系端到端走查缺陷闭环批补齐：生产驱动适配器 schema/旗标透传、`output_contract`/`worker_result`/`finding`/`run_config` 契约统一与 `validation_log` 落盘校验、门禁 fail-closed 默认值与 `G1` `unmet_context_units`/全量 `check_architecture_dag`、`--snapshot-from` `scope` 过滤及 `verify_max_hops` 透传降级。`STR21-121` 为本次通配符行为修复新增：`*`/`?` 单段匹配与 `**` 跨层匹配回归。`STR21-122`～`STR21-125` 为 2.1.17/2.1.18 修复批新增（cards_cited 语义校验强制、失败路径 usage 诚实占位、Codex schema 保留与 `ready→corrupt` 激活校验、SWD 全量签名守卫）。`STR21-126`～`STR21-127` 为设计审计修复批新增：driver 孤儿回收三路径（driver `run` 重启/`resume`/`pause --reclaim`，回收 `mode=driver` 的孤儿 `claimed` attempt 且不触碰 `in_session` 租约）与 salvage 中途崩溃滞留 `salvaging` 后的 `salvaging → salvaging` 幂等重入续跑。`STR21-128` 为 2026-12-09 实跑限流暴露的通用机制批新增：`run --concurrency auto` 并发上限探测（廉价 prompt 阶梯、AIMD 接线、TTL 缓存），对应 `SWR21-026`/`SDR21-055` 五层同批闭环。`STR21-129` 为九问设计审计 G1 分类学回写批新增（含 `STR21-037` 改写）：溢出 disposition 分类学与强信号 unexamined 分流，对应 `SWR21-027`/`SDR21-056`。`STR21-130` 为 2026-12-10 补洞机制批新增：`resume --patch-holes` 对账缺口定向入队 + `incomplete → active` 消费路径，对应 `SWR21-028`/`SDR21-057`。`STR21-131`～`STR21-136` 为九问设计审计追溯回写批新增（2026-12-10，含 `STR21-104` 条款同步为扇出估算公式）：超时独立计数熔断（`SWR21-015`）、task-timeout 推导与回执披露（`SWR21-017`）、repair-context 信任边界注入（`SWR21-018`）、COVERAGE.md 图例/洞清单（`SWR21-024`）、多桶 top-up 与 `verify_sync_rule` 披露（`SWR21-013`+`017`）、包预算三级优先与扇出估算告警（`SWR21-013`+`017`+`018`）——全部锚定既有测试资产并同批补齐断言；同批新增两类机械守卫：权威 Schema 增量键 ↔ SD/SWD 正文交叉检查与 STR 条款命名符号存在性（命题 E）。`STR21-137` 为真实审计开发批（2026-12-10 ③）新增：`tools/fidelity_report.py` 跨 run 分保真度披露工具（L4 证据支撑，卷宗只读、null 诚实、零排名），对应 `SWR21-024`。`STR21-138` 为同批 ④ 新增：usage 信封已核证遥测字段接线（SDR21-012 Claude 侧闭环，真宿主实测字段名），对应 `SWR21-015`。`STR21-139`～`STR21-141` 为 2026-12-10 跨 run 教训修复批新增（X-01/X-02/X-03，均满足 ≥2 独立 run 准入）：cards_cited 权威源改为磁盘 result 回执、错误检测器只计真失败、connector 配对预算自适应并披露计数，对应 `SWR21-024`/`SWR21-019`。`STR21-146`～`STR21-147` 为 2026-12-22 四连战役复盘批新增（RUN-LESSONS 4run L1/L4）：driver run 信封 session 级 `failure_reasons` 直方图（attempt_failed 确定性分类，零失败键缺省）与停机诚实分类 `hunt_throttled_verify_starved` + `blocked_on` 快照（pending 分型/三桶余量/节流旗标），对应 `SWR21-015`/`SWR21-013`。`STR21-148` 为同批新增（RUN-LESSONS 4run L6）：`prepare` 原子性标记与中断尸体自动恢复（故障注入验证墓碑→自愈），`ready` 尸体保守拒绝，对应 `SWR21-017`。`STR21-149`～`STR21-151` 为同批新增（RUN-LESSONS 4run L1/L2/L7/L5/L9）：prepare 预算投影与 patch 回执 budget_gap（`SWR21-013`）、status provisional_findings 未校准口径（`SWR21-017`）、并发探测持续负载浸泡降档（`SWR21-026`）。`STR21-152` 为 2026-12-23 第 16 语言 Objective-C 前端批新增（flutter darwin 语料验证）：.m/.mm 扩展映射 + C 基座恒真 + 10 卡知识模块，对应 `SWR21-022`/`SDR21-032`。`STR21-153` 为同日 F9 强信号词表追加-only 调优批新增（十案共现分析 ≥2 run 准入全过）：8 词→20 词，钉住追加-only 纪律，对应 `SWR21-027`/`SDR21-056`。
+当前状态（JSON `status` 字段实测口径）：**154/154 条 STR 编号连续且唯一；29/29 条 SWR 全覆盖**；`EVIDENCED` 149 条、`PARTIAL` 5 条、`GAP` 0 条。`STR21-058`～`STR21-069` 为设计评审修复批新增；`STR21-070`～`STR21-090` 为残余缺口清理批新增；`STR21-091`～`STR21-101` 为全链路审查与回归修复批新增；`STR21-102`～`STR21-108` 为真实多语言大仓试点暴露的通用机制修复批新增：path-aware `**` 匹配、`submit` `kind` 一致性强制、默认桶 1 预算含 `recon` 续查余量、`next` 自动回收过期租约与 `stop_reason` 区分、`recon` 候选共享入队 Verify、顶层 `cards_cited` 与 Verify/Second-Opinion 自述契约、`SECURITY-ISSUES.md` 与自动填充 `lessons.md`（无空冒号 + `AUTO-xx` 诊断），以及 `consolidate_runs`/`report --merge-runs` 跨分区合并输出。`STR21-109`～`STR21-110` 为 2026-12-05 真实宿主审计实跑与外部审查裁决暴露的修复批新增：scope 点前缀匹配回归（`lstrip("./")` 字符集剥离把 `.env` 剥成 `env`）与租约释放事件缺失（幽灵 claimed 重放）。`STR21-113`～`STR21-116` 为体系复核修复批补齐：全包标准库零依赖（`≥ 3.10`）、`short` 锁并发退避、`driver` 不写 `claim.json` 与 `salvage_run` 重建预算/尝试投影。`STR21-117`～`STR21-120` 为 V2.1 全体系端到端走查缺陷闭环批补齐：生产驱动适配器 schema/旗标透传、`output_contract`/`worker_result`/`finding`/`run_config` 契约统一与 `validation_log` 落盘校验、门禁 fail-closed 默认值与 `G1` `unmet_context_units`/全量 `check_architecture_dag`、`--snapshot-from` `scope` 过滤及 `verify_max_hops` 透传降级。`STR21-121` 为本次通配符行为修复新增：`*`/`?` 单段匹配与 `**` 跨层匹配回归。`STR21-122`～`STR21-125` 为 2.1.17/2.1.18 修复批新增（cards_cited 语义校验强制、失败路径 usage 诚实占位、Codex schema 保留与 `ready→corrupt` 激活校验、SWD 全量签名守卫）。`STR21-126`～`STR21-127` 为设计审计修复批新增：driver 孤儿回收三路径（driver `run` 重启/`resume`/`pause --reclaim`，回收 `mode=driver` 的孤儿 `claimed` attempt 且不触碰 `in_session` 租约）与 salvage 中途崩溃滞留 `salvaging` 后的 `salvaging → salvaging` 幂等重入续跑。`STR21-128` 为 2026-12-09 实跑限流暴露的通用机制批新增：`run --concurrency auto` 并发上限探测（廉价 prompt 阶梯、AIMD 接线、TTL 缓存），对应 `SWR21-026`/`SDR21-055` 五层同批闭环。`STR21-129` 为九问设计审计 G1 分类学回写批新增（含 `STR21-037` 改写）：溢出 disposition 分类学与强信号 unexamined 分流，对应 `SWR21-027`/`SDR21-056`。`STR21-130` 为 2026-12-10 补洞机制批新增：`resume --patch-holes` 对账缺口定向入队 + `incomplete → active` 消费路径，对应 `SWR21-028`/`SDR21-057`。`STR21-131`～`STR21-136` 为九问设计审计追溯回写批新增（2026-12-10，含 `STR21-104` 条款同步为扇出估算公式）：超时独立计数熔断（`SWR21-015`）、task-timeout 推导与回执披露（`SWR21-017`）、repair-context 信任边界注入（`SWR21-018`）、COVERAGE.md 图例/洞清单（`SWR21-024`）、多桶 top-up 与 `verify_sync_rule` 披露（`SWR21-013`+`017`）、包预算三级优先与扇出估算告警（`SWR21-013`+`017`+`018`）——全部锚定既有测试资产并同批补齐断言；同批新增两类机械守卫：权威 Schema 增量键 ↔ SD/SWD 正文交叉检查与 STR 条款命名符号存在性（命题 E）。`STR21-137` 为真实审计开发批（2026-12-10 ③）新增：`tools/fidelity_report.py` 跨 run 分保真度披露工具（L4 证据支撑，卷宗只读、null 诚实、零排名），对应 `SWR21-024`。`STR21-138` 为同批 ④ 新增：usage 信封已核证遥测字段接线（SDR21-012 Claude 侧闭环，真宿主实测字段名），对应 `SWR21-015`。`STR21-139`～`STR21-141` 为 2026-12-10 跨 run 教训修复批新增（X-01/X-02/X-03，均满足 ≥2 独立 run 准入）：cards_cited 权威源改为磁盘 result 回执、错误检测器只计真失败、connector 配对预算自适应并披露计数，对应 `SWR21-024`/`SWR21-019`。`STR21-146`～`STR21-147` 为 2026-12-22 四连战役复盘批新增（RUN-LESSONS 4run L1/L4）：driver run 信封 session 级 `failure_reasons` 直方图（attempt_failed 确定性分类，零失败键缺省）与停机诚实分类 `hunt_throttled_verify_starved` + `blocked_on` 快照（pending 分型/三桶余量/节流旗标），对应 `SWR21-015`/`SWR21-013`。`STR21-148` 为同批新增（RUN-LESSONS 4run L6）：`prepare` 原子性标记与中断尸体自动恢复（故障注入验证墓碑→自愈），`ready` 尸体保守拒绝，对应 `SWR21-017`。`STR21-149`～`STR21-151` 为同批新增（RUN-LESSONS 4run L1/L2/L7/L5/L9）：prepare 预算投影与 patch 回执 budget_gap（`SWR21-013`）、status provisional_findings 未校准口径（`SWR21-017`）、并发探测持续负载浸泡降档（`SWR21-026`）。`STR21-152` 为 2026-12-23 第 16 语言 Objective-C 前端批新增（flutter darwin 语料验证）：.m/.mm 扩展映射 + C 基座恒真 + 10 卡知识模块，对应 `SWR21-022`/`SDR21-032`。`STR21-153` 为同日 F9 强信号词表追加-only 调优批新增（十案共现分析 ≥2 run 准入全过）：8 词→20 词，钉住追加-only 纪律，对应 `SWR21-027`/`SDR21-056`。
 
 原 2 条 GAP（`STR21-024` 仿真宿主检出、`STR21-033` SKILL.md 机读守卫）与 10 条 PARTIAL 中可闭合的 8 条已在同日闭合批补齐测试（其中 `STR21-002`/`STR21-013`/`STR21-046`/`STR21-051` 连带补齐生产接线：死契约校验点、跨语言合包、泄漏归零工具、S6 两指标）；剩余 `PARTIAL` 2 条均为**外部条件未满足**，按诚实性红线保持待实测：
 

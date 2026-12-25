@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -132,6 +133,9 @@ def collect_x_untrusted_derived_paths(schema: Dict[str, Any]) -> List[str]:
         if isinstance(one_of, list):
             for branch in one_of:
                 _walk(branch, path_prefix, visited_refs)
+        add_props = node.get("additionalProperties")
+        if isinstance(add_props, dict):
+            _walk(add_props, f"{path_prefix}.*" if path_prefix else "*", visited_refs)
 
     _walk(schema, "", ())
     return sorted(set(discovered))
@@ -267,6 +271,21 @@ class SchemaValidator:
             return instance is None
         return False
 
+    @classmethod
+    def _json_equal(cls, a: Any, b: Any) -> bool:
+        """JSON equality where booleans never equal integers/floats (e.g. True != 1)."""
+        if isinstance(a, bool) or isinstance(b, bool):
+            return isinstance(a, bool) and isinstance(b, bool) and a is b
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return a == b
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, list):
+            return len(a) == len(b) and all(cls._json_equal(x, y) for x, y in zip(a, b))
+        if isinstance(a, dict):
+            return set(a.keys()) == set(b.keys()) and all(cls._json_equal(a[k], b[k]) for k in a)
+        return a == b
+
     def validate(self, instance: Any) -> List[Violation]:
         """Validate `instance` against this validator's schema and return all violations."""
         violations: List[Violation] = []
@@ -352,12 +371,12 @@ class SchemaValidator:
                 )
                 return
 
-        if "const" in schema and instance != schema["const"]:
+        if "const" in schema and not self._json_equal(instance, schema["const"]):
             violations.append(
                 Violation(path=path, message=f"must equal const {schema['const']!r}", rule_id="const")
             )
 
-        if "enum" in schema and instance not in schema["enum"]:
+        if "enum" in schema and not any(self._json_equal(instance, cand) for cand in schema["enum"]):
             violations.append(
                 Violation(path=path, message=f"value {instance!r} is not in enum {schema['enum']!r}", rule_id="enum")
             )
@@ -374,10 +393,14 @@ class SchemaValidator:
                 violations.append(
                     Violation(path=path, message=f"length {len(instance)} > maxLength {max_len}", rule_id="maxLength")
                 )
-            if pattern is not None and re.search(pattern, instance) is None:
-                violations.append(
-                    Violation(path=path, message=f"does not match pattern {pattern!r}", rule_id="pattern")
-                )
+            if pattern is not None:
+                # Reject trailing newline bypass on `$`-anchored regexes (JSON Schema ECMA-262 semantics).
+                if re.search(pattern, instance) is None or (
+                    pattern.endswith("$") and not pattern.endswith(r"\$") and instance.endswith("\n")
+                ):
+                    violations.append(
+                        Violation(path=path, message=f"does not match pattern {pattern!r}", rule_id="pattern")
+                    )
 
         if isinstance(instance, (int, float)) and not isinstance(instance, bool):
             minimum = schema.get("minimum")
@@ -473,19 +496,18 @@ def write_validation_log(
     }
     if extra:
         log_obj.update(extra)
-    try:
-        wr_schema = load_schema("worker_result")
-        vlog_subschema = (wr_schema.get("$defs") or {}).get("validation_log")
-        if isinstance(vlog_subschema, dict):
-            vlog_violations = validate(log_obj, vlog_subschema)
-            if vlog_violations:
-                raise ValidationRejected(
-                    f"validation_log payload violates worker_result.$defs.validation_log: {vlog_violations[0]}",
-                    violations=vlog_violations,
-                )
-    except SchemaLoadError:
-        pass
-    validation_path.write_text(json.dumps(log_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    wr_schema = load_schema("worker_result")
+    vlog_subschema = (wr_schema.get("$defs") or {}).get("validation_log")
+    if isinstance(vlog_subschema, dict):
+        vlog_violations = validate(log_obj, vlog_subschema)
+        if vlog_violations:
+            raise ValidationRejected(
+                f"validation_log payload violates worker_result.$defs.validation_log: {vlog_violations[0]}",
+                violations=vlog_violations,
+            )
+    tmp_path = validation_path.with_name(f".{validation_path.name}.tmp-{os.getpid()}")
+    tmp_path.write_text(json.dumps(log_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_path, validation_path)
     return validation_path
 
 

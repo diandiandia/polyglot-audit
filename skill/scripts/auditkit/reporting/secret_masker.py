@@ -132,8 +132,12 @@ class SecretMasker:
     # and required verbatim (64 hex) by the portable_review contract.
     # `rule_id` is a fixed program-side alert rule name (closed enum), not a
     # target-derived compound identifier.
+    # `reason` is checked separately in sanitize_layer_b2/check_layer_b2_clean:
+    # diagnostic telemetry reasons (<=64 chars) are exempt from 5-word prose
+    # redaction, while still checked for secrets, URLs, emails, paths, and
+    # forbidden target identifiers.
     _SAFE_SCALAR_KEYS = frozenset(
-        {"run_id", "generation_id", "schema_version", "reason", "run_id_digest", "rule_id"}
+        {"run_id", "generation_id", "schema_version", "run_id_digest", "rule_id"}
     )
 
     def sanitize_layer_b1(self, payload: Any) -> Any:
@@ -196,6 +200,16 @@ class SecretMasker:
                 low = node.lower()
                 if any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", low) for term in extra_forbidden):
                     return "[REDACTED_TARGET_IDENT]"
+                if key_name == "reason":
+                    cleaned_reason = mask_secrets(node)
+                    cleaned_reason = self._URL_RE.sub("[MASKED_URL]", cleaned_reason)
+                    cleaned_reason = self._EMAIL_RE.sub("[MASKED_EMAIL]", cleaned_reason)
+                    cleaned_reason = self._UNIX_OR_WIN_PATH_RE.sub(
+                        lambda m: " [MASKED_PATH]" if m.group(0).startswith(" ") else "[MASKED_PATH]",
+                        cleaned_reason,
+                    )
+                    cleaned_reason = self._HEX_HASH_RE.sub("[MASKED_HASH]", cleaned_reason)
+                    return cleaned_reason[:64]
                 cleaned = self._filter_private_tokens(node)
                 # Forbid long free-text prose in Layer B2 portable payload
                 if len(cleaned) > 64 or (len(cleaned.split()) >= 5 and "[" not in cleaned):
@@ -245,8 +259,9 @@ class SecretMasker:
                 if len(node) > 64:
                     errors.append(f"Layer B2 violation: free text exceeds 64 chars at '{key_name}'")
                     return
-                if key_name not in cls._SAFE_SCALAR_KEYS and cls._UNIX_OR_WIN_PATH_RE.search(node):
-                    if "[MASKED_PATH]" not in node:
+                if key_name not in cls._SAFE_SCALAR_KEYS:
+                    cleaned_for_path = node.replace("[MASKED_PATH]", "")
+                    if cls._UNIX_OR_WIN_PATH_RE.search(cleaned_for_path):
                         errors.append(f"Layer B2 violation: path leaked at '{key_name}'")
             elif isinstance(node, dict):
                 for k, v in node.items():

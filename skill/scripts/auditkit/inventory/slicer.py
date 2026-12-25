@@ -523,7 +523,22 @@ class UnitPlanner:
                     cur_tok += ut
             if cur:
                 groups.append(cur)
-            self._rebalance_tail_group(groups)
+            if len(groups) == 1 and ready:
+                # Rebalance a single sub-20k leftover pack against the last ready pack if compatible.
+                last_ready = ready[-1]
+                last_tok = int(last_ready.get("estimated_tokens", 0))
+                tail_tok = sum(int(u["estimated_tokens"]) for u in groups[0])
+                if tail_tok < MIN_BATCH_TOKENS and last_tok + tail_tok <= self.hard_cap_tokens:
+                    last_ranges = list(last_ready.get("ranges") or [])
+                    merged_members = list(groups[0])
+                    last_ready["ranges"] = last_ranges + [
+                        r for u in merged_members for r in (u.get("ranges") or [])
+                    ]
+                    last_ready["estimated_tokens"] = last_tok + tail_tok
+                    last_ready["file_count"] = len({r.get("path") for r in last_ready["ranges"] if isinstance(r, dict)})
+                    groups = []
+            else:
+                self._rebalance_tail_group(groups)
             for g in groups:
                 ready.append(self._mark_under_minimum(self._merge_unit_group(g, batch_kind)))
         return ready
@@ -717,8 +732,9 @@ def plan_run(
     non_binary = [f for f in files if not f.get("is_binary") and f.get("encoding") != "binary"]
     scoped_manifest_dict = dict(manifest_dict, files=files)
 
-    # 1. Conditional platform matrix (TS->JS, C++->C on signals, Kotlin/Scala->JVM or platform_unknown)
-    platform_matrix = LanguageResolver().resolve(scoped_manifest_dict, snapshot_root=snapshot_root)
+    # 1. Conditional platform matrix resolved over the FULL snapshot BEFORE scope
+    # filtering so out-of-scope build files (e.g. pom.xml, Package.swift) remain visible.
+    platform_matrix = LanguageResolver().resolve(manifest_dict, snapshot_root=snapshot_root)
 
     # 2. Three-tier syntax index + CallGraph + S0 framework anchors
     syntax_idx: Dict[str, Dict[str, Any]] = {}
@@ -749,9 +765,13 @@ def plan_run(
         scan_out = scan_snapshot_files(scanner, files, snapshot_root)
         file_signals = scan_out["file_signals"]
         scan_gaps = scan_out["gaps"]
+        scan_overflows = list(scan_out.get("overflows") or [])
     else:
         file_signals = {f["path"]: [] for f in non_binary}
         scan_gaps = []
+        scan_overflows = []
+    language_load_errors = dict(getattr(scanner, "language_load_errors", {}) or {})
+    language_hit_cap_counts = dict(getattr(scanner, "language_hit_cap_counts", {}) or {})
 
     # 4. Cross-language boundaries
     boundary_scanner = BoundaryScanner()
@@ -818,6 +838,9 @@ def plan_run(
         "call_graph": call_graph_dict,
         "boundaries": boundaries,
         "scan_gaps": scan_gaps,
+        "scan_overflows": scan_overflows,
+        "language_load_errors": language_load_errors,
+        "language_hit_cap_counts": language_hit_cap_counts,
         "units": units,
         "denominators": {
             "snapshot_total": snapshot_total,

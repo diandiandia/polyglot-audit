@@ -128,13 +128,24 @@ class TestSwrStrTraceability(unittest.TestCase):
                     sorted(set(cited)), sorted(stems),
                     f"§2 evidence {sorted(set(cited))} vs JSON {sorted(stems)} for {sid}",
                 )
-                # Guard against semantic polarity drift between JSON clause and MD summary (e.g. STR21-037 D3b).
+                # Guard against semantic polarity drift between JSON clause and MD summary (e.g. STR21-037/STR21-129 D3b).
+                def _claims_strong_blocking(txt: str) -> bool:
+                    if "阻断 complete" in txt and "非阻断" not in txt and "不再阻断" not in txt:
+                        return True
+                    return (
+                        "强信号" in txt
+                        and "阻断" in txt
+                        and "披露残差" not in txt
+                        and "非阻断" not in txt
+                        and "唯一可行动阻断" not in txt
+                    )
+
                 j_clause = entry.get("clause") or ""
                 md_summary = cells[4]
-                if "阻断 complete" in j_clause and "披露残差" in md_summary:
-                    self.fail(f"{sid} JSON clause claims '阻断 complete' while MD summary claims '披露残差'")
-                if "披露残差" in j_clause and "阻断 complete" in md_summary:
-                    self.fail(f"{sid} JSON clause claims '披露残差' while MD summary claims '阻断 complete'")
+                if _claims_strong_blocking(j_clause) and ("披露残差" in md_summary or "非阻断" in md_summary):
+                    self.fail(f"{sid} JSON clause claims blocking while MD summary claims residual disclosure")
+                if ("披露残差" in j_clause or "非阻断" in j_clause) and _claims_strong_blocking(md_summary):
+                    self.fail(f"{sid} JSON clause claims residual disclosure while MD summary claims blocking")
 
         forward: dict = {}
         for s in self.strs:

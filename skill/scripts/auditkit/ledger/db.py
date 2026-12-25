@@ -234,10 +234,16 @@ def get_db_connection(db_path: str | Path, busy_timeout_ms: int = DEFAULT_BUSY_T
     )
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode = WAL;")
+        jmode_row = conn.execute("PRAGMA journal_mode = WAL;").fetchone()
+        jmode = str(jmode_row[0]).lower() if jmode_row else ""
+        if jmode != "wal":
+            raise LedgerCorruptError(f"Expected SQLite journal_mode=wal for '{db_path}', got '{jmode}'")
         conn.execute("PRAGMA synchronous = FULL;")
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)};")
         conn.execute("PRAGMA foreign_keys = ON;")
+        fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
+        if not fk_row or int(fk_row[0]) != 1:
+            raise LedgerCorruptError(f"SQLite foreign_keys enforcement failed to enable for '{db_path}'")
     except sqlite3.DatabaseError as exc:
         conn.close()
         raise LedgerCorruptError(f"Failed to configure SQLite WAL database '{db_path}': {exc}") from exc

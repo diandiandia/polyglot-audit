@@ -601,6 +601,12 @@ def build_next_envelope(claims: List[Dict[str, Any]], status: Optional[Dict[str,
             f"Queue NOT complete: {rem_pending} pending task(s) blocked by exhausted bucket(s) "
             f"{exhausted_buckets}. Run `resume --top-up <bucket>=<N>` to finish full audit."
         )
+    elif rem_pending > 0:
+        stop_reason = "paused_or_blocked"
+        guidance = (
+            f"Queue NOT complete: {rem_pending} pending task(s) remain but no claim was dispatched "
+            "(check run state, backpressure throttle, or remaining bucket capacity)."
+        )
     else:
         stop_reason = "queue_drained"
         guidance = "All queued tasks completed (0 pending, 0 in-flight); ready for `finalize`."

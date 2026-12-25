@@ -79,11 +79,19 @@ class TestModelEvaluation(unittest.TestCase):
         """DSR-048: When Claude API/auth is not configured, test skips without claiming pass."""
         if not os.environ.get("ANTHROPIC_API_KEY") and not shutil.which("claude"):
             self.skipTest("Live Claude model unavailable; capability remains honestly unknown (DSR-048)")
+        if os.environ.get("POLYGLOT_AUDIT_RUN_LIVE_EVAL") != "1":
+            self.skipTest("Live Claude evaluation requires explicit opt-in POLYGLOT_AUDIT_RUN_LIVE_EVAL=1 (DSR-048)")
+        report = probe_host_capabilities("claude", host="claude", probe_level="headless")
+        self.assertIn("features", report)
 
     def test_live_codex_eval_skips_honestly_when_no_credentials(self):
         """DSR-048: When Codex API/auth is not configured, test skips without claiming pass."""
         if not os.environ.get("OPENAI_API_KEY") and not shutil.which("codex"):
             self.skipTest("Live Codex model unavailable; capability remains honestly unknown (DSR-048)")
+        if os.environ.get("POLYGLOT_AUDIT_RUN_LIVE_EVAL") != "1":
+            self.skipTest("Live Codex evaluation requires explicit opt-in POLYGLOT_AUDIT_RUN_LIVE_EVAL=1 (DSR-048)")
+        report = probe_host_capabilities("codex", host="codex", probe_level="headless")
+        self.assertIn("features", report)
 
 
 @unittest.skipUnless(CLAUDE_BIN, "real Claude CLI not available; capability stays unknown")

@@ -604,24 +604,32 @@ class BudgetLedger:
             limit = int(meta.get("s4_limit") or 0)
             consumed = int(meta.get("s4_consumed") or 0)
             active = list(meta.get("s4_active_reservations") or [])
+            db_active_rows = self.conn.execute(
+                "SELECT attempt_id FROM reservations WHERE run_id = ? AND dimension = ? AND state = 'reserved'",
+                (run_id, BUCKET_3_ESCALATE),
+            ).fetchall()
+            db_active = {str(r["attempt_id"]) for r in db_active_rows}
+            active = sorted(set(active) & db_active if active else db_active)
+            # Only count S4-keyed active reservations (prefix `s4:`) plus anything tracked in metadata.
+            s4_active = [k for k in active if k.startswith("s4:") or k in set(meta.get("s4_active_reservations") or [])]
             if not meta.get("enable_s4"):
                 raise BudgetExhaustedError(
                     f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_limit={limit})",
                     bucket=BUCKET_3_ESCALATE,
                     dimension=BUCKET_3_ESCALATE,
-                    details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(active)},
+                    details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(s4_active)},
                 )
-            if reservation_key not in active:
-                if consumed + len(active) >= limit:
+            if reservation_key not in s4_active:
+                if consumed + len(s4_active) >= limit:
                     raise BudgetExhaustedError(
-                        f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_reserved={len(active)}, s4_limit={limit})",
+                        f"S4 sub-quota exhausted or not authorized (s4_consumed={consumed}, s4_reserved={len(s4_active)}, s4_limit={limit})",
                         bucket=BUCKET_3_ESCALATE,
                         dimension=BUCKET_3_ESCALATE,
-                        details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(active)},
+                        details={"s4_limit": limit, "s4_consumed": consumed, "s4_reserved": len(s4_active)},
                     )
                 self._apply_reserve(run_id, BUCKET_3_ESCALATE, reservation_key, 1)
-                active.append(reservation_key)
-                meta["s4_active_reservations"] = active
+                s4_active.append(reservation_key)
+                meta["s4_active_reservations"] = sorted(set(s4_active))
                 self._write_dimension_metadata(run_id, BUCKET_3_ESCALATE, meta)
             self.conn.execute("COMMIT;")
         except Exception:
@@ -748,16 +756,16 @@ class BudgetLedger:
 
         pending_verify = int(
             self.conn.execute(
-                "SELECT count(*) FROM tasks WHERE run_id = ? AND kind = 'verify' "
+                "SELECT count(*) FROM tasks WHERE run_id = ? AND bucket_id = ? "
                 "AND state IN ('pending', 'claimed', 'failed')",
-                (run_id,),
+                (run_id, BUCKET_2_VERIFY),
             ).fetchone()[0]
         )
         pending_hunt = int(
             self.conn.execute(
-                "SELECT count(*) FROM tasks WHERE run_id = ? AND kind = 'hunt' "
+                "SELECT count(*) FROM tasks WHERE run_id = ? AND bucket_id = ? "
                 "AND state IN ('pending', 'claimed', 'failed')",
-                (run_id,),
+                (run_id, BUCKET_1_HUNT),
             ).fetchone()[0]
         )
         rate = meta.get("calibrated_candidate_rate")

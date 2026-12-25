@@ -164,9 +164,13 @@ def coverage(
     int_store = _normalize_intervals_input(intervals)
     excl_store = _normalize_intervals_input(excluded_intervals)
     for g in gaps or []:
-        if isinstance(g, dict) and g.get("path") and g.get("start_line") and g.get("end_line"):
+        if not isinstance(g, dict) or not g.get("path"):
+            continue
+        gs = g.get("start_line") if g.get("start_line") is not None else g.get("line_start")
+        ge = g.get("end_line") if g.get("end_line") is not None else g.get("line_end")
+        if gs is not None and ge is not None:
             excl_store.setdefault(str(g["path"]), {}).setdefault("context_supplied", []).append(
-                (int(g["start_line"]), int(g["end_line"]))
+                (int(gs), int(ge))
             )
 
     scoped_set: Optional[Set[str]] = (
@@ -201,6 +205,10 @@ def coverage(
                 gap_ints = excl_store.get(path, {}).get("context_supplied", [])
                 if gap_ints:
                     raw_ints = subtract_intervals(raw_ints, gap_ints)
+            if lc > 0 and raw_ints:
+                raw_ints = [(max(1, s), min(lc, e)) for s, e in raw_ints if min(lc, e) >= max(1, s)]
+            elif lc == 0:
+                raw_ints = []
             if raw_ints:
                 dimensions_with_data.add(dim)
             covered = count_covered_lines(raw_ints)
@@ -386,16 +394,19 @@ class CoverageCalculator:
         )
         # Map verified_anchor -> review_claimed on legacy 5-key summary dicts
         legacy_dims = ("inventoried", "signal_scanned", "context_supplied", "observed_read", "review_claimed")
-        def _remap(d: Dict[str, Any], default: Any = 0) -> Dict[str, Any]:
+        def _remap(d: Dict[str, Any], default: Any = 0, *, preserve_none: bool = False) -> Dict[str, Any]:
             out: Dict[str, Any] = {}
             for k in legacy_dims:
                 src = "verified_anchor" if k == "review_claimed" else k
                 val = d.get(src, default)
-                out[k] = default if val is None else val
+                if val is None:
+                    out[k] = None if preserve_none else default
+                else:
+                    out[k] = val
             return out
 
         report["dimension_covered_lines"] = _remap(report["dimension_covered_lines"], 0)
-        report["dimension_percentages"] = _remap(report["dimension_percentages"], 0.0)
+        report["dimension_percentages"] = _remap(report["dimension_percentages"], None, preserve_none=True)
         report["dimension_unknown"] = _remap(report["dimension_unknown"], True)
         if "dimension_unknown_reason" in report:
             unk_r = dict(report["dimension_unknown_reason"])

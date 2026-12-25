@@ -155,7 +155,7 @@ class TestSWR017(unittest.TestCase):
         rewritten = b"print('olleh')\nprint('dlrow')\n"
         self.assertEqual(len(rewritten), len(original))
         self.main_file.write_bytes(rewritten)
-        os.utime(self.main_file, (st.st_atime, st.st_mtime))
+        os.utime(self.main_file, ns=(st.st_atime_ns, st.st_mtime_ns))
 
         post_scan = collector._scan_source_tree()
 
@@ -176,7 +176,7 @@ class TestSWR017(unittest.TestCase):
         def mutate():
             # Same-size, same-mtime rewrite during the collection window.
             self.main_file.write_bytes(b"print('olleh')\nprint('dlrow')\n")
-            os.utime(self.main_file, (st.st_atime, st.st_mtime))
+            os.utime(self.main_file, ns=(st.st_atime_ns, st.st_mtime_ns))
 
         self._two_phase_scanner(collector, mutate, after_scan=2)
         manifest = collector.collect()
@@ -198,7 +198,7 @@ class TestSWR017(unittest.TestCase):
 
         def mutate():
             self.main_file.write_bytes(b"print('olleh')\nprint('dlrow')\n")
-            os.utime(self.main_file, (st.st_atime, st.st_mtime))
+            os.utime(self.main_file, ns=(st.st_atime_ns, st.st_mtime_ns))
 
         self._two_phase_scanner(collector, mutate, after_scan=2)
         with self.assertRaises(SnapshotDriftError):

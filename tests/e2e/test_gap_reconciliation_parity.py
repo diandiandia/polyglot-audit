@@ -165,7 +165,7 @@ class TestPatchCapPerUnit(PipelineClosureBase):
         (target / "big_b.py").write_text(big, encoding="utf-8")
         cfg = self.make_config(
             target,
-            budgets={"bucket_1_hunt": 40, "bucket_2_verify": 12, "bucket_3_escalate": 5},
+            budgets={"bucket_1_hunt": 80, "bucket_2_verify": 12, "bucket_3_escalate": 5},
         )
         cfg["max_continuation_per_unit"] = 1
         self.app.prepare(target, self.run_dir, cfg)

@@ -112,7 +112,10 @@ def load_language_signals(knowledge_dir: str | os.PathLike, language: str) -> Li
             continue
         sig_id = entry.get("pattern_id") or f"{language}_{idx}"
         kind = entry.get("kind", "sink")
-        strength = int(entry.get("strength", 3))
+        try:
+            strength = int(entry.get("strength", 3))
+        except (ValueError, TypeError) as exc:
+            raise InvalidInputError(f"Invalid signal strength at entry #{idx} in {signals_path}: {exc}") from exc
         raw.append((sig_id, kind, strength, entry["pattern"]))
     return raw
 
@@ -197,7 +200,7 @@ class SignalScanner:
                 overflow = {
                     "path": relpath,
                     "dimension": "signals",
-                    "estimated_count": len(lines) - line_idx + max_hits,
+                    "estimated_count": max(1, len(lines) - line_idx + 1),
                     "reason": f"Hit cap of {max_hits} signals reached in {relpath}",
                 }
                 self.language_hit_cap_counts[language or "unknown"] = (
@@ -205,7 +208,8 @@ class SignalScanner:
                 )
                 break
 
-            for sig_id, kind, strength, regex in rules:
+            hit_cap_now = False
+            for rule_idx, (sig_id, kind, strength, regex) in enumerate(rules):
                 match = regex.search(line)
                 if match:
                     hits.append({
@@ -217,7 +221,20 @@ class SignalScanner:
                         "match_text": match.group(0)[:60],
                     })
                     if len(hits) >= max_hits:
+                        if rule_idx + 1 < len(rules) or line_idx < len(lines):
+                            hit_cap_now = True
                         break
+            if hit_cap_now:
+                overflow = {
+                    "path": relpath,
+                    "dimension": "signals",
+                    "estimated_count": max(1, len(lines) - line_idx),
+                    "reason": f"Hit cap of {max_hits} signals reached in {relpath}",
+                }
+                self.language_hit_cap_counts[language or "unknown"] = (
+                    self.language_hit_cap_counts.get(language or "unknown", 0) + 1
+                )
+                break
 
         # DSR-015: deterministic order — by line, then strongest signal first.
         hits.sort(key=lambda h: (h["line"], -h["strength"]))
@@ -470,7 +487,7 @@ class HeuristicRegexSyntaxProvider:
         for rel, lines in raw_texts:
             joined = "\n".join(lines)
             for sym_name, owners in def_map.items():
-                if f"{sym_name}(" in joined:
+                if re.search(rf"(?<!\w){re.escape(sym_name)}\s*\(", joined):
                     for owner in owners:
                         if owner != rel:
                             self._graph.add_edge(rel, owner)
@@ -516,7 +533,9 @@ class ToolAssistedSyntaxProvider:
             return None
         ctags = syntax_feats.get("universal-ctags") or {}
         if isinstance(ctags, dict) and ctags.get("state") == "enforced":
-            return "universal-ctags"
+            supported = ctags.get("supported_languages")
+            if not supported or lang in {str(x).lower() for x in supported}:
+                return "universal-ctags"
         if lang == "java":
             javac = syntax_feats.get("javac") or {}
             if isinstance(javac, dict) and javac.get("state") == "enforced":
@@ -561,15 +580,35 @@ class ToolAssistedSyntaxProvider:
                     raise ValueError("tool_executor returned invalid payload")
                 by_path: Dict[str, List[Dict[str, Any]]] = {}
                 root_str = str(self.snapshot_root) if self.snapshot_root else ""
+                root_prefix = root_str.rstrip("/") + "/" if root_str else ""
                 for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
                     p = str(item.get("path") or "")
                     # Probe tools emit paths exactly as invoked (absolute when
                     # the executor resolved them against the snapshot root);
                     # normalize back to manifest-relative keys (STR21-011 e2e).
-                    if root_str and p.startswith(root_str):
-                        p = p[len(root_str):].lstrip("/")
+                    if root_prefix and p.startswith(root_prefix):
+                        p = p[len(root_prefix):]
+                    sym_name = str(item.get("name") or item.get("symbol") or "").strip()
+                    sym_kind = str(item.get("kind") or "unknown").strip() or "unknown"
+                    try:
+                        ls = int(item.get("line_start") or 0)
+                        le = max(ls, int(item.get("line_end") or ls))
+                    except (TypeError, ValueError):
+                        ls, le = 0, 0
+                    if not sym_name or not p or ls < 1:
+                        continue
+                    # Normalize to `unit.schema.json` $defs/symbol_ref (closed keys).
+                    norm_sym = {
+                        "name": sym_name,
+                        "kind": sym_kind,
+                        "path": p,
+                        "line_start": ls,
+                        "line_end": le,
+                    }
                     item["path"] = p
-                    by_path.setdefault(p, []).append(item)
+                    by_path.setdefault(p, []).append(norm_sym)
                 for mf in mfs:
                     p = str(mf["path"])
                     syms = by_path.get(p, [])

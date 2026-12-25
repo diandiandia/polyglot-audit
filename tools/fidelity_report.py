@@ -148,21 +148,28 @@ def aggregate(runs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """
     tiers: Dict[str, Dict[str, Any]] = {}
     for entry in runs:
+        run_key = entry.get("run_id") or entry["run_dir"]
         for lang, view in (entry.get("languages") or {}).items():
             tier = view.get("fidelity") or "unknown"
             bucket = tiers.setdefault(
                 tier,
-                {"languages": set(), "runs": set(), "findings": {v: 0 for v in VERDICTS}, "tokens_total": 0},
+                {
+                    "languages": set(),
+                    "runs": set(),
+                    "findings": {v: 0 for v in VERDICTS},
+                    "tokens_by_run": {},
+                },
             )
             bucket["languages"].add(lang)
-            bucket["runs"].add(entry.get("run_id") or entry["run_dir"])
+            bucket["runs"].add(run_key)
             for v in VERDICTS:
                 bucket["findings"][v] += view["findings"][v]
-            if entry.get("tokens_total") is not None:
-                bucket["tokens_total"] += int(entry["tokens_total"])
+            if entry.get("tokens_total") is not None and run_key not in bucket["tokens_by_run"]:
+                bucket["tokens_by_run"][run_key] = int(entry["tokens_total"])
     out: Dict[str, Dict[str, Any]] = {}
     for tier, bucket in tiers.items():
         total = sum(bucket["findings"].values())
+        tok_vals = list(bucket["tokens_by_run"].values())
         out[tier] = {
             "languages": sorted(bucket["languages"]),
             "runs": len(bucket["runs"]),
@@ -171,7 +178,7 @@ def aggregate(runs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
             "needs_validation_share": round(bucket["findings"]["needs_validation"] / total, 4)
             if total > 0
             else None,
-            "tokens_total": bucket["tokens_total"] if bucket["tokens_total"] > 0 else None,
+            "tokens_total": sum(tok_vals) if tok_vals else None,
         }
     return out
 

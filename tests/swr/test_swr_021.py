@@ -104,7 +104,7 @@ class TestSWR021(unittest.TestCase):
 
     def test_duplicate_unit_windows_across_units_do_not_double_count(self):
         """分块窗口回退造成的重复块（模拟多单元重复供给）只计一次。"""
-        calc = CoverageCalculator(self._manifest([{"path": "chunked.py"}]))
+        calc = CoverageCalculator(self._manifest([{"path": "chunked.py", "line_count": 800}]))
         # Two units with a 30-line rollback overlap.
         calc.record_interval("chunked.py", "context_supplied", 1, 400)
         calc.record_interval("chunked.py", "context_supplied", 371, 800)

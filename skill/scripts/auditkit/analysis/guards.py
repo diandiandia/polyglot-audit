@@ -1,6 +1,6 @@
 """Guard baseline extraction and management.
 
-Implements DSR-024 / SD-04 / SR-006:
+Implements SWR21-018 / SDR21-025 (SD §3.3 三/1, SWD §4.7):
 - Records guards with id, status (observed, not_found, unknown), mechanism, anchors, applicability, exceptions.
 - Ensures registered guards do not grant automatic blanket exemptions.
 - Validates that observed guards have verifiable anchors.
@@ -8,15 +8,13 @@ Implements DSR-024 / SD-04 / SR-006:
 
 # 需求追踪 (Requirement Traceability)
 # ---------------------------------------------------------------------------
-# 上层需求: docs/design/archive/SOFTWARE_DEVELOPMENT_REQUIREMENTS.md §2
-# 设计依据: docs/design/archive/SOFTWARE_DESIGN.md
-# SWR-006  守卫/例外/未知三态保留；未经路径适用性核验不得据此驳回（不构成自动豁免）
-#   绑定实现: DSR-024
-# 状态以统一测试结论为准；未实测能力保持 unknown（设计原则 8：能观测的不靠声明）。
+# 上层需求: docs/design/SOFTWARE_DEVELOPMENT_REQUIREMENTS_V2_1.md §2 (SWR21-018)
+# 设计依据: docs/design/SOFTWARE_DESIGN_V2_1.md §4.7 / SYSTEM_DESIGN_V2_1.md §3.3 三/1
+# SWR21-018  守卫/例外/未知三态保留；未经抽样证伪核验不得单独用于 S2 放行
+# 状态以统一测试结论为准；未实测能力保持 unknown。
 #
 
 from __future__ import annotations
-import uuid
 from typing import Any, Dict, List, Optional
 
 from auditkit.contracts.errors import InvalidInputError

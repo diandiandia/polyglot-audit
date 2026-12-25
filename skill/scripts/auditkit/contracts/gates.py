@@ -436,6 +436,15 @@ class GateEngine:
                 checks.append(
                     GateCheck("G2-0", "Task Result Reconciliation", "fail", f"{lost} dispatched task(s) lost")
                 )
+        else:
+            checks.append(
+                GateCheck(
+                    "G2-0",
+                    "Verify Task Conservation",
+                    "fail",
+                    "Missing verify/task reconciliation counts (total_verify_tasks/verified_done or dispatched/submitted)",
+                )
+            )
 
         findings = ctx.get("findings") or []
         sem_ctx = {
@@ -460,9 +469,10 @@ class GateEngine:
                 sev = ((f.get("rating") or {}).get("final_severity")) or ((f.get("rating") or {}).get("calculated_severity"))
                 if sev in ("High", "Critical"):
                     so = f.get("second_opinion") or {}
-                    so_ok = isinstance(so, dict) and (
+                    resolution = so.get("resolution") if isinstance(so, dict) else None
+                    so_ok = isinstance(so, dict) and resolution != "conflict_demoted" and (
                         so.get("status") in ("completed", "verified", "done")
-                        or so.get("resolution") in ("corroborated", "reverse_challenge_reviewed")
+                        or resolution in ("corroborated", "reverse_challenge_reviewed")
                     )
                     if not so_ok:
                         second_opinion_failures += 1
@@ -539,10 +549,19 @@ class GateEngine:
                 )
             )
 
+        gen_valid = False
         if generation_id is not None and str(generation_id) != "":
+            if isinstance(generation_id, bool):
+                gen_valid = False
+            elif isinstance(generation_id, int):
+                gen_valid = generation_id > 0
+            else:
+                sgen = str(generation_id).strip()
+                gen_valid = sgen != "0" and bool(sgen)
+        if gen_valid:
             checks.append(GateCheck("G3-2", "Generation Identifier", "pass", f"Generation id={generation_id}", str(generation_id)))
         else:
-            checks.append(GateCheck("G3-2", "Generation Identifier", "fail", "Missing report_generation_id"))
+            checks.append(GateCheck("G3-2", "Generation Identifier", "fail", f"Missing or zero report_generation_id ({generation_id!r})"))
 
         salvaged = bool(ctx.get("salvaged_from_corrupt", False))
         target_terminal = ctx.get("target_terminal")

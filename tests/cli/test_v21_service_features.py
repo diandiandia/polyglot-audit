@@ -1100,6 +1100,8 @@ class TestV21ServiceFeatures(unittest.TestCase):
         run_id = prep["run_id"]
         snap_sha = _file_sha(run_dir / "snapshot", "src/loader.py")
 
+        from auditkit.analysis.dedup import build_fingerprint_record
+
         pending_finding = {
             "schema_version": "2.1",
             "run_id": run_id,
@@ -1130,6 +1132,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "verify_attempt_id": "att-ver-orig",
             },
         }
+        pending_finding["fingerprint"] = build_fingerprint_record(pending_finding)
         pending_rejected = {
             "schema_version": "2.1",
             "run_id": run_id,
@@ -1150,6 +1153,7 @@ class TestV21ServiceFeatures(unittest.TestCase):
                 "verify_attempt_id": "att-ver-2",
             },
         }
+        pending_rejected["fingerprint"] = build_fingerprint_record(pending_rejected)
 
         def exec_drain(c):
             tkey = c.get("task_key", "")
@@ -1317,6 +1321,8 @@ class TestV21ServiceFeatures(unittest.TestCase):
             "validation_plan": "Confirm ingress exposure",
             "provenance": {"candidates": ["cand-bad-1"], "hunt_attempt_ids": ["att-h"], "verify_attempt_id": "att-v"},
         }
+        from auditkit.analysis.dedup import build_fingerprint_record
+        pending["fingerprint"] = build_fingerprint_record(pending)
 
         def exec_drain(c):
             return {

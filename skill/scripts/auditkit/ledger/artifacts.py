@@ -34,12 +34,10 @@ def _infer_artifact_layer(relpath: str) -> str:
     if relpath == "skill-review/portable.json":
         return "B2"
     first = relpath.split("/", 1)[0]
-    if relpath == "run.json" or first in {
-        "snapshot", "inventory", "plan", "recon", "tasks",
-        "candidates", "findings", "prove",
-    }:
-        return "A"
-    return "B1"
+    if first in {"report", "skill-review"}:
+        return "B1"
+    # Conservative default: unknown top-level paths stay Layer A (never downgraded to B1).
+    return "A"
 
 
 class ArtifactManager:
@@ -221,8 +219,13 @@ class ArtifactManager:
             rel = _validate_relpath(str(r["relative_path"]))
             data = None
             for cand in self._artifact_disk_candidates(rel, r["generation"]):
-                if cand.is_file():
-                    data = cand.read_bytes()
+                resolved = cand.resolve()
+                try:
+                    resolved.relative_to(self.run_dir)
+                except ValueError as exc:
+                    raise PathEscapeError(f"Published artifact path escapes run_dir: {rel}") from exc
+                if resolved.is_file():
+                    data = resolved.read_bytes()
                     break
             if data is None:
                 raise LedgerCorruptError(f"Published artifact missing: {rel}")
@@ -271,6 +274,11 @@ class ArtifactManager:
         running their own multi-file atomic commit protocol.
         """
         clean_rel = _validate_relpath(relative_path)
+        candidates = self._artifact_disk_candidates(clean_rel, generation)
+        if not any(c.resolve().is_file() for c in candidates if str(c.resolve()).startswith(str(self.run_dir) + os.sep)):
+            raise LedgerCorruptError(
+                f"Cannot register staged artifact '{clean_rel}': file missing on disk for generation '{generation}'"
+            )
         digest = hashlib.sha256(content).hexdigest()
         artifact_id = f"art-{uuid.uuid4().hex[:12]}"
         self.conn.execute(
@@ -296,5 +304,17 @@ class ArtifactManager:
                 int(report_generation_id),
                 generation,
             ),
+        )
+        self.events.append_event(
+            run_id,
+            "artifact_published",
+            {
+                "artifact_id": artifact_id,
+                "relative_path": clean_rel,
+                "report_generation_id": int(report_generation_id),
+                "layer": layer,
+                "sha256": digest,
+            },
+            in_tx=True,
         )
         return artifact_id
