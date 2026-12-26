@@ -178,6 +178,8 @@ ROLE_OUTPUT_CONTRACTS: Dict[str, str] = {
         + _WORKER_ENVELOPE_CONTRACT
     ),
     "connect": (
+        "This is a connect_cluster task whose claimed kind is HUNT: worker_result.kind MUST be exactly \"hunt\" "
+        "-- even though you evaluate hypotheses, these records are hunt-side connections, never verify verdict objects. "
         "Emit records matching worker_result.$defs/connection: [{connection_id, frontier_id, probe_id, matching_factors: [...], edge_description, "
         f"status: \"{'|'.join(_SCHEMA_DERIVED['connection_statuses'])}\"}}] "
         "(plus a separate candidate record with structured steps role source|hop|sink when status=hypothesized). "

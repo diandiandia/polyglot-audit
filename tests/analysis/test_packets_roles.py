@@ -334,6 +334,12 @@ class TestReconPacket(unittest.TestCase):
         })
         self.assertEqual(c_pkt["role"], "connect")
         self.assertIn("<untrusted_derived", c_pkt["prompt_text"])
+        # connect_cluster tasks are claimed with kind="hunt": regression --
+        # workers evaluating hypothesis connections used to emit
+        # worker_result.kind "verify"/"recon" and were rejected as
+        # task_kind_mismatch, burning a retry per connect task.
+        self.assertIn('claimed kind is HUNT', c_pkt["output_contract"])
+        self.assertIn('kind MUST be exactly "hunt"', c_pkt["output_contract"])
 
     def test_recon_uses_dedicated_contract_and_verify_excludes_e3(self):
         from auditkit.analysis.packets import derive_output_contract
